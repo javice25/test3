@@ -163,8 +163,17 @@ const EMPTY_CUSTOM_DEAL = {
   note: "Initial desktop review.",
 };
 
+const finiteNumber = (value, fallback = 0) => {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : fallback;
+};
+
 const money = (number) => {
-  if (number === null || number === undefined || Number.isNaN(Number(number))) {
+  if (
+    number === null ||
+    number === undefined ||
+    !Number.isFinite(Number(number))
+  ) {
     return "—";
   }
   if (Math.abs(number) >= 1_000_000) {
@@ -174,7 +183,7 @@ const money = (number) => {
 };
 
 const pct = (number) =>
-  Number.isNaN(Number(number)) ? "—" : `${(number * 100).toFixed(1)}%`;
+  Number.isFinite(Number(number)) ? `${(number * 100).toFixed(1)}%` : "—";
 
 function proforma(deal) {
   const hard = deal.units * deal.costPerUnit;
@@ -302,15 +311,20 @@ export default function App() {
   };
 
   const startDeal = (source) => {
-    const rentStrategy = source.product.includes("Rent");
+    const product = String(source.product || "Build-to-Rent Townhomes");
+    const rentStrategy = product.includes("Rent");
     setDeal({
       ...source,
-      acres: Number(source.acres),
-      price: Number(source.price),
-      units: Number(source.units),
-      rent: Number(source.rent),
-      arv: Number(source.arv),
-      infra: Number(source.infra),
+      name: String(source.name || "").trim() || "Unnamed parcel",
+      market: String(source.market || "").trim() || "Unknown market",
+      product,
+      note: String(source.note || ""),
+      acres: Math.max(0.1, finiteNumber(source.acres, 0.1)),
+      price: Math.max(0, finiteNumber(source.price)),
+      units: Math.max(1, Math.round(finiteNumber(source.units, 1))),
+      rent: Math.max(0, finiteNumber(source.rent)),
+      arv: Math.max(0, finiteNumber(source.arv)),
+      infra: Math.max(0, finiteNumber(source.infra)),
       costPerUnit: rentStrategy ? 168000 : 152000,
       strategy: rentStrategy ? "rent" : "sell",
     });
@@ -570,6 +584,8 @@ function Field({
 }) {
   const inputId = `field-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
 
+  const accessibleLabel = `${label}${prefix ? ` ${prefix}` : ""}${suffix ? ` ${suffix}` : ""}`;
+
   return (
     <label htmlFor={inputId}>
       <span className="field-label">{label.toUpperCase()}</span>
@@ -578,6 +594,7 @@ function Field({
         {options ? (
           <select
             id={inputId}
+            aria-label={accessibleLabel}
             value={value}
             onChange={(event) => onChange(event.target.value)}
           >
@@ -593,6 +610,7 @@ function Field({
             type={type}
             min={min}
             step={step}
+            aria-label={accessibleLabel}
             value={value}
             onChange={(event) => onChange(event.target.value)}
           />
@@ -991,7 +1009,7 @@ function Finance({ deal, setDeal, pf, advance }) {
   }
 
   const updateNumber = (key) => (value) => {
-    setDeal({ ...deal, [key]: Number(value) || 0 });
+    setDeal({ ...deal, [key]: Math.max(0, finiteNumber(value)) });
   };
   const stack = [
     {
