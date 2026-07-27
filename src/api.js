@@ -215,6 +215,40 @@ export function financialScenarioAction(
   });
 }
 
+export function listAiAnalyses(opportunityId) {
+  const query = new URLSearchParams({ opportunity: opportunityId });
+  return api(`/api/ai-analyses/?${query.toString()}`);
+}
+
+export function createAiAnalysis(opportunityId, idempotencyKey) {
+  return api("/api/ai-analyses/", {
+    method: "POST",
+    body: {
+      opportunity: opportunityId,
+      idempotency_key: idempotencyKey,
+    },
+  });
+}
+
+export function getAiAnalysis(analysisId) {
+  return api(`/api/ai-analyses/${analysisId}/`);
+}
+
+export function aiAnalysisAction(
+  analysisId,
+  action,
+  values = {},
+) {
+  return api(`/api/ai-analyses/${analysisId}/${action}/`, {
+    method: "POST",
+    body: values,
+  });
+}
+
+export function getAiAnalysisUsage() {
+  return api("/api/ai-analyses/usage/");
+}
+
 export function fieldErrors(error) {
   const details = error?.details;
   if (!details || typeof details !== "object" || Array.isArray(details)) {

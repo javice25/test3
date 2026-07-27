@@ -1,4 +1,5 @@
 import os
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -31,6 +32,21 @@ def env_int(name, default, *, minimum=None):
     except (TypeError, ValueError) as exc:
         raise ImproperlyConfigured(f"{name} must be an integer.") from exc
     if minimum is not None and value < minimum:
+        raise ImproperlyConfigured(
+            f"{name} must be greater than or equal to {minimum}."
+        )
+    return value
+
+
+def env_decimal(name, default, *, minimum=None):
+    raw_value = os.getenv(name, str(default))
+    try:
+        value = Decimal(raw_value)
+    except InvalidOperation as exc:
+        raise ImproperlyConfigured(f"{name} must be a decimal number.") from exc
+    if not value.is_finite():
+        raise ImproperlyConfigured(f"{name} must be finite.")
+    if minimum is not None and value < Decimal(str(minimum)):
         raise ImproperlyConfigured(
             f"{name} must be greater than or equal to {minimum}."
         )
@@ -265,3 +281,55 @@ CELERY_BEAT_SCHEDULE = {
         "schedule": 86400,
     }
 }
+
+AI_ANALYSIS_PROVIDER_CLASS = os.getenv(
+    "AI_ANALYSIS_PROVIDER_CLASS",
+    "core.ai.fake.DeterministicFakeAIProvider",
+)
+AI_ANALYSIS_MODEL_NAME = os.getenv(
+    "AI_ANALYSIS_MODEL_NAME",
+    "deterministic-fake-v1",
+)
+AI_ANALYSIS_PROMPT_VERSION = os.getenv(
+    "AI_ANALYSIS_PROMPT_VERSION",
+    "paid-beta-ai-v1",
+)
+AI_ANALYSIS_SCHEMA_VERSION = os.getenv(
+    "AI_ANALYSIS_SCHEMA_VERSION",
+    "paid-beta-ai-v1",
+)
+AI_ANALYSIS_TIMEOUT_SECONDS = env_int(
+    "AI_ANALYSIS_TIMEOUT_SECONDS",
+    60,
+    minimum=1,
+)
+AI_ANALYSIS_MONTHLY_RUN_LIMIT = env_int(
+    "AI_ANALYSIS_MONTHLY_RUN_LIMIT",
+    100,
+    minimum=1,
+)
+AI_ANALYSIS_MONTHLY_ESTIMATED_COST_LIMIT_USD = env_decimal(
+    "AI_ANALYSIS_MONTHLY_ESTIMATED_COST_LIMIT_USD",
+    "100.000000",
+    minimum=0,
+)
+AI_ANALYSIS_ESTIMATED_COST_PER_RUN_USD = env_decimal(
+    "AI_ANALYSIS_ESTIMATED_COST_PER_RUN_USD",
+    "0.000000",
+    minimum=0,
+)
+AI_ANALYSIS_INPUT_COST_PER_MILLION_TOKENS_USD = env_decimal(
+    "AI_ANALYSIS_INPUT_COST_PER_MILLION_TOKENS_USD",
+    "0.000000",
+    minimum=0,
+)
+AI_ANALYSIS_OUTPUT_COST_PER_MILLION_TOKENS_USD = env_decimal(
+    "AI_ANALYSIS_OUTPUT_COST_PER_MILLION_TOKENS_USD",
+    "0.000000",
+    minimum=0,
+)
+AI_ANALYSIS_MAX_SNAPSHOT_BYTES = env_int(
+    "AI_ANALYSIS_MAX_SNAPSHOT_BYTES",
+    100000,
+    minimum=1000,
+)

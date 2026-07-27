@@ -15,6 +15,8 @@ const STAGES = [
 const APPROVAL_GATES = new Set([2, 3, 4, 6, 9]);
 const NOW = "2026-07-26T20:00:00Z";
 const LATER = "2026-07-26T21:00:00Z";
+const AI_NOTICE =
+  "Zoning, title, market, legal, and regulatory information has not been independently verified.";
 
 const USERS = {
   owner: {
@@ -325,6 +327,180 @@ function serializeFinancialScenario(state, scenario) {
   };
 }
 
+function makeAiResult(overrides = {}) {
+  return {
+    verdict: "proceed_with_conditions",
+    executive_summary:
+      "The parcel may support a small infill project after utility and zoning confirmation.",
+    estimated_yield: {
+      minimum_units: 12,
+      maximum_units: 18,
+      basis: "Conceptual density using entered acreage only.",
+    },
+    assumptions: [
+      "The entered parcel boundary and acreage are accurate.",
+      "Public utility capacity has not been confirmed.",
+    ],
+    unknown_information: [
+      "Current title exceptions",
+      "Final municipal interpretation",
+    ],
+    market_considerations: [
+      "Comparable new supply should be confirmed by a qualified analyst.",
+    ],
+    risks: [
+      {
+        risk: "Utility capacity may constrain yield.",
+        severity: "high",
+        basis: "No utility will-serve letter was supplied.",
+      },
+      {
+        risk: "Entitlement timing may change.",
+        severity: "medium",
+        basis: "Municipal review timing is unknown.",
+      },
+    ],
+    mitigations: [
+      "Obtain written utility capacity confirmation.",
+      "Schedule a pre-application meeting.",
+    ],
+    recommended_next_actions: [
+      "Commission a boundary and topographic survey.",
+      "Have counsel review title and zoning.",
+    ],
+    verification_notice: AI_NOTICE,
+    ...overrides,
+  };
+}
+
+function makeAiAnalysis(overrides = {}) {
+  const status = overrides.status ?? "completed";
+  const version = overrides.version ?? 1;
+  const active = ["queued", "running", "validating"].includes(status);
+  const jobStatus =
+    overrides.job?.status ??
+    (status === "validating"
+      ? "running"
+      : status === "completed"
+        ? "completed"
+        : status);
+  const progress =
+    overrides.job?.progress ??
+    (status === "queued"
+      ? 0
+      : status === "running"
+        ? 45
+        : status === "validating"
+          ? 85
+          : status === "completed"
+            ? 100
+            : 60);
+  return {
+    id: overrides.id ?? `analysis-v${version}`,
+    opportunity: overrides.opportunity ?? "opportunity-one",
+    version,
+    source_analysis: overrides.source_analysis ?? null,
+    status,
+    status_label:
+      overrides.status_label ??
+      status.replaceAll("_", " ").replace(/\b\w/g, (letter) =>
+        letter.toUpperCase()),
+    review_status: overrides.review_status ?? "not_submitted",
+    review_status_label:
+      overrides.review_status_label ?? "Not submitted for human approval",
+    is_selected:
+      overrides.is_selected ?? (status === "completed" && version === 1),
+    input_is_current: overrides.input_is_current ?? true,
+    input_snapshot: overrides.input_snapshot ?? {
+      parcel_number: "RH-120-44",
+      lot_size_acres: "2.4000",
+      zoning_code: "MF-15",
+    },
+    provider: overrides.provider ?? "deterministic_fake",
+    model: overrides.model ?? "deterministic-fake-v1",
+    prompt_version: overrides.prompt_version ?? "paid-beta-ai-v1",
+    schema_version: overrides.schema_version ?? "paid-beta-ai-v1",
+    result:
+      overrides.result === undefined
+        ? status === "completed"
+          ? makeAiResult()
+          : null
+        : overrides.result,
+    usage: overrides.usage ?? {
+      input_tokens: status === "completed" ? 820 : 0,
+      output_tokens: status === "completed" ? 610 : 0,
+      total_tokens: status === "completed" ? 1430 : 0,
+    },
+    estimated_cost_usd:
+      overrides.estimated_cost_usd ??
+      (status === "completed" ? "0.0187" : null),
+    safe_error_code:
+      overrides.safe_error_code ??
+      (status === "failed" ? "provider_temporarily_unavailable" : ""),
+    safe_error_message:
+      overrides.safe_error_message ??
+      (status === "failed"
+        ? "The analysis provider was temporarily unavailable."
+        : ""),
+    created_by_email:
+      overrides.created_by_email ?? USERS.team_member.email,
+    reviewed_by_email: overrides.reviewed_by_email ?? null,
+    job: {
+      id: overrides.job?.id ?? `job-analysis-v${version}`,
+      status: jobStatus,
+      progress,
+      attempts: overrides.job?.attempts ?? (active ? 1 : 1),
+      created_at: overrides.job?.created_at ?? NOW,
+      started_at:
+        overrides.job?.started_at ??
+        (status === "queued" ? null : NOW),
+      completed_at:
+        overrides.job?.completed_at ??
+        (status === "completed" ? LATER : null),
+      failed_at:
+        overrides.job?.failed_at ??
+        (status === "failed" ? LATER : null),
+      cancelled_at:
+        overrides.job?.cancelled_at ??
+        (status === "cancelled" ? LATER : null),
+    },
+    created_at: overrides.created_at ?? NOW,
+    updated_at: overrides.updated_at ?? LATER,
+    completed_at:
+      overrides.completed_at ?? (status === "completed" ? LATER : null),
+    allowed_actions: overrides.allowed_actions ?? [],
+  };
+}
+
+function aiAllowedActions(state, analysis) {
+  const opportunity = state.opportunities.find(
+    (item) => item.id === analysis.opportunity,
+  );
+  if (
+    state.role === "viewer" ||
+    !opportunity ||
+    opportunity.status !== "active" ||
+    opportunity.current_stage !== 2
+  ) {
+    return [];
+  }
+  if (["queued", "running", "validating"].includes(analysis.status)) {
+    return ["cancel"];
+  }
+  if (["completed", "failed", "cancelled"].includes(analysis.status)) {
+    return ["retry"];
+  }
+  return [];
+}
+
+function serializeAiAnalysis(state, analysis) {
+  return {
+    ...analysis,
+    job: { ...analysis.job },
+    allowed_actions: aiAllowedActions(state, analysis),
+  };
+}
+
 function allowedActions(state, opportunity, stage) {
   if (
     state.role === "viewer" ||
@@ -335,6 +511,21 @@ function allowedActions(state, opportunity, stage) {
   }
 
   if (!stage.requires_approval) return ["edit", "advance"];
+
+  if (
+    stage.sequence === 2 &&
+    ["editing", "rejected", "stale"].includes(stage.approval_state) &&
+    !state.aiAnalyses.some(
+      (analysis) =>
+        analysis.opportunity === opportunity.id &&
+        analysis.status === "completed" &&
+        analysis.is_selected &&
+        analysis.input_is_current === true &&
+        analysis.result,
+    )
+  ) {
+    return ["edit"];
+  }
 
   switch (stage.approval_state) {
     case "editing":
@@ -416,6 +607,28 @@ async function installApiMock(page, options = {}) {
     financialScenarios: (options.financialScenarios ?? []).map((item) =>
       makeFinancialScenario(item),
     ),
+    aiAnalyses: (options.aiAnalyses ?? []).map((item) =>
+      makeAiAnalysis(item),
+    ),
+    aiUsage: {
+      period_start: "2026-07-01",
+      period_end: "2026-07-31",
+      runs_used: 3,
+      run_limit: 20,
+      runs_remaining: 17,
+      estimated_cost_usd: "0.0561",
+      estimated_cost_limit_usd: "10.0000",
+      estimated_cost_remaining_usd: "9.9439",
+      ...options.aiUsage,
+    },
+    aiPollPlans: Object.fromEntries(
+      Object.entries(options.aiPollPlans ?? {}).map(([id, values]) => [
+        id,
+        [...values],
+      ]),
+    ),
+    nextAiCreate: options.nextAiCreate ?? null,
+    nextAiRetry: options.nextAiRetry ?? null,
     calls: [],
   };
 
@@ -497,6 +710,183 @@ async function installApiMock(page, options = {}) {
         route,
         serializeOpportunity(state, opportunity),
         201,
+      );
+    }
+
+    if (path === "/api/ai-analyses/usage/" && method === "GET") {
+      return fulfillJson(route, state.aiUsage);
+    }
+
+    if (path === "/api/ai-analyses/" && method === "GET") {
+      const opportunityId = url.searchParams.get("opportunity");
+      return fulfillJson(
+        route,
+        state.aiAnalyses
+          .filter(
+            (analysis) =>
+              !opportunityId ||
+              analysis.opportunity === opportunityId,
+          )
+          .sort((left, right) => right.version - left.version)
+          .map((analysis) => serializeAiAnalysis(state, analysis)),
+      );
+    }
+
+    if (path === "/api/ai-analyses/" && method === "POST") {
+      if (state.role === "viewer") {
+        return fulfillJson(
+          route,
+          { detail: "Viewer accounts have read-only access." },
+          403,
+        );
+      }
+      const opportunity = state.opportunities.find(
+        (item) => item.id === body.opportunity,
+      );
+      if (
+        !opportunity ||
+        opportunity.status !== "active" ||
+        opportunity.current_stage !== 2
+      ) {
+        return fulfillJson(
+          route,
+          { detail: "Analyze with AI must be the current stage." },
+          409,
+        );
+      }
+      const nextVersion =
+        Math.max(
+          0,
+          ...state.aiAnalyses
+            .filter((item) => item.opportunity === body.opportunity)
+            .map((item) => item.version),
+        ) + 1;
+      const created = makeAiAnalysis({
+        id: `analysis-v${nextVersion}`,
+        opportunity: body.opportunity,
+        version: nextVersion,
+        status: "queued",
+        is_selected: false,
+        ...(state.nextAiCreate || {}),
+      });
+      state.nextAiCreate = null;
+      state.aiAnalyses.push(created);
+      return fulfillJson(
+        route,
+        {
+          ...serializeAiAnalysis(state, created),
+          idempotent_replay: false,
+        },
+        201,
+      );
+    }
+
+    const aiActionMatch = path.match(
+      /^\/api\/ai-analyses\/([^/]+)\/(retry|cancel)\/$/,
+    );
+    if (aiActionMatch && method === "POST") {
+      const [, analysisId, action] = aiActionMatch;
+      const analysis = state.aiAnalyses.find(
+        (item) => item.id === analysisId,
+      );
+      if (!analysis) {
+        return fulfillJson(route, { detail: "Not found." }, 404);
+      }
+      if (!aiAllowedActions(state, analysis).includes(action)) {
+        return fulfillJson(
+          route,
+          { detail: "This analysis action is not allowed." },
+          403,
+        );
+      }
+
+      if (action === "cancel") {
+        const index = state.aiAnalyses.indexOf(analysis);
+        state.aiAnalyses[index] = makeAiAnalysis({
+          ...analysis,
+          status: "cancelled",
+          status_label: "Cancelled",
+          is_selected: false,
+          result: null,
+          safe_error_code: "",
+          safe_error_message: "",
+          job: {
+            ...analysis.job,
+            status: "cancelled",
+            cancelled_at: LATER,
+          },
+        });
+        return fulfillJson(
+          route,
+          serializeAiAnalysis(state, state.aiAnalyses[index]),
+        );
+      }
+
+      const nextVersion =
+        Math.max(
+          ...state.aiAnalyses
+            .filter((item) => item.opportunity === analysis.opportunity)
+            .map((item) => item.version),
+        ) + 1;
+      const retried = makeAiAnalysis({
+        id: `analysis-v${nextVersion}`,
+        opportunity: analysis.opportunity,
+        version: nextVersion,
+        source_analysis: analysis.id,
+        status: "queued",
+        is_selected: false,
+        ...(state.nextAiRetry || {}),
+      });
+      state.nextAiRetry = null;
+      state.aiAnalyses.push(retried);
+      return fulfillJson(
+        route,
+        {
+          ...serializeAiAnalysis(state, retried),
+          idempotent_replay: false,
+        },
+        201,
+      );
+    }
+
+    const aiDetailMatch = path.match(
+      /^\/api\/ai-analyses\/([^/]+)\/$/,
+    );
+    if (aiDetailMatch && method === "GET") {
+      const index = state.aiAnalyses.findIndex(
+        (item) => item.id === aiDetailMatch[1],
+      );
+      if (index < 0) {
+        return fulfillJson(route, { detail: "Not found." }, 404);
+      }
+      const plan = state.aiPollPlans[state.aiAnalyses[index].id];
+      if (plan?.length) {
+        const transition = plan.shift();
+        const prior = state.aiAnalyses[index];
+        const updated = makeAiAnalysis({
+          ...prior,
+          ...transition,
+          id: prior.id,
+          opportunity: prior.opportunity,
+          version: prior.version,
+          job: {
+            ...prior.job,
+            ...(transition.job || {}),
+          },
+        });
+        if (updated.status === "completed") {
+          state.aiAnalyses.forEach((item) => {
+            if (item.opportunity === updated.opportunity) {
+              item.is_selected = item.id === updated.id;
+            }
+          });
+          updated.is_selected = true;
+        }
+        state.aiAnalyses[index] = updated;
+      }
+      return fulfillJson(
+        route,
+        serializeAiAnalysis(state, state.aiAnalyses[index]),
       );
     }
 
@@ -1072,6 +1462,15 @@ function financialCalls(state, action = "") {
   );
 }
 
+function aiCalls(state, action = "") {
+  return state.calls.filter(
+    (call) =>
+      call.path.startsWith("/api/ai-analyses/") &&
+      !call.path.endsWith("/usage/") &&
+      (!action || call.path.endsWith(`/${action}/`)),
+  );
+}
+
 async function fillCommonFinancialInputs(page, values = RENT_INPUTS) {
   await page.getByLabel("Land cost").fill(values.land_cost);
   await page
@@ -1228,6 +1627,9 @@ test("owner self-submits, explicitly confirms approval, then advances separately
     opportunities: [
       { current_stage: 2, approval_states: { 2: "editing" } },
     ],
+    aiAnalyses: [
+      { id: "approval-ready-analysis", is_selected: true },
+    ],
   });
   await openOnlyOpportunity(page);
 
@@ -1296,7 +1698,7 @@ test("owner self-submits, explicitly confirms approval, then advances separately
 
   await page
     .getByRole("button", {
-      name: "Save progress and continue to Acquire Land",
+      name: "Save approved analysis and continue to Acquire Land",
     })
     .click();
   await expect(page.locator(".topbar-title")).toHaveText("Acquire Land");
@@ -1522,6 +1924,9 @@ test("stale decision conflicts close the dialog and refresh the current state", 
         },
       },
     ],
+    aiAnalyses: [
+      { id: "stale-ready-analysis", is_selected: true },
+    ],
   });
   await openOnlyOpportunity(page);
 
@@ -1665,6 +2070,442 @@ test("stage nine requires approval before separate workflow completion", async (
   ).toBeVisible();
   expect(state.opportunities[0].status).toBe("completed");
   expect(advanceCalls(state)[0].body.from_stage).toBe(9);
+});
+
+test("AI analysis starts, polls persisted states, and renders every validated result field", async ({
+  page,
+}) => {
+  const browserErrors = watchBrowserErrors(page);
+  const state = await installApiMock(page, {
+    opportunities: [
+      { current_stage: 2, approval_states: { 2: "editing" } },
+    ],
+    aiPollPlans: {
+      "analysis-v1": [
+        {
+          status: "running",
+          status_label: "Running",
+          job: { status: "running", progress: 48, attempts: 1 },
+        },
+        {
+          status: "validating",
+          status_label: "Validating",
+          job: { status: "running", progress: 88, attempts: 1 },
+        },
+        {
+          status: "completed",
+          status_label: "Completed",
+          is_selected: true,
+          result: makeAiResult(),
+          usage: {
+            input_tokens: 820,
+            output_tokens: 610,
+            total_tokens: 1430,
+          },
+          estimated_cost_usd: "0.0187",
+          job: {
+            status: "completed",
+            progress: 100,
+            attempts: 1,
+            completed_at: LATER,
+          },
+          completed_at: LATER,
+        },
+      ],
+    },
+  });
+  await openOnlyOpportunity(page);
+
+  await expect(page.getByTestId("ai-analysis-stage")).toBeVisible();
+  await expect(
+    page.getByRole("button", {
+      name: "Submit Analyze with AI for approval",
+    }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "Start AI analysis" }).click();
+
+  await expect(
+    page.getByLabel("Latest AI analysis version 1"),
+  ).toContainText("Queued");
+  await expect(
+    page.getByRole("progressbar", { name: "AI analysis progress" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", {
+      name: "Validated feasibility analysis",
+    }),
+  ).toBeVisible({ timeout: 6000 });
+
+  await expect(page.getByText("proceed_with_conditions")).toBeVisible();
+  for (const heading of [
+    "Executive summary",
+    "Estimated yield",
+    "Assumptions",
+    "Unknown information",
+    "Market considerations",
+    "Risks",
+    "Mitigations",
+    "Recommended next actions",
+  ]) {
+    await expect(
+      page.getByRole("heading", { name: heading }),
+    ).toBeVisible();
+  }
+  await expect(
+    page.getByText("Utility capacity may constrain yield."),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Obtain written utility capacity confirmation."),
+  ).toBeVisible();
+  await expect(page.getByText(AI_NOTICE).first()).toBeVisible();
+  await expect(page.getByText("deterministic_fake")).toBeVisible();
+  await expect(page.getByText("deterministic-fake-v1")).toBeVisible();
+  await expect(page.getByText("paid-beta-ai-v1").first()).toBeVisible();
+  await expect(page.getByText("$0.0187")).toBeVisible();
+  const usage = page.getByRole("region", { name: "Workspace AI usage" });
+  await expect(usage).toContainText("3 of 20");
+  await expect(usage).toContainText("17");
+  await expect(usage).toContainText("$0.0561 of $10.0000");
+  await expect(usage).toContainText("$9.9439 remaining");
+  await expect(
+    page.getByRole("button", {
+      name: "Submit Analyze with AI for approval",
+    }),
+  ).toBeVisible();
+
+  expect(
+    aiCalls(state).filter(
+      (call) =>
+        call.method === "POST" &&
+        call.path === "/api/ai-analyses/",
+    ),
+  ).toHaveLength(1);
+  expect(
+    aiCalls(state).filter(
+      (call) =>
+        call.method === "GET" &&
+        call.path === "/api/ai-analyses/analysis-v1/",
+    ).length,
+  ).toBeGreaterThanOrEqual(3);
+  await expectNoBrokenValues(page);
+  expect(browserErrors).toEqual([]);
+});
+
+test("failed AI retry preserves the prior selected valid analysis", async ({
+  page,
+}) => {
+  const state = await installApiMock(page, {
+    opportunities: [
+      { current_stage: 2, approval_states: { 2: "editing" } },
+    ],
+    aiAnalyses: [
+      {
+        id: "analysis-v1",
+        version: 1,
+        status: "completed",
+        is_selected: true,
+      },
+      {
+        id: "analysis-v2",
+        version: 2,
+        status: "failed",
+        is_selected: false,
+        source_analysis: "analysis-v1",
+      },
+    ],
+    aiPollPlans: {
+      "analysis-v3": [
+        {
+          status: "failed",
+          status_label: "Failed",
+          is_selected: false,
+          result: null,
+          safe_error_code: "provider_temporarily_unavailable",
+          safe_error_message:
+            "The analysis provider was temporarily unavailable.",
+          job: {
+            status: "failed",
+            progress: 25,
+            attempts: 1,
+            failed_at: LATER,
+          },
+        },
+      ],
+    },
+  });
+  await openOnlyOpportunity(page);
+
+  await expect(
+    page.getByText(
+      "The failed rerun did not replace the selected valid analysis.",
+    ),
+  ).toBeVisible();
+  await expect(
+    page.getByText(
+      "The parcel may support a small infill project after utility and zoning confirmation.",
+    ),
+  ).toBeVisible();
+
+  await page.getByRole("button", { name: "Retry analysis" }).click();
+  await expect(
+    page.getByLabel("Latest AI analysis version 3"),
+  ).toContainText("Failed", { timeout: 4000 });
+  await expect(
+    page.getByText(
+      "Version 1 remains available for review and approval.",
+    ),
+  ).toBeVisible();
+  await expect(
+    page.getByText(
+      "The parcel may support a small infill project after utility and zoning confirmation.",
+    ),
+  ).toBeVisible();
+  expect(
+    state.aiAnalyses.find((analysis) => analysis.id === "analysis-v1")
+      .is_selected,
+  ).toBe(true);
+  expect(aiCalls(state, "retry")).toHaveLength(1);
+});
+
+test("changed parcel inputs keep the selected analysis historical and block approval", async ({
+  page,
+}) => {
+  const browserErrors = watchBrowserErrors(page);
+  await installApiMock(page, {
+    opportunities: [
+      { current_stage: 2, approval_states: { 2: "editing" } },
+    ],
+    aiAnalyses: [
+      {
+        id: "analysis-v1",
+        version: 1,
+        status: "completed",
+        is_selected: true,
+        input_is_current: false,
+      },
+      {
+        id: "analysis-v2",
+        version: 2,
+        status: "failed",
+        is_selected: false,
+        source_analysis: "analysis-v1",
+      },
+    ],
+  });
+  await openOnlyOpportunity(page);
+
+  await expect(page.getByText("INPUTS CHANGED").first()).toBeVisible();
+  await expect(
+    page.getByRole("alert").filter({
+      hasText: "Parcel inputs changed after this analysis",
+    }),
+  ).toContainText("cannot be submitted for approval");
+  await expect(page.getByText(/HISTORICAL ANALYSIS/)).toBeVisible();
+  await expect(
+    page.getByText(
+      "The failed rerun did not replace the selected valid analysis.",
+    ),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", {
+      name: "Submit Analyze with AI for approval",
+    }),
+  ).toHaveCount(0);
+  expect(browserErrors).toEqual([]);
+});
+
+test("Team Members can start and cancel AI work but cannot approve it", async ({
+  page,
+}) => {
+  const state = await installApiMock(page, {
+    role: "team_member",
+    opportunities: [
+      { current_stage: 2, approval_states: { 2: "editing" } },
+    ],
+  });
+  await openOnlyOpportunity(page);
+
+  await expect(
+    page.getByRole("button", { name: "Start AI analysis" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Start AI analysis" }).click();
+  await expect(
+    page.getByRole("button", { name: "Cancel analysis" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Cancel analysis" }).click();
+  await expect(
+    page.getByLabel("Latest AI analysis version 1"),
+  ).toContainText("Cancelled");
+  await expect(
+    page.getByRole("button", { name: "Approve Analyze with AI" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Reject Analyze with AI" }),
+  ).toHaveCount(0);
+  expect(aiCalls(state, "cancel")).toHaveLength(1);
+});
+
+test("Viewers can inspect AI history and results but cannot mutate them", async ({
+  page,
+}) => {
+  const state = await installApiMock(page, {
+    role: "viewer",
+    opportunities: [
+      { current_stage: 2, approval_states: { 2: "editing" } },
+    ],
+    aiAnalyses: [
+      {
+        id: "viewer-valid",
+        version: 1,
+        status: "completed",
+        is_selected: true,
+      },
+      {
+        id: "viewer-failed",
+        version: 2,
+        status: "failed",
+        is_selected: false,
+      },
+    ],
+  });
+  await openOnlyOpportunity(page);
+
+  await expect(
+    page.getByRole("heading", {
+      name: "Validated feasibility analysis",
+    }),
+  ).toBeVisible();
+  await expect(page.getByText(AI_NOTICE).first()).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Start AI analysis" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Retry analysis" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Cancel analysis" }),
+  ).toHaveCount(0);
+  expect(
+    state.calls.filter((call) => call.method !== "GET"),
+  ).toHaveLength(0);
+});
+
+test("running AI work survives a browser refresh and resumes polling", async ({
+  page,
+}) => {
+  const state = await installApiMock(page, {
+    opportunities: [
+      { current_stage: 2, approval_states: { 2: "editing" } },
+    ],
+    aiAnalyses: [
+      {
+        id: "persistent-analysis",
+        version: 1,
+        status: "running",
+        is_selected: false,
+        job: { status: "running", progress: 36, attempts: 1 },
+      },
+    ],
+    aiPollPlans: {
+      "persistent-analysis": [
+        {
+          status: "running",
+          job: { status: "running", progress: 52, attempts: 1 },
+        },
+        {
+          status: "validating",
+          job: { status: "running", progress: 89, attempts: 1 },
+        },
+        {
+          status: "completed",
+          is_selected: true,
+          result: makeAiResult(),
+          job: {
+            status: "completed",
+            progress: 100,
+            completed_at: LATER,
+          },
+          completed_at: LATER,
+        },
+      ],
+    },
+  });
+  await openOnlyOpportunity(page);
+  await expect(
+    page.getByLabel("Latest AI analysis version 1"),
+  ).toContainText("Running");
+
+  await reloadOnlyOpportunity(page);
+  await expect(page.getByTestId("ai-analysis-stage")).toBeVisible();
+  await expect(
+    page.getByRole("heading", {
+      name: "Validated feasibility analysis",
+    }),
+  ).toBeVisible({ timeout: 5000 });
+  expect(
+    aiCalls(state).filter(
+      (call) =>
+        call.method === "POST" &&
+        call.path === "/api/ai-analyses/",
+    ),
+  ).toHaveLength(0);
+  expect(
+    aiCalls(state).filter(
+      (call) =>
+        call.method === "GET" &&
+        call.path === "/api/ai-analyses/",
+    ).length,
+  ).toBeGreaterThanOrEqual(2);
+});
+
+test("AI analysis controls and structured results fit mobile and tablet layouts", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const browserErrors = watchBrowserErrors(page);
+  await installApiMock(page, {
+    opportunities: [
+      { current_stage: 2, approval_states: { 2: "editing" } },
+    ],
+    aiAnalyses: [
+      {
+        id: "responsive-analysis",
+        status: "completed",
+        is_selected: true,
+      },
+    ],
+  });
+  await openOnlyOpportunity(page);
+
+  await expect(
+    page.getByRole("heading", {
+      name: "Validated feasibility analysis",
+    }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", {
+      name: "Submit Analyze with AI for approval",
+    }),
+  ).toBeVisible();
+  let dimensions = await page.evaluate(() => ({
+    viewport: window.innerWidth,
+    documentWidth: document.documentElement.scrollWidth,
+  }));
+  expect(dimensions.documentWidth).toBeLessThanOrEqual(
+    dimensions.viewport + 1,
+  );
+
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await expect(page.getByText("Utility capacity may constrain yield.")).toBeVisible();
+  dimensions = await page.evaluate(() => ({
+    viewport: window.innerWidth,
+    documentWidth: document.documentElement.scrollWidth,
+  }));
+  expect(dimensions.documentWidth).toBeLessThanOrEqual(
+    dimensions.viewport + 1,
+  );
+  await expectNoBrokenValues(page);
+  expect(browserErrors).toEqual([]);
 });
 
 test("rent scenario starts blank and displays only server-calculated results", async ({

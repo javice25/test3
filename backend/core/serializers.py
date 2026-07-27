@@ -5,6 +5,7 @@ from django.db import transaction
 from rest_framework import serializers
 
 from .models import (
+    AIAnalysis,
     Approval,
     AuditEvent,
     FinancialScenario,
@@ -36,7 +37,9 @@ from .financial_services import (
     scenario_input_values,
 )
 from .approval_services import (
+    ai_analysis_stage_has_effective_approval,
     latest_stage_approval,
+    selected_completed_ai_analysis,
     stage_approval_state,
     stage_requires_approval,
 )
@@ -322,6 +325,16 @@ class ApprovalSerializer(serializers.ModelSerializer):
         allow_null=True,
     )
     is_self_approval = serializers.SerializerMethodField()
+    ai_analysis_id = serializers.UUIDField(
+        source="ai_analysis.id",
+        read_only=True,
+        allow_null=True,
+    )
+    ai_analysis_version = serializers.IntegerField(
+        source="ai_analysis.version",
+        read_only=True,
+        allow_null=True,
+    )
 
     class Meta:
         model = Approval
@@ -337,6 +350,8 @@ class ApprovalSerializer(serializers.ModelSerializer):
             "comment",
             "is_self_approval",
             "self_approval_confirmed",
+            "ai_analysis_id",
+            "ai_analysis_version",
             "stale_at",
             "staled_by_email",
             "stale_reason",
@@ -406,6 +421,12 @@ class StageRecordSerializer(serializers.ModelSerializer):
     def get_approval_state(self, instance):
         state = stage_approval_state(instance)
         if (
+            instance.key == "analyze_with_ai"
+            and state == "approved"
+            and not ai_analysis_stage_has_effective_approval(instance)
+        ):
+            return "editing"
+        if (
             instance.key == "finance_project"
             and state == "approved"
             and not finance_stage_has_effective_scenario_approval(instance)
@@ -437,6 +458,22 @@ class StageRecordSerializer(serializers.ModelSerializer):
             return []
 
         state = stage_approval_state(instance)
+        if instance.key == "analyze_with_ai":
+            if ai_analysis_stage_has_effective_approval(instance):
+                return ["edit", "advance"]
+            if state == "requested":
+                if membership.role == Membership.Role.OWNER:
+                    return ["approve", "reject"]
+                return []
+            actions = ["edit"]
+            analysis = selected_completed_ai_analysis(instance.opportunity)
+            if (
+                state in {"editing", "rejected", "stale"}
+                and analysis
+                and analysis.review_status != AIAnalysis.ReviewStatus.STALE
+            ):
+                actions.append("submit")
+            return actions
         if instance.key == "finance_project":
             if finance_stage_has_effective_scenario_approval(instance):
                 return ["edit", "advance"]
@@ -471,6 +508,7 @@ class OpportunitySerializer(serializers.ModelSerializer):
             "description",
             "status",
             "current_stage",
+            "selected_ai_analysis",
             "selected_financial_scenario",
             "parcel",
             "stages",
@@ -482,6 +520,7 @@ class OpportunitySerializer(serializers.ModelSerializer):
             "id",
             "status",
             "current_stage",
+            "selected_ai_analysis",
             "selected_financial_scenario",
             "stages",
             "created_by_email",
@@ -850,6 +889,190 @@ class FinancialScenarioNameSerializer(serializers.Serializer):
     )
 
 
+class AIAnalysisCreateSerializer(serializers.Serializer):
+    ALLOWED_FIELDS = {"opportunity", "idempotency_key"}
+
+    opportunity = serializers.UUIDField()
+    idempotency_key = serializers.CharField(
+        max_length=255,
+        trim_whitespace=True,
+    )
+
+    def to_internal_value(self, data):
+        unexpected = sorted(set(data) - self.ALLOWED_FIELDS)
+        if unexpected:
+            raise serializers.ValidationError(
+                {
+                    field: "This field is managed by the AI analysis service."
+                    for field in unexpected
+                }
+            )
+        return super().to_internal_value(data)
+
+    def validate_idempotency_key(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError(
+                "Provide a non-empty idempotency key."
+            )
+        return value
+
+
+class AIAnalysisRetrySerializer(serializers.Serializer):
+    ALLOWED_FIELDS = {"idempotency_key"}
+
+    idempotency_key = serializers.CharField(
+        max_length=255,
+        trim_whitespace=True,
+    )
+
+    def to_internal_value(self, data):
+        unexpected = sorted(set(data) - self.ALLOWED_FIELDS)
+        if unexpected:
+            raise serializers.ValidationError(
+                {
+                    field: "This field is managed by the AI analysis service."
+                    for field in unexpected
+                }
+            )
+        return super().to_internal_value(data)
+
+    def validate_idempotency_key(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError(
+                "Provide a non-empty idempotency key."
+            )
+        return value
+
+
+class AIAnalysisJobSerializer(serializers.ModelSerializer):
+    status_label = serializers.CharField(
+        source="get_status_display",
+        read_only=True,
+    )
+
+    class Meta:
+        model = Job
+        fields = [
+            "id",
+            "status",
+            "status_label",
+            "attempts",
+            "progress",
+            "safe_error_code",
+            "safe_error_message",
+            "created_at",
+            "updated_at",
+            "started_at",
+            "completed_at",
+            "failed_at",
+            "cancelled_at",
+            "expires_at",
+        ]
+        read_only_fields = fields
+
+
+class AIAnalysisSerializer(serializers.ModelSerializer):
+    status_label = serializers.CharField(
+        source="get_status_display",
+        read_only=True,
+    )
+    review_status_label = serializers.CharField(
+        source="get_review_status_display",
+        read_only=True,
+    )
+    is_selected = serializers.SerializerMethodField()
+    input_is_current = serializers.SerializerMethodField()
+    model = serializers.CharField(source="model_name", read_only=True)
+    created_by_email = serializers.EmailField(
+        source="created_by.email",
+        read_only=True,
+    )
+    reviewed_by_email = serializers.EmailField(
+        source="reviewed_by.email",
+        read_only=True,
+        allow_null=True,
+    )
+    job = AIAnalysisJobSerializer(read_only=True)
+    allowed_actions = serializers.SerializerMethodField()
+
+    class Meta:
+        model = AIAnalysis
+        fields = [
+            "id",
+            "opportunity",
+            "version",
+            "source_analysis",
+            "status",
+            "status_label",
+            "review_status",
+            "review_status_label",
+            "is_selected",
+            "input_is_current",
+            "input_snapshot",
+            "provider",
+            "model",
+            "prompt_version",
+            "schema_version",
+            "result",
+            "usage",
+            "estimated_cost_usd",
+            "safe_error_code",
+            "safe_error_message",
+            "created_by_email",
+            "reviewed_by_email",
+            "job",
+            "created_at",
+            "updated_at",
+            "started_at",
+            "validating_at",
+            "completed_at",
+            "failed_at",
+            "cancelled_at",
+            "reviewed_at",
+            "allowed_actions",
+        ]
+        read_only_fields = fields
+
+    def get_is_selected(self, instance):
+        return instance.opportunity.selected_ai_analysis_id == instance.id
+
+    def get_input_is_current(self, instance):
+        from .ai_services import ai_analysis_matches_current_inputs
+
+        return ai_analysis_matches_current_inputs(instance)
+
+    def get_allowed_actions(self, instance):
+        request = self.context.get("request")
+        if not request or not request.user.is_authenticated:
+            return []
+        try:
+            membership = request.user.membership
+        except Membership.DoesNotExist:
+            return []
+        if (
+            membership.organization_id != instance.organization_id
+            or membership.role == Membership.Role.VIEWER
+            or instance.opportunity.status != Opportunity.Status.ACTIVE
+            or instance.opportunity.current_stage != 2
+        ):
+            return []
+        if instance.status in {
+            AIAnalysis.Status.QUEUED,
+            AIAnalysis.Status.RUNNING,
+            AIAnalysis.Status.VALIDATING,
+        }:
+            return ["cancel"]
+        if instance.status in {
+            AIAnalysis.Status.COMPLETED,
+            AIAnalysis.Status.FAILED,
+            AIAnalysis.Status.CANCELLED,
+        }:
+            return ["retry"]
+        return []
+
+
 class JobCreateSerializer(serializers.Serializer):
     ALLOWED_FIELDS = {
         "job_type",
@@ -894,6 +1117,13 @@ class JobCreateSerializer(serializers.Serializer):
         if not value:
             raise serializers.ValidationError(
                 "Provide a non-empty idempotency key."
+            )
+        return value
+
+    def validate_job_type(self, value):
+        if value == Job.Type.AI_ANALYSIS:
+            raise serializers.ValidationError(
+                "Use the AI analysis endpoint to create this job type."
             )
         return value
 

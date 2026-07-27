@@ -1,3 +1,5 @@
+import uuid
+
 from django.contrib.admin.sites import site
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models.deletion import ProtectedError
@@ -6,6 +8,7 @@ from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
+from core.ai_services import create_ai_analysis, retry_ai_analysis
 from core.approval_services import (
     APPROVAL_GATE_STAGE_KEYS,
     MATERIAL_OPPORTUNITY_FIELDS,
@@ -13,6 +16,7 @@ from core.approval_services import (
 )
 from core.models import (
     Approval,
+    AIAnalysis,
     AuditEvent,
     Membership,
     Opportunity,
@@ -21,6 +25,7 @@ from core.models import (
     StageRecord,
     StageTransition,
 )
+from core.tasks import execute_job
 
 from .helpers import (
     parcel_payload,
@@ -150,12 +155,58 @@ class ApprovalWorkflowTests(APITestCase):
         )
         self.assertEqual(approved.status_code, status.HTTP_200_OK, approved.data)
 
+    def complete_ai_analysis(self, opportunity, *, force_new=False):
+        opportunity.refresh_from_db()
+        selected = opportunity.selected_ai_analysis
+        if (
+            selected
+            and selected.status == AIAnalysis.Status.COMPLETED
+            and not force_new
+        ):
+            return selected
+        idempotency_key = f"approval-test-{uuid.uuid4()}"
+        if selected:
+            analysis, created = retry_ai_analysis(
+                analysis=selected,
+                actor=opportunity.created_by,
+                idempotency_key=idempotency_key,
+                enqueue=False,
+            )
+        else:
+            analysis, created = create_ai_analysis(
+                opportunity=opportunity,
+                actor=opportunity.created_by,
+                idempotency_key=idempotency_key,
+                enqueue=False,
+            )
+        self.assertTrue(created)
+        execute_job.run(str(analysis.job_id))
+        analysis.refresh_from_db()
+        opportunity.refresh_from_db()
+        self.assertEqual(analysis.status, AIAnalysis.Status.COMPLETED)
+        self.assertEqual(opportunity.selected_ai_analysis_id, analysis.id)
+        return analysis
+
     def advance_to(self, target_sequence, opportunity=None):
         opportunity = opportunity or self.opportunity
         response = self.detail(opportunity)
         for sequence in range(opportunity.current_stage, target_sequence):
             if sequence == 4:
                 self.approve_financial_scenario(opportunity)
+            elif sequence == 2:
+                self.complete_ai_analysis(opportunity)
+                submitted = self.submit(sequence, opportunity)
+                self.assertEqual(
+                    submitted.status_code,
+                    status.HTTP_200_OK,
+                    submitted.data,
+                )
+                approved = self.approve(sequence, opportunity=opportunity)
+                self.assertEqual(
+                    approved.status_code,
+                    status.HTTP_200_OK,
+                    approved.data,
+                )
             elif sequence in GATED_SEQUENCES:
                 submitted = self.submit(sequence, opportunity)
                 self.assertEqual(
@@ -172,6 +223,8 @@ class ApprovalWorkflowTests(APITestCase):
             response = self.advance(sequence, opportunity)
             self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
             opportunity.refresh_from_db()
+        if target_sequence == 2:
+            self.complete_ai_analysis(opportunity)
         return response
 
     def test_gate_keys_and_initial_stage_serialization_are_exact(self):
@@ -382,6 +435,13 @@ class ApprovalWorkflowTests(APITestCase):
         self.assertEqual(stage["allowed_actions"], ["edit", "submit"])
         self.opportunity.refresh_from_db()
         self.assertEqual(self.opportunity.current_stage, 2)
+        analysis = self.opportunity.selected_ai_analysis
+        analysis.refresh_from_db()
+        self.assertEqual(
+            analysis.review_status,
+            AIAnalysis.ReviewStatus.REJECTED,
+        )
+        self.assertEqual(analysis.reviewed_by, self.owner)
 
         blocked = self.advance(2)
         self.assertEqual(blocked.status_code, status.HTTP_409_CONFLICT)
@@ -392,6 +452,12 @@ class ApprovalWorkflowTests(APITestCase):
         stage = self.stage(resubmitted, 2)
         self.assertEqual(stage["approval_state"], "requested")
         self.assertEqual(stage["approval"]["attempt"], 2)
+        analysis.refresh_from_db()
+        self.assertEqual(
+            analysis.review_status,
+            AIAnalysis.ReviewStatus.PENDING_APPROVAL,
+        )
+        self.assertIsNone(analysis.reviewed_by)
 
     def test_duplicate_and_terminal_actions_return_conflict(self):
         self.advance_to(2)
@@ -443,9 +509,15 @@ class ApprovalWorkflowTests(APITestCase):
         self.assertEqual(changed.status_code, status.HTTP_200_OK, changed.data)
         stage = self.stage(changed, 2)
         self.assertEqual(stage["approval_state"], "stale")
-        self.assertEqual(stage["allowed_actions"], ["edit", "submit"])
+        self.assertEqual(stage["allowed_actions"], ["edit"])
         approval.refresh_from_db()
         self.assertIsNotNone(approval.stale_at)
+        analysis = self.opportunity.selected_ai_analysis
+        analysis.refresh_from_db()
+        self.assertEqual(
+            analysis.review_status,
+            AIAnalysis.ReviewStatus.STALE,
+        )
         stale_event = AuditEvent.objects.get(event_type="approval.stale")
         self.assertIn("opportunity.name", stale_event.metadata["changed_fields"])
         self.assertIn("parcel.notes", stale_event.metadata["changed_fields"])
@@ -453,6 +525,10 @@ class ApprovalWorkflowTests(APITestCase):
         cannot_decide = self.approve(2)
         self.assertEqual(cannot_decide.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(cannot_decide.data["code"], "approval_stale")
+        stale_submit = self.submit(2)
+        self.assertEqual(stale_submit.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(stale_submit.data["code"], "ai_analysis_required")
+        self.complete_ai_analysis(self.opportunity, force_new=True)
         resubmitted = self.submit(2)
         self.assertEqual(
             self.stage(resubmitted, 2)["approval"]["attempt"],
@@ -585,10 +661,12 @@ class ApprovalWorkflowTests(APITestCase):
     def test_model_defensively_enforces_self_confirmation_and_tenant_links(self):
         self.advance_to(2)
         stage = self.opportunity.stages.get(sequence=2)
+        analysis = self.opportunity.selected_ai_analysis
         approval = Approval.objects.create(
             organization=self.organization,
             opportunity=self.opportunity,
             stage_record=stage,
+            ai_analysis=analysis,
             attempt=1,
             material_digest="a" * 64,
             requested_by=self.owner,
@@ -605,6 +683,7 @@ class ApprovalWorkflowTests(APITestCase):
                 organization=other_org,
                 opportunity=self.opportunity,
                 stage_record=stage,
+                ai_analysis=analysis,
                 attempt=2,
                 material_digest="b" * 64,
                 requested_by=self.owner,

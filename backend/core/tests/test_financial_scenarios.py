@@ -7,6 +7,7 @@ from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
+from core.ai_services import create_ai_analysis
 from core.financial_services import (
     FINANCIAL_FORMULA_VERSION,
     _money,
@@ -21,6 +22,7 @@ from core.models import (
     StageRecord,
     StageTransition,
 )
+from core.tasks import execute_job
 
 from .helpers import (
     parcel_payload,
@@ -82,10 +84,24 @@ class FinancialScenarioTests(APITestCase):
             format="json",
         )
 
-    def advance_to_finance(self, opportunity):
+    def advance_to_finance(self, opportunity, *, actor=None):
+        actor = actor or opportunity.created_by or self.owner
         response = self.advance_stage(opportunity, 1)
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
         for sequence in (2, 3):
+            if sequence == 2:
+                analysis, created = create_ai_analysis(
+                    opportunity=opportunity,
+                    actor=actor,
+                    idempotency_key=f"finance-test-ai-{opportunity.pk}",
+                    enqueue=False,
+                )
+                self.assertTrue(created)
+                result = execute_job.apply(
+                    args=[str(analysis.job_id)],
+                    throw=False,
+                )
+                self.assertTrue(result.successful(), result.result)
             response = self.submit_stage(opportunity, sequence)
             self.assertEqual(
                 response.status_code,
@@ -1058,7 +1074,7 @@ class FinancialScenarioTests(APITestCase):
         )
         self.client.force_authenticate(other_owner)
         other_opportunity = self.create_opportunity(name="Other Finance")
-        self.advance_to_finance(other_opportunity)
+        self.advance_to_finance(other_opportunity, actor=other_owner)
         foreign = self.create_scenario(
             rent_scenario_payload(other_opportunity.pk, name="Foreign Scenario"),
             opportunity=other_opportunity,

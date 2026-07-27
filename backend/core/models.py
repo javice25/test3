@@ -1,4 +1,5 @@
 import uuid
+from decimal import Decimal
 
 from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
 from django.contrib.auth.models import PermissionsMixin
@@ -212,6 +213,13 @@ class Opportunity(models.Model):
         blank=True,
         related_name="selected_for_opportunities",
     )
+    selected_ai_analysis = models.ForeignKey(
+        "AIAnalysis",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="selected_for_opportunities",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -228,6 +236,20 @@ class Opportunity(models.Model):
         return self.name
 
     def save(self, *args, **kwargs):
+        if self.selected_ai_analysis_id:
+            analysis = self.selected_ai_analysis
+            if analysis.organization_id != self.organization_id:
+                raise ValidationError(
+                    "Selected AI analysis must belong to the same organization."
+                )
+            if self.pk and analysis.opportunity_id != self.pk:
+                raise ValidationError(
+                    "Selected AI analysis must belong to this opportunity."
+                )
+            if analysis.status != analysis.Status.COMPLETED:
+                raise ValidationError(
+                    "Only a completed AI analysis can be selected."
+                )
         if self.selected_financial_scenario_id:
             scenario = self.selected_financial_scenario
             if scenario.organization_id != self.organization_id:
@@ -387,6 +409,13 @@ class Approval(models.Model):
         blank=True,
         related_name="stage_approvals",
     )
+    ai_analysis = models.ForeignKey(
+        "AIAnalysis",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="stage_approvals",
+    )
     attempt = models.PositiveSmallIntegerField()
     material_digest = models.CharField(max_length=64)
     status = models.CharField(
@@ -483,9 +512,38 @@ class Approval(models.Model):
                     raise ValidationError(
                         "Approval scenario must belong to the same opportunity."
                     )
+                if self.ai_analysis_id:
+                    raise ValidationError(
+                        "Finance Project approvals cannot link an AI analysis."
+                    )
+            elif self.stage_record.key == "analyze_with_ai":
+                if not self.ai_analysis_id:
+                    raise ValidationError(
+                        "Analyze with AI approvals require an AI analysis."
+                    )
+                if self.financial_scenario_id:
+                    raise ValidationError(
+                        "Analyze with AI approvals cannot link a financial scenario."
+                    )
+                if self.ai_analysis.organization_id != self.organization_id:
+                    raise ValidationError(
+                        "Approval analysis must belong to the same organization."
+                    )
+                if self.ai_analysis.opportunity_id != self.opportunity_id:
+                    raise ValidationError(
+                        "Approval analysis must belong to the same opportunity."
+                    )
+                if self.ai_analysis.status != self.ai_analysis.Status.COMPLETED:
+                    raise ValidationError(
+                        "Only a completed AI analysis can be submitted for approval."
+                    )
             elif self.financial_scenario_id:
                 raise ValidationError(
                     "Financial scenarios can only be linked to Finance Project."
+                )
+            elif self.ai_analysis_id:
+                raise ValidationError(
+                    "AI analyses can only be linked to Analyze with AI."
                 )
             if any(
                 [
@@ -509,6 +567,7 @@ class Approval(models.Model):
             "opportunity_id",
             "stage_record_id",
             "financial_scenario_id",
+            "ai_analysis_id",
             "attempt",
             "material_digest",
             "requested_by_id",
@@ -1036,6 +1095,323 @@ class Job(models.Model):
 
     def __str__(self):
         return f"{self.get_job_type_display()} ({self.status})"
+
+
+class ProtectedAIAnalysisQuerySet(models.QuerySet):
+    def update(self, **kwargs):
+        if kwargs == {"job": None}:
+            return super().update(**kwargs)
+        raise ValidationError("AI analysis records cannot be updated in bulk.")
+
+    def delete(self):
+        raise ValidationError("AI analysis records cannot be deleted.")
+
+
+class AIAnalysis(models.Model):
+    class Status(models.TextChoices):
+        QUEUED = "queued", "Queued"
+        RUNNING = "running", "Running"
+        VALIDATING = "validating", "Validating"
+        COMPLETED = "completed", "Completed"
+        FAILED = "failed", "Failed"
+        CANCELLED = "cancelled", "Cancelled"
+
+    class ReviewStatus(models.TextChoices):
+        UNREVIEWED = "unreviewed", "Unreviewed"
+        PENDING_APPROVAL = "pending_approval", "Pending approval"
+        APPROVED = "approved", "Approved"
+        REJECTED = "rejected", "Rejected"
+        STALE = "stale", "Stale"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.PROTECT,
+        related_name="ai_analyses",
+    )
+    opportunity = models.ForeignKey(
+        Opportunity,
+        on_delete=models.PROTECT,
+        related_name="ai_analyses",
+    )
+    job = models.OneToOneField(
+        Job,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="ai_analysis",
+    )
+    version = models.PositiveIntegerField()
+    source_analysis = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="revisions",
+    )
+    idempotency_key = models.CharField(max_length=255)
+    request_fingerprint = models.CharField(max_length=64)
+    input_snapshot = models.JSONField()
+    input_hash = models.CharField(max_length=64)
+    provider = models.CharField(max_length=100)
+    model_name = models.CharField(max_length=100)
+    prompt_version = models.CharField(max_length=100)
+    schema_version = models.CharField(max_length=100)
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.QUEUED,
+    )
+    review_status = models.CharField(
+        max_length=30,
+        choices=ReviewStatus.choices,
+        default=ReviewStatus.UNREVIEWED,
+    )
+    result = models.JSONField(null=True, blank=True)
+    result_hash = models.CharField(max_length=64, blank=True)
+    usage = models.JSONField(default=dict, blank=True)
+    estimated_cost_usd = models.DecimalField(
+        max_digits=14,
+        decimal_places=6,
+        default=Decimal("0"),
+    )
+    safe_error_code = models.CharField(max_length=100, blank=True)
+    safe_error_message = models.CharField(max_length=500, blank=True)
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="created_ai_analyses",
+    )
+    reviewed_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="reviewed_ai_analyses",
+    )
+    review_comment = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    validating_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    failed_at = models.DateTimeField(null=True, blank=True)
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+
+    objects = ProtectedAIAnalysisQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["-version", "-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["opportunity", "version"],
+                name="unique_ai_analysis_version",
+            ),
+            models.UniqueConstraint(
+                fields=["organization", "idempotency_key"],
+                name="unique_ai_analysis_org_idempotency",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(version__gte=1),
+                name="ai_analysis_version_at_least_one",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(estimated_cost_usd__gte=0),
+                name="ai_analysis_cost_nonnegative",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["organization", "opportunity", "-version"],
+                name="ai_analysis_tenant_version_idx",
+            ),
+            models.Index(
+                fields=["organization", "status", "-created_at"],
+                name="ai_analysis_tenant_status_idx",
+            ),
+            models.Index(
+                fields=["organization", "review_status", "-created_at"],
+                name="ai_analysis_review_status_idx",
+            ),
+        ]
+
+    def _validate_tenant_links(self):
+        if self.opportunity.organization_id != self.organization_id:
+            raise ValidationError(
+                "AI analysis organization must match its opportunity."
+            )
+        if self.job_id:
+            if self.job.organization_id != self.organization_id:
+                raise ValidationError(
+                    "AI analysis job must belong to the same organization."
+                )
+            if self.job.job_type != Job.Type.AI_ANALYSIS:
+                raise ValidationError(
+                    "AI analysis must link to an AI analysis job."
+                )
+            if (
+                self.job.related_resource_type != "ai_analysis"
+                or self.job.related_resource_id != str(self.pk)
+            ):
+                raise ValidationError(
+                    "AI analysis job must reference this analysis."
+                )
+        if self.source_analysis_id:
+            if self.source_analysis.organization_id != self.organization_id:
+                raise ValidationError(
+                    "Source analysis must belong to the same organization."
+                )
+            if self.source_analysis.opportunity_id != self.opportunity_id:
+                raise ValidationError(
+                    "Source analysis must belong to the same opportunity."
+                )
+            if self.source_analysis.version >= self.version:
+                raise ValidationError(
+                    "Source analysis must be an earlier version."
+                )
+
+    def save(self, *args, **kwargs):
+        self._validate_tenant_links()
+        if self._state.adding:
+            if self.status != self.Status.QUEUED:
+                raise ValidationError("New AI analyses must begin queued.")
+            if self.review_status != self.ReviewStatus.UNREVIEWED:
+                raise ValidationError("New AI analyses must begin unreviewed.")
+            if any(
+                [
+                    self.result is not None,
+                    self.result_hash,
+                    self.usage,
+                    self.safe_error_code,
+                    self.safe_error_message,
+                    self.started_at,
+                    self.validating_at,
+                    self.completed_at,
+                    self.failed_at,
+                    self.cancelled_at,
+                    self.reviewed_by_id,
+                    self.reviewed_at,
+                    self.review_comment,
+                ]
+            ):
+                raise ValidationError(
+                    "New AI analyses cannot contain execution or review results."
+                )
+            return super().save(*args, **kwargs)
+
+        original = type(self).objects.get(pk=self.pk)
+        immutable_fields = (
+            "organization_id",
+            "opportunity_id",
+            "job_id",
+            "version",
+            "source_analysis_id",
+            "idempotency_key",
+            "request_fingerprint",
+            "input_snapshot",
+            "input_hash",
+            "provider",
+            "model_name",
+            "prompt_version",
+            "schema_version",
+            "created_by_id",
+            "created_at",
+        )
+        if any(
+            getattr(self, field) != getattr(original, field)
+            for field in immutable_fields
+        ):
+            raise ValidationError(
+                "AI analysis identity, input, and configuration are immutable."
+            )
+        if original.result is not None and (
+            self.result != original.result
+            or self.result_hash != original.result_hash
+            or self.usage != original.usage
+            or self.estimated_cost_usd != original.estimated_cost_usd
+        ):
+            raise ValidationError("Completed AI analysis results are immutable.")
+
+        status_transitions = {
+            self.Status.QUEUED: {
+                self.Status.RUNNING,
+                self.Status.FAILED,
+                self.Status.CANCELLED,
+            },
+            self.Status.RUNNING: {
+                self.Status.QUEUED,
+                self.Status.VALIDATING,
+                self.Status.FAILED,
+                self.Status.CANCELLED,
+            },
+            self.Status.VALIDATING: {
+                self.Status.COMPLETED,
+                self.Status.FAILED,
+                self.Status.CANCELLED,
+            },
+            self.Status.COMPLETED: set(),
+            self.Status.FAILED: set(),
+            self.Status.CANCELLED: set(),
+        }
+        if (
+            self.status != original.status
+            and self.status not in status_transitions[original.status]
+        ):
+            raise ValidationError("Invalid AI analysis status transition.")
+
+        review_transitions = {
+            self.ReviewStatus.UNREVIEWED: {
+                self.ReviewStatus.PENDING_APPROVAL,
+            },
+            self.ReviewStatus.PENDING_APPROVAL: {
+                self.ReviewStatus.APPROVED,
+                self.ReviewStatus.REJECTED,
+                self.ReviewStatus.STALE,
+            },
+            self.ReviewStatus.APPROVED: {self.ReviewStatus.STALE},
+            self.ReviewStatus.REJECTED: {
+                self.ReviewStatus.PENDING_APPROVAL,
+            },
+            self.ReviewStatus.STALE: set(),
+        }
+        if (
+            self.review_status != original.review_status
+            and self.review_status
+            not in review_transitions[original.review_status]
+        ):
+            raise ValidationError("Invalid AI analysis review transition.")
+        if (
+            self.review_status
+            in {
+                self.ReviewStatus.PENDING_APPROVAL,
+                self.ReviewStatus.APPROVED,
+                self.ReviewStatus.REJECTED,
+            }
+            and self.status != self.Status.COMPLETED
+        ):
+            raise ValidationError(
+                "Only completed AI analyses can enter review."
+            )
+        if self.review_status in {
+            self.ReviewStatus.APPROVED,
+            self.ReviewStatus.REJECTED,
+        } and (not self.reviewed_by_id or not self.reviewed_at):
+            raise ValidationError(
+                "AI analysis review decisions require an owner and timestamp."
+            )
+        if (
+            self.review_status == self.ReviewStatus.REJECTED
+            and not self.review_comment.strip()
+        ):
+            raise ValidationError("AI analysis rejection requires a comment.")
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("AI analysis records cannot be deleted.")
+
+    def __str__(self):
+        return f"{self.opportunity.name}: AI analysis v{self.version}"
 
 
 class StageTransition(models.Model):

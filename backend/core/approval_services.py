@@ -8,7 +8,13 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from .exceptions import ApprovalConflict
-from .models import Approval, FinancialScenario, Opportunity, StageRecord
+from .models import (
+    AIAnalysis,
+    Approval,
+    FinancialScenario,
+    Opportunity,
+    StageRecord,
+)
 from .services import record_audit
 
 APPROVAL_GATE_STAGE_KEYS = frozenset(
@@ -87,6 +93,21 @@ def approval_material_snapshot(opportunity, stage_record):
             if scenario
             else None
         )
+    if stage_record.key == "analyze_with_ai":
+        analysis = opportunity.selected_ai_analysis
+        snapshot["ai_analysis"] = (
+            {
+                "id": str(analysis.pk),
+                "version": analysis.version,
+                "provider": analysis.provider,
+                "model": analysis.model_name,
+                "prompt_version": analysis.prompt_version,
+                "schema_version": analysis.schema_version,
+                "result_hash": analysis.result_hash,
+            }
+            if analysis
+            else None
+        )
     return snapshot
 
 
@@ -129,6 +150,7 @@ def latest_stage_approval(stage_record, *, for_update=False):
         "decided_by",
         "staled_by",
         "financial_scenario",
+        "ai_analysis",
     )
     if for_update:
         queryset = queryset.select_for_update(of=("self",))
@@ -140,6 +162,69 @@ def stage_approval_state(stage_record):
         return "not_required"
     approval = latest_stage_approval(stage_record)
     return approval.effective_state if approval else "editing"
+
+
+def selected_completed_ai_analysis(opportunity):
+    from .ai_services import ai_analysis_matches_current_inputs
+
+    analysis = opportunity.selected_ai_analysis
+    if (
+        analysis
+        and analysis.organization_id == opportunity.organization_id
+        and analysis.opportunity_id == opportunity.id
+        and analysis.status == AIAnalysis.Status.COMPLETED
+        and analysis.result is not None
+        and bool(analysis.result_hash)
+        and ai_analysis_matches_current_inputs(analysis)
+    ):
+        return analysis
+    return None
+
+
+def ai_analysis_stage_has_effective_approval(stage_record):
+    opportunity = stage_record.opportunity
+    analysis = selected_completed_ai_analysis(opportunity)
+    if not analysis:
+        return False
+    approval = latest_stage_approval(stage_record)
+    return bool(
+        approval
+        and approval.status == Approval.Status.APPROVED
+        and not approval.stale_at
+        and approval.ai_analysis_id == analysis.id
+        and analysis.review_status == AIAnalysis.ReviewStatus.APPROVED
+        and approval.material_digest
+        == approval_material_digest(opportunity, stage_record)
+    )
+
+
+def _set_analysis_review(
+    analysis,
+    *,
+    review_status,
+    actor=None,
+    comment="",
+    decided=False,
+):
+    analysis = AIAnalysis.objects.select_for_update().get(pk=analysis.pk)
+    analysis.review_status = review_status
+    update_fields = ["review_status", "updated_at"]
+    if decided:
+        analysis.reviewed_by = actor
+        analysis.reviewed_at = timezone.now()
+        analysis.review_comment = comment.strip()
+        update_fields.extend(
+            ["reviewed_by", "reviewed_at", "review_comment"]
+        )
+    else:
+        analysis.reviewed_by = None
+        analysis.reviewed_at = None
+        analysis.review_comment = ""
+        update_fields.extend(
+            ["reviewed_by", "reviewed_at", "review_comment"]
+        )
+    analysis.save(update_fields=update_fields)
+    return analysis
 
 
 def ensure_current_gated_stage(opportunity, stage_record):
@@ -209,6 +294,16 @@ def mark_approval_stale(
                 "opportunity_id": str(scenario.opportunity_id),
                 "approval_id": str(approval.pk),
             },
+        )
+    analysis = approval.ai_analysis
+    if analysis and analysis.review_status in {
+        AIAnalysis.ReviewStatus.PENDING_APPROVAL,
+        AIAnalysis.ReviewStatus.APPROVED,
+    }:
+        analysis = AIAnalysis.objects.select_for_update().get(pk=analysis.pk)
+        analysis.review_status = AIAnalysis.ReviewStatus.STALE
+        analysis.save(
+            update_fields=["review_status", "updated_at"],
         )
     record_audit(
         organization=approval.organization,
@@ -304,6 +399,7 @@ def submit_stage_approval(
     *,
     actor,
     financial_scenario=None,
+    ai_analysis=None,
 ):
     ensure_current_gated_stage(opportunity, stage_record)
     if stage_record.key == "finance_project":
@@ -328,6 +424,33 @@ def submit_stage_approval(
             "financial_scenario_not_allowed",
             "Financial scenarios only apply to Finance Project.",
         )
+    if stage_record.key == "analyze_with_ai":
+        selected_analysis = selected_completed_ai_analysis(opportunity)
+        if not selected_analysis:
+            raise ApprovalConflict(
+                "ai_analysis_required",
+                "Run and complete a valid AI analysis before requesting approval.",
+            )
+        if selected_analysis.review_status == AIAnalysis.ReviewStatus.STALE:
+            raise ApprovalConflict(
+                "ai_analysis_revision_required",
+                "Run a new AI analysis version before requesting approval.",
+            )
+        if (
+            ai_analysis is None
+            or ai_analysis.id != selected_analysis.id
+            or ai_analysis.organization_id != opportunity.organization_id
+            or ai_analysis.opportunity_id != opportunity.id
+        ):
+            raise ApprovalConflict(
+                "ai_analysis_mismatch",
+                "Only this opportunity's selected completed analysis can be submitted.",
+            )
+    elif ai_analysis is not None:
+        raise ApprovalConflict(
+            "ai_analysis_not_allowed",
+            "AI analysis results only apply to Analyze with AI.",
+        )
     latest = latest_stage_approval(stage_record, for_update=True)
     if latest and not latest.stale_at:
         if latest.status == Approval.Status.REQUESTED:
@@ -350,6 +473,7 @@ def submit_stage_approval(
             opportunity=opportunity,
             stage_record=stage_record,
             financial_scenario=financial_scenario,
+            ai_analysis=ai_analysis,
             attempt=highest_attempt + 1,
             material_digest=approval_material_digest(
                 opportunity,
@@ -374,8 +498,16 @@ def submit_stage_approval(
             "opportunity_id": str(opportunity.pk),
             "stage_key": stage_record.key,
             "attempt": approval.attempt,
+            "ai_analysis_id": (
+                str(ai_analysis.pk) if ai_analysis else None
+            ),
         },
     )
+    if ai_analysis:
+        _set_analysis_review(
+            ai_analysis,
+            review_status=AIAnalysis.ReviewStatus.PENDING_APPROVAL,
+        )
     return approval
 
 
@@ -443,6 +575,14 @@ def approve_stage(approval, *, actor, comment, confirm_self_approval):
             "self_approval_confirmed",
         ]
     )
+    if approval.ai_analysis:
+        _set_analysis_review(
+            approval.ai_analysis,
+            review_status=AIAnalysis.ReviewStatus.APPROVED,
+            actor=actor,
+            comment=comment,
+            decided=True,
+        )
     record_audit(
         organization=approval.organization,
         actor=actor,
@@ -455,6 +595,11 @@ def approve_stage(approval, *, actor, comment, confirm_self_approval):
             "stage_key": approval.stage_record.key,
             "attempt": approval.attempt,
             "self_approval": is_self_approval,
+            "ai_analysis_id": (
+                str(approval.ai_analysis_id)
+                if approval.ai_analysis_id
+                else None
+            ),
         },
     )
     return approval
@@ -480,6 +625,14 @@ def reject_stage(approval, *, actor, comment):
             "self_approval_confirmed",
         ]
     )
+    if approval.ai_analysis:
+        _set_analysis_review(
+            approval.ai_analysis,
+            review_status=AIAnalysis.ReviewStatus.REJECTED,
+            actor=actor,
+            comment=comment,
+            decided=True,
+        )
     record_audit(
         organization=approval.organization,
         actor=actor,
@@ -491,6 +644,11 @@ def reject_stage(approval, *, actor, comment):
             "opportunity_id": str(approval.opportunity_id),
             "stage_key": approval.stage_record.key,
             "attempt": approval.attempt,
+            "ai_analysis_id": (
+                str(approval.ai_analysis_id)
+                if approval.ai_analysis_id
+                else None
+            ),
         },
     )
     return approval
@@ -510,6 +668,38 @@ def approval_for_advance(opportunity, stage_record, *, actor):
             ),
             None,
         )
+    if stage_record.key == "analyze_with_ai":
+        analysis = selected_completed_ai_analysis(opportunity)
+        if not analysis:
+            raise ApprovalConflict(
+                "ai_analysis_required",
+                "A selected completed AI analysis is required before advancing.",
+            )
+        approval = latest_stage_approval(stage_record, for_update=True)
+        if not approval:
+            raise ApprovalConflict(
+                "approval_required",
+                "Submit the selected AI analysis for approval before advancing.",
+            )
+        if approval.ai_analysis_id != analysis.id:
+            if not approval.stale_at and approval.status in {
+                Approval.Status.REQUESTED,
+                Approval.Status.APPROVED,
+            }:
+                mark_approval_stale(
+                    approval,
+                    actor=actor,
+                    reason="The selected AI analysis changed.",
+                    changed_fields=["ai_analysis.id"],
+                    material_digest_after=approval_material_digest(
+                        opportunity,
+                        stage_record,
+                    ),
+                )
+            raise ApprovalConflict(
+                "approval_stale",
+                "The selected analysis does not match this approval.",
+            )
     approval = latest_stage_approval(stage_record, for_update=True)
     if not approval:
         raise ApprovalConflict(
@@ -536,4 +726,12 @@ def approval_for_advance(opportunity, stage_record, *, actor):
             "code": "approval_stale",
             "detail": "Material data changed. Submit and approve a new request.",
         }
+    if (
+        stage_record.key == "analyze_with_ai"
+        and analysis.review_status != AIAnalysis.ReviewStatus.APPROVED
+    ):
+        raise ApprovalConflict(
+            "approval_required",
+            "The selected analysis requires owner approval.",
+        )
     return approval, None

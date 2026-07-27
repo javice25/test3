@@ -133,6 +133,12 @@ def _publish_job(job_id, task_id):
             pass
 
 
+def enqueue_job(job):
+    transaction.on_commit(
+        lambda: _publish_job(str(job.pk), str(job.task_id))
+    )
+
+
 def create_job(
     *,
     organization,
@@ -206,9 +212,7 @@ def create_job(
                 },
             )
             if enqueue:
-                transaction.on_commit(
-                    lambda: _publish_job(str(job.pk), str(job.task_id))
-                )
+                enqueue_job(job)
     job.refresh_from_db()
     return job, created
 
@@ -319,6 +323,39 @@ def complete_job(job_id, *, actor=None):
         return job
 
 
+def _sync_ai_job_failure(job):
+    if job.job_type != Job.Type.AI_ANALYSIS:
+        return
+    from .ai_services import fail_ai_analysis_for_job
+
+    fail_ai_analysis_for_job(
+        job=job,
+        code=job.safe_error_code,
+        message=job.safe_error_message,
+    )
+
+
+def _sync_ai_job_retry(job):
+    if job.job_type != Job.Type.AI_ANALYSIS:
+        return
+    from .ai_services import sync_ai_analysis_retry
+
+    sync_ai_analysis_retry(
+        job=job,
+        code=job.safe_error_code,
+        message=job.safe_error_message,
+        will_retry=True,
+    )
+
+
+def _sync_ai_job_cancellation(job, actor):
+    if job.job_type != Job.Type.AI_ANALYSIS:
+        return
+    from .ai_services import cancel_ai_analysis_for_job
+
+    cancel_ai_analysis_for_job(job=job, actor=actor)
+
+
 def _fail_locked_job(job, *, code, message, actor):
     if job.status == Job.Status.CANCELLED:
         return job
@@ -352,6 +389,7 @@ def _fail_locked_job(job, *, code, message, actor):
             "job_type": job.job_type,
         },
     )
+    _sync_ai_job_failure(job)
     return job
 
 
@@ -412,6 +450,7 @@ def retry_job(job_id, *, code, message):
                 "max_attempts": settings.BACKGROUND_JOB_MAX_ATTEMPTS,
             },
         )
+        _sync_ai_job_retry(job)
         return job, True
 
 
@@ -464,6 +503,7 @@ def cancel_job(*, job, actor):
                 "job_type": locked_job.job_type,
             },
         )
+        _sync_ai_job_cancellation(locked_job, actor)
         transaction.on_commit(
             lambda: _revoke_job(str(locked_job.task_id))
         )

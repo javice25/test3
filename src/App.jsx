@@ -27,16 +27,25 @@ import {
   X,
 } from "lucide-react";
 import {
+  aiAnalysisAction,
   api,
   approveStageApproval,
+  createAiAnalysis,
   createFinancialScenario,
   fieldErrors,
   financialScenarioAction,
+  getAiAnalysis,
+  getAiAnalysisUsage,
+  listAiAnalyses,
   listFinancialScenarios,
   rejectStageApproval,
   submitStageApproval,
   updateFinancialScenario,
 } from "./api.js";
+
+const AI_VERIFICATION_NOTICE =
+  "Zoning, title, market, legal, and regulatory information has not been independently verified.";
+const ACTIVE_AI_STATUSES = new Set(["queued", "running", "validating"]);
 
 const STAGES = [
   { key: "find", label: "Find Land", sub: "Sourcing", Icon: MapPin },
@@ -712,6 +721,107 @@ function financialScenarioList(payload) {
   return Array.isArray(source)
     ? source.map(normalizeFinancialScenario)
     : [];
+}
+
+function normalizeAiAnalysis(payload) {
+  const source = unwrap(payload, "analysis") || {};
+  const rawJob = source.job || {};
+  const status = String(
+    source.status || rawJob.status || "queued",
+  ).toLowerCase();
+  const usage = source.usage && typeof source.usage === "object"
+    ? source.usage
+    : {};
+  const result =
+    source.result && typeof source.result === "object"
+      ? source.result
+      : null;
+
+  return {
+    id: source.id ?? source.uuid,
+    opportunity: source.opportunity ?? source.opportunity_id,
+    version: Math.max(1, finiteValue(source.version, 1)),
+    sourceAnalysis:
+      source.source_analysis ?? source.source_analysis_id ?? null,
+    status,
+    statusLabel:
+      source.status_label ||
+      status.replaceAll("_", " ").replace(/\b\w/g, (letter) =>
+        letter.toUpperCase()),
+    reviewStatus: String(
+      source.review_status || "not_submitted",
+    ).toLowerCase(),
+    reviewStatusLabel:
+      source.review_status_label || "Not submitted for human approval",
+    isSelected: Boolean(source.is_selected),
+    inputIsCurrent: source.input_is_current === true,
+    inputSnapshot:
+      source.input_snapshot && typeof source.input_snapshot === "object"
+        ? source.input_snapshot
+        : {},
+    provider: source.provider || "Provider not reported",
+    model: source.model || "Model not reported",
+    promptVersion: source.prompt_version || "Not reported",
+    schemaVersion: source.schema_version || "Not reported",
+    result,
+    usage,
+    estimatedCostUsd:
+      source.estimated_cost_usd ??
+      usage.estimated_cost_usd ??
+      usage.cost_usd ??
+      null,
+    safeErrorCode: source.safe_error_code || rawJob.safe_error_code || "",
+    safeErrorMessage:
+      source.safe_error_message ||
+      rawJob.safe_error_message ||
+      "",
+    createdByEmail: source.created_by_email || "",
+    reviewedByEmail: source.reviewed_by_email || "",
+    job: {
+      id: rawJob.id ?? null,
+      status: String(rawJob.status || status).toLowerCase(),
+      progress: Math.max(
+        0,
+        Math.min(100, finiteValue(rawJob.progress, status === "completed" ? 100 : 0)),
+      ),
+      attempts: Math.max(0, finiteValue(rawJob.attempts, 0)),
+      createdAt: rawJob.created_at ?? null,
+      startedAt: rawJob.started_at ?? null,
+      completedAt: rawJob.completed_at ?? null,
+      failedAt: rawJob.failed_at ?? null,
+      cancelledAt: rawJob.cancelled_at ?? null,
+    },
+    createdAt: source.created_at ?? null,
+    updatedAt: source.updated_at ?? null,
+    completedAt:
+      source.completed_at ?? rawJob.completed_at ?? null,
+    allowedActions: Array.isArray(source.allowed_actions)
+      ? source.allowed_actions.map((action) => String(action).toLowerCase())
+      : [],
+    idempotentReplay: Boolean(source.idempotent_replay),
+  };
+}
+
+function aiAnalysisList(payload) {
+  const source = Array.isArray(payload)
+    ? payload
+    : payload?.results ||
+      payload?.analyses ||
+      payload?.data?.results ||
+      payload?.data ||
+      [];
+  return Array.isArray(source)
+    ? source
+        .map(normalizeAiAnalysis)
+        .sort((left, right) => right.version - left.version)
+    : [];
+}
+
+function aiIdempotencyKey(opportunityId, action) {
+  const suffix =
+    globalThis.crypto?.randomUUID?.() ||
+    `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return `${opportunityId}:${action}:${suffix}`;
 }
 
 function financialScenarioPayload(values, opportunityId) {
@@ -2416,6 +2526,29 @@ function OpportunityWorkspace({
                 onAdvance={advance}
                 onEdit={onEdit}
               />
+            ) : selectedStage === 1 ? (
+              <AiAnalysisStage
+                opportunity={record}
+                stageRecord={selectedStageRecord}
+                role={role}
+                user={user}
+                readOnly={readOnly}
+                isCurrent={selectedStage === record.currentStage}
+                workflowComplete={record.status === "completed"}
+                workflowBusy={pendingAction}
+                workflowError={error}
+                onAdvance={advance}
+                onSubmit={submitApproval}
+                onApprove={() => {
+                  setError("");
+                  setDecisionDialog("approve");
+                }}
+                onReject={() => {
+                  setError("");
+                  setDecisionDialog("reject");
+                }}
+                onWorkflowRefresh={refreshOpportunity}
+              />
             ) : selectedStage === 3 ? (
               <FinancialScenarioStage
                 opportunity={record}
@@ -2569,6 +2702,758 @@ function FindStage({
         </div>
       )}
       {!isCurrent && <CompletedStageNotice />}
+    </div>
+  );
+}
+
+function AiAnalysisStage({
+  opportunity,
+  stageRecord,
+  role,
+  user,
+  readOnly,
+  isCurrent,
+  workflowComplete,
+  workflowBusy,
+  workflowError,
+  onAdvance,
+  onSubmit,
+  onApprove,
+  onReject,
+  onWorkflowRefresh,
+}) {
+  const [analyses, setAnalyses] = useState([]);
+  const [usage, setUsage] = useState(null);
+  const [loadState, setLoadState] = useState("loading");
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState("");
+  const [viewedId, setViewedId] = useState(null);
+  const activeIds = analyses
+    .filter((analysis) => ACTIVE_AI_STATUSES.has(analysis.status))
+    .map((analysis) => analysis.id)
+    .join(",");
+  const latest = analyses[0] || null;
+  const selectedValid =
+    analyses.find(
+      (analysis) =>
+        analysis.isSelected &&
+        analysis.inputIsCurrent &&
+        analysis.status === "completed" &&
+        analysis.result,
+    ) || null;
+  const latestCompleted =
+    analyses.find(
+      (analysis) => analysis.status === "completed" && analysis.result,
+    ) || null;
+  const viewed =
+    analyses.find((analysis) => analysis.id === viewedId) ||
+    selectedValid ||
+    latestCompleted ||
+    latest;
+  const canStart =
+    loadState === "ready" &&
+    analyses.length === 0 &&
+    isCurrent &&
+    !workflowComplete &&
+    !readOnly &&
+    !activeIds &&
+    !pending;
+  const latestFailedRerun =
+    latest &&
+    ["failed", "cancelled"].includes(latest.status) &&
+    selectedValid &&
+    latest.id !== selectedValid.id;
+
+  const mergeAnalysis = (next) => {
+    setAnalyses((current) => {
+      const without = current.filter((item) => item.id !== next.id);
+      return [...without, next].sort(
+        (left, right) => right.version - left.version,
+      );
+    });
+  };
+
+  const loadAnalyses = async ({ quiet = false } = {}) => {
+    if (!quiet) setLoadState("loading");
+    setError("");
+    try {
+      const payload = await listAiAnalyses(opportunity.id);
+      const normalized = aiAnalysisList(payload);
+      setAnalyses(normalized);
+      setViewedId((current) => {
+        if (current && normalized.some((item) => item.id === current)) {
+          return current;
+        }
+        return (
+          normalized.find(
+            (item) =>
+              item.isSelected &&
+              item.inputIsCurrent &&
+              item.status === "completed" &&
+              item.result,
+          )?.id ||
+          normalized.find(
+            (item) => item.status === "completed" && item.result,
+          )?.id ||
+          normalized[0]?.id ||
+          null
+        );
+      });
+      setLoadState("ready");
+    } catch (requestError) {
+      setError(requestError.message);
+      setLoadState("error");
+    }
+  };
+
+  const loadUsage = async () => {
+    try {
+      const payload = await getAiAnalysisUsage();
+      setUsage(unwrap(payload, "usage") || payload || null);
+    } catch {
+      setUsage(null);
+    }
+  };
+
+  useEffect(() => {
+    loadAnalyses();
+    loadUsage();
+  }, [opportunity.id]);
+
+  useEffect(() => {
+    if (!activeIds) return undefined;
+    let disposed = false;
+    let timer = null;
+    const poll = async () => {
+      try {
+        const active = analyses.filter((analysis) =>
+          ACTIVE_AI_STATUSES.has(analysis.status),
+        );
+        const refreshed = await Promise.all(
+          active.map((analysis) => getAiAnalysis(analysis.id)),
+        );
+        if (disposed) return;
+        const normalized = refreshed.map(normalizeAiAnalysis);
+        normalized.forEach(mergeAnalysis);
+        const stillActive = normalized.some((analysis) =>
+          ACTIVE_AI_STATUSES.has(analysis.status),
+        );
+        const reachedTerminal = normalized.some(
+          (analysis) => !ACTIVE_AI_STATUSES.has(analysis.status),
+        );
+        if (reachedTerminal) {
+          await loadAnalyses({ quiet: true });
+          await loadUsage();
+          if (normalized.some((analysis) => analysis.status === "completed")) {
+            await onWorkflowRefresh();
+          }
+        }
+        if (!disposed && stillActive) {
+          timer = window.setTimeout(poll, 700);
+        }
+      } catch (requestError) {
+        if (!disposed) {
+          setError(requestError.message);
+          timer = window.setTimeout(poll, 1400);
+        }
+      }
+    };
+    timer = window.setTimeout(poll, 700);
+    return () => {
+      disposed = true;
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [activeIds, opportunity.id]);
+
+  const startAnalysis = async () => {
+    if (!canStart) return;
+    setPending("start");
+    setError("");
+    try {
+      const payload = await createAiAnalysis(
+        opportunity.id,
+        aiIdempotencyKey(opportunity.id, "start"),
+      );
+      const created = normalizeAiAnalysis(payload);
+      mergeAnalysis(created);
+      setViewedId(selectedValid?.id || created.id);
+      setLoadState("ready");
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setPending("");
+    }
+  };
+
+  const runAction = async (analysis, action) => {
+    if (
+      readOnly ||
+      pending ||
+      !analysis?.allowedActions.includes(action)
+    )
+      return;
+    setPending(`${action}:${analysis.id}`);
+    setError("");
+    try {
+      const values =
+        action === "retry"
+          ? {
+              idempotency_key: aiIdempotencyKey(
+                opportunity.id,
+                `retry-v${analysis.version}`,
+              ),
+            }
+          : {};
+      const payload = await aiAnalysisAction(analysis.id, action, values);
+      const returned = normalizeAiAnalysis(payload);
+      mergeAnalysis(returned);
+      if (action === "retry") {
+        setViewedId(selectedValid?.id || returned.id);
+      }
+      await loadAnalyses({ quiet: true });
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setPending("");
+    }
+  };
+
+  return (
+    <div className="stage-page ai-stage" data-testid="ai-analysis-stage">
+      <div className="ai-stage-heading">
+        <div>
+          <div className="card-eyebrow mono">SERVER-SIDE FEASIBILITY REVIEW</div>
+          <h1 className="disp">Analyze the saved parcel</h1>
+          <p className="stage-intro">
+            BuildSight sends the saved parcel snapshot to the configured
+            server-side analysis adapter. Results are versioned, validated,
+            and retained with their usage record.
+          </p>
+        </div>
+        {canStart && (
+          <button
+            className="primary-button"
+            type="button"
+            onClick={startAnalysis}
+            disabled={Boolean(pending)}
+          >
+            {pending === "start" ? (
+              <Loader2 className="spinner" size={16} />
+            ) : (
+              <TrendingUp size={16} />
+            )}
+            Start AI analysis
+          </button>
+        )}
+      </div>
+
+      <div className="ai-verification-notice" role="note">
+        <ShieldCheck size={18} />
+        <div>
+          <strong>Independent verification required</strong>
+          <p>{AI_VERIFICATION_NOTICE}</p>
+        </div>
+      </div>
+
+      {loadState === "loading" && !analyses.length ? (
+        <InlineState
+          icon={Loader2}
+          title="Loading saved analyses"
+          copy="Checking this workspace for persisted analysis versions."
+          spinning
+        />
+      ) : loadState === "error" && !analyses.length ? (
+        <InlineState
+          icon={AlertTriangle}
+          title="Analyses could not be loaded"
+          copy={error}
+          actionLabel="Try again"
+          onAction={() => loadAnalyses()}
+        />
+      ) : (
+        <>
+          {!analyses.length && (
+            <section className="ai-empty-state">
+              <TrendingUp size={24} />
+              <div>
+                <h2 className="disp">No analysis has been run yet</h2>
+                <p>
+                  Start a versioned analysis from the parcel information saved
+                  for {opportunity.name}. No default assumption is guaranteed
+                  or authoritative.
+                </p>
+              </div>
+            </section>
+          )}
+
+          {latest && (
+            <AiRunCard
+              analysis={latest}
+              preservedAnalysis={latestFailedRerun ? selectedValid : null}
+              pending={pending}
+              readOnly={readOnly}
+              onRetry={() => runAction(latest, "retry")}
+              onCancel={() => runAction(latest, "cancel")}
+            />
+          )}
+
+          {usage && <AiUsageSummary usage={usage} />}
+
+          {analyses.length > 0 && (
+            <section
+              className="ai-version-history"
+              aria-labelledby="ai-version-history-heading"
+            >
+              <div className="ai-section-heading">
+                <div>
+                  <div className="card-eyebrow mono">AUDITABLE HISTORY</div>
+                  <h2 id="ai-version-history-heading" className="disp">
+                    Analysis versions
+                  </h2>
+                </div>
+                <span>{analyses.length} saved</span>
+              </div>
+              <div className="ai-version-list">
+                {analyses.map((analysis) => (
+                  <button
+                    key={analysis.id}
+                    className={`ai-version-button ${
+                      viewed?.id === analysis.id ? "active" : ""
+                    }`}
+                    type="button"
+                    onClick={() => setViewedId(analysis.id)}
+                    aria-pressed={viewed?.id === analysis.id}
+                  >
+                    <span>
+                      <strong>Version {analysis.version}</strong>
+                      <small>
+                        {analysis.statusLabel} ·{" "}
+                        {formatDateTime(analysis.createdAt) || "Time unavailable"}
+                      </small>
+                    </span>
+                    {analysis.isSelected && analysis.inputIsCurrent && (
+                      <span className="ai-selected-badge">SELECTED VALID</span>
+                    )}
+                    {analysis.isSelected && !analysis.inputIsCurrent && (
+                      <span className="ai-selected-badge stale">
+                        INPUTS CHANGED
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {viewed?.status === "completed" && viewed.result && (
+            <AiAnalysisResult analysis={viewed} />
+          )}
+        </>
+      )}
+
+      <FormError message={error || workflowError} />
+
+      {stageRecord?.requiresApproval && (
+        <>
+          <div className="ai-approval-separator">
+            <ShieldCheck size={17} />
+            <span>
+              An Organization Owner must approve a selected, valid analysis.
+              Approval and advancement are separate actions.
+            </span>
+          </div>
+          <StageApprovalPanel
+            stage={STAGES[1]}
+            stageRecord={stageRecord}
+            role={role}
+            user={user}
+            isCurrent={isCurrent}
+            readOnly={readOnly}
+            pendingAction={workflowBusy}
+            onSubmit={onSubmit}
+            onApprove={onApprove}
+            onReject={onReject}
+          />
+        </>
+      )}
+
+      {!readOnly &&
+        isCurrent &&
+        !workflowComplete &&
+        allows(stageRecord, "advance") && (
+        <button
+          className="advance-button"
+          type="button"
+          onClick={onAdvance}
+          disabled={Boolean(workflowBusy || pending)}
+        >
+          {workflowBusy === "advance" && (
+            <Loader2 className="spinner" size={16} />
+          )}
+          Save approved analysis and continue to Acquire Land
+          <ChevronRight size={16} />
+        </button>
+      )}
+      {!isCurrent && <CompletedStageNotice />}
+    </div>
+  );
+}
+
+function AiRunCard({
+  analysis,
+  preservedAnalysis,
+  pending,
+  readOnly,
+  onRetry,
+  onCancel,
+}) {
+  const active = ACTIVE_AI_STATUSES.has(analysis.status);
+  const failed = analysis.status === "failed";
+  const cancelled = analysis.status === "cancelled";
+  const canRetry =
+    !readOnly && analysis.allowedActions.includes("retry");
+  const canCancel =
+    !readOnly && analysis.allowedActions.includes("cancel");
+
+  return (
+    <section
+      className={`ai-run-card ai-run-${analysis.status}`}
+      aria-label={`Latest AI analysis version ${analysis.version}`}
+    >
+      <div className="ai-run-header">
+        <div>
+          <div className="card-eyebrow mono">LATEST RUN · VERSION {analysis.version}</div>
+          <h2 className="disp">{analysis.statusLabel}</h2>
+        </div>
+        <span className={`ai-run-status ai-run-status-${analysis.status}`}>
+          {active && <Loader2 className="spinner" size={14} />}
+          {analysis.statusLabel}
+        </span>
+      </div>
+
+      {active && (
+        <div className="ai-job-progress">
+          <div>
+            <span>Server job progress</span>
+            <strong>{analysis.job.progress}%</strong>
+          </div>
+          <div
+            className="ai-progress-track"
+            role="progressbar"
+            aria-label="AI analysis progress"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow={analysis.job.progress}
+          >
+            <span style={{ width: `${analysis.job.progress}%` }} />
+          </div>
+          <small>
+            Attempt {Math.max(1, analysis.job.attempts)} · Safe to leave or
+            refresh this page while the worker continues.
+          </small>
+        </div>
+      )}
+
+      {(failed || cancelled) && (
+        <div className="ai-safe-error" role={failed ? "alert" : "status"}>
+          <AlertTriangle size={17} />
+          <div>
+            <strong>
+              {failed ? "Analysis failed safely" : "Analysis cancelled"}
+            </strong>
+            <p>
+              {analysis.safeErrorMessage ||
+                (cancelled
+                  ? "The queued analysis was cancelled."
+                  : "The analysis could not be completed.")}
+            </p>
+            {analysis.safeErrorCode && (
+              <span className="mono">ERROR CODE: {analysis.safeErrorCode}</span>
+            )}
+          </div>
+        </div>
+      )}
+
+      {preservedAnalysis && (
+        <div className="ai-preserved-result" role="status">
+          <Check size={17} />
+          <p>
+            The failed rerun did not replace the selected valid analysis.
+            Version {preservedAnalysis.version} remains available for review
+            and approval.
+          </p>
+        </div>
+      )}
+
+      {(canRetry || canCancel) && (
+        <div className="ai-run-actions">
+          {canRetry && (
+            <button
+              className="primary-button"
+              type="button"
+              onClick={onRetry}
+              disabled={Boolean(pending)}
+            >
+              {pending === `retry:${analysis.id}` ? (
+                <Loader2 className="spinner" size={16} />
+              ) : (
+                <RefreshCcw size={16} />
+              )}
+              Retry analysis
+            </button>
+          )}
+          {canCancel && (
+            <button
+              className="secondary-button"
+              type="button"
+              onClick={onCancel}
+              disabled={Boolean(pending)}
+            >
+              {pending === `cancel:${analysis.id}` ? (
+                <Loader2 className="spinner" size={16} />
+              ) : (
+                <X size={16} />
+              )}
+              Cancel analysis
+            </button>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function AiUsageSummary({ usage }) {
+  const runsUsed =
+    usage.runs_used ??
+    usage.analysis_count ??
+    usage.completed_analyses ??
+    usage.requests ??
+    0;
+  const runLimit = usage.run_limit ?? null;
+  const runsRemaining = usage.runs_remaining ?? null;
+  const estimatedCost =
+    usage.estimated_cost_usd ?? usage.total_estimated_cost_usd ?? null;
+  const estimatedCostLimit = usage.estimated_cost_limit_usd ?? null;
+  const estimatedCostRemaining =
+    usage.estimated_cost_remaining_usd ?? null;
+  const period =
+    usage.period_label ||
+    [formatDate(usage.period_start), formatDate(usage.period_end)]
+      .filter(Boolean)
+      .join(" – ") ||
+    "Current billing period";
+
+  return (
+    <section className="ai-usage-card" aria-label="Workspace AI usage">
+      <div>
+        <span className="mono">WORKSPACE USAGE</span>
+        <strong>{period}</strong>
+      </div>
+      <div>
+        <span>Runs used</span>
+        <strong>
+          {finiteValue(runsUsed, 0).toLocaleString()}
+          {runLimit === null
+            ? ""
+            : ` of ${finiteValue(runLimit, 0).toLocaleString()}`}
+        </strong>
+      </div>
+      <div>
+        <span>Runs remaining</span>
+        <strong>
+          {runsRemaining === null
+            ? "Not reported"
+            : finiteValue(runsRemaining, 0).toLocaleString()}
+        </strong>
+      </div>
+      <div>
+        <span>Estimated cost</span>
+        <strong>
+          {estimatedCost === null || estimatedCost === ""
+            ? "Not reported"
+            : `$${finiteValue(estimatedCost, 0).toFixed(4)}${
+                estimatedCostLimit === null
+                  ? ""
+                  : ` of $${finiteValue(estimatedCostLimit, 0).toFixed(4)}`
+              }`}
+        </strong>
+        {estimatedCostRemaining !== null && (
+          <small>
+            ${finiteValue(estimatedCostRemaining, 0).toFixed(4)} remaining
+          </small>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function AiAnalysisResult({ analysis }) {
+  const result = analysis.result || {};
+  const usage = analysis.usage || {};
+  const fields = [
+    ["Executive summary", result.executive_summary],
+    ["Estimated yield", result.estimated_yield],
+    ["Assumptions", result.assumptions],
+    ["Unknown information", result.unknown_information],
+    ["Market considerations", result.market_considerations],
+    ["Risks", result.risks],
+    ["Mitigations", result.mitigations],
+    ["Recommended next actions", result.recommended_next_actions],
+  ];
+
+  return (
+    <article
+      className="ai-result"
+      aria-labelledby={`ai-result-title-${analysis.id}`}
+    >
+      <header className="ai-result-header">
+        <div>
+          <div className="card-eyebrow mono">
+            {analysis.isSelected && analysis.inputIsCurrent
+              ? "SELECTED ANALYSIS"
+              : "HISTORICAL ANALYSIS"}{" "}
+            · VERSION {analysis.version}
+          </div>
+          <h2 id={`ai-result-title-${analysis.id}`} className="disp">
+            Validated feasibility analysis
+          </h2>
+        </div>
+        {analysis.isSelected && analysis.inputIsCurrent ? (
+          <span className="ai-selected-badge">SELECTED VALID</span>
+        ) : analysis.isSelected ? (
+          <span className="ai-selected-badge stale">INPUTS CHANGED</span>
+        ) : null}
+      </header>
+
+      {analysis.isSelected && !analysis.inputIsCurrent && (
+        <div className="ai-safe-error" role="alert">
+          <AlertTriangle size={17} />
+          <div>
+            <strong>Parcel inputs changed after this analysis</strong>
+            <p>
+              This version is retained for history, but it is not current and
+              cannot be submitted for approval. Run a new analysis using the
+              saved parcel information.
+            </p>
+          </div>
+        </div>
+      )}
+
+      <section className="ai-verdict">
+        <span className="mono">VERDICT</span>
+        <StructuredValue value={result.verdict} />
+      </section>
+
+      <div className="ai-result-sections">
+        {fields.map(([label, value]) => (
+          <section key={label} className="ai-result-section">
+            <h3>{label}</h3>
+            <StructuredValue value={value} />
+          </section>
+        ))}
+      </div>
+
+      <section className="ai-analysis-metadata">
+        <MetadataFact label="Provider" value={analysis.provider} />
+        <MetadataFact label="Model" value={analysis.model} />
+        <MetadataFact label="Prompt version" value={analysis.promptVersion} />
+        <MetadataFact label="Schema version" value={analysis.schemaVersion} />
+        <MetadataFact
+          label="Review status"
+          value={analysis.reviewStatusLabel}
+        />
+        <MetadataFact
+          label="Created by"
+          value={analysis.createdByEmail || "User unavailable"}
+        />
+        {analysis.reviewedByEmail && (
+          <MetadataFact
+            label="Reviewed by"
+            value={analysis.reviewedByEmail}
+          />
+        )}
+        <MetadataFact
+          label="Input tokens"
+          value={finiteValue(usage.input_tokens, 0).toLocaleString()}
+        />
+        <MetadataFact
+          label="Output tokens"
+          value={finiteValue(usage.output_tokens, 0).toLocaleString()}
+        />
+        <MetadataFact
+          label="Estimated cost"
+          value={
+            analysis.estimatedCostUsd === null ||
+            analysis.estimatedCostUsd === ""
+              ? "Not reported"
+              : `$${finiteValue(analysis.estimatedCostUsd, 0).toFixed(4)}`
+          }
+        />
+        <MetadataFact
+          label="Completed"
+          value={formatDateTime(analysis.completedAt) || "Time unavailable"}
+        />
+      </section>
+
+      <div className="ai-assumption-warning" role="note">
+        <AlertTriangle size={17} />
+        <p>
+          AI output and entered assumptions are projections, not authoritative
+          facts or professional advice. A human reviewer must validate them
+          before approving this stage.
+        </p>
+      </div>
+
+      <div className="ai-verification-notice compact" role="note">
+        <ShieldCheck size={17} />
+        <p>
+          {result.verification_notice || AI_VERIFICATION_NOTICE}
+        </p>
+      </div>
+    </article>
+  );
+}
+
+function StructuredValue({ value }) {
+  if (value === null || value === undefined || value === "") {
+    return <p className="ai-not-reported">Not reported.</p>;
+  }
+  if (Array.isArray(value)) {
+    if (!value.length) return <p className="ai-not-reported">None reported.</p>;
+    return (
+      <ul className="ai-structured-list">
+        {value.map((item, index) => (
+          <li key={typeof item === "string" ? item : index}>
+            <StructuredValue value={item} />
+          </li>
+        ))}
+      </ul>
+    );
+  }
+  if (typeof value === "object") {
+    return (
+      <dl className="ai-structured-object">
+        {Object.entries(value).map(([key, nested]) => (
+          <div key={key}>
+            <dt>{key.replaceAll("_", " ")}</dt>
+            <dd>
+              <StructuredValue value={nested} />
+            </dd>
+          </div>
+        ))}
+      </dl>
+    );
+  }
+  if (typeof value === "boolean") return <p>{value ? "Yes" : "No"}</p>;
+  return <p>{String(value)}</p>;
+}
+
+function MetadataFact({ label, value }) {
+  return (
+    <div>
+      <span className="mono">{label.toUpperCase()}</span>
+      <strong>{value || "Not reported"}</strong>
     </div>
   );
 }
@@ -4053,8 +4938,9 @@ function WorkspaceRail({ opportunity, selectedStage, stageRecord, role }) {
       <div className="phase-one-note">
         <FileText size={16} />
         <p>
-          Step 2 adds explicit approvals to required workflow stages. AI,
-          billing, documents, and collaboration remain intentionally inactive.
+          Paid Beta analysis runs on the server and remains separate from
+          required human approval. Billing, documents, and collaboration
+          remain outside this step.
         </p>
       </div>
     </aside>

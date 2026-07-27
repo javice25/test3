@@ -76,7 +76,12 @@ class BackgroundJobTaskTests(TestCase):
         )
 
     def test_all_placeholder_types_complete_without_external_side_effects(self):
-        for job_type in Job.Type.values:
+        placeholder_types = [
+            Job.Type.TRANSACTIONAL_EMAIL,
+            Job.Type.MALWARE_SCANNING,
+            Job.Type.PDF_GENERATION,
+        ]
+        for job_type in placeholder_types:
             with self.subTest(job_type=job_type):
                 job = self.make_job(job_type=job_type)
                 result = execute_job.apply(args=[str(job.pk)], throw=False)
@@ -99,7 +104,10 @@ class BackgroundJobTaskTests(TestCase):
         self.assertEqual(len(mail.outbox), 0)
 
     def test_execution_is_server_side_and_independent_of_a_browser(self):
-        job = self.make_job(key="browser-independent")
+        job = self.make_job(
+            job_type=Job.Type.TRANSACTIONAL_EMAIL,
+            key="browser-independent",
+        )
 
         result = execute_job.apply(args=[str(job.pk)], throw=False)
         self.assertTrue(result.successful(), result.result)

@@ -3,6 +3,7 @@ from django.contrib.auth.admin import UserAdmin as DjangoUserAdmin
 
 from .job_services import queue_health
 from .models import (
+    AIAnalysis,
     Approval,
     AuditEvent,
     FinancialScenario,
@@ -79,6 +80,37 @@ admin.site.register(StageRecord, ReadOnlyLifecycleAdmin)
 admin.site.register(StageTransition, ReadOnlyLifecycleAdmin)
 admin.site.register(AuditEvent, ReadOnlyLifecycleAdmin)
 admin.site.register(FinancialScenario, ReadOnlyLifecycleAdmin)
+
+
+@admin.register(AIAnalysis)
+class AIAnalysisAdmin(ReadOnlyLifecycleAdmin):
+    list_display = [
+        "opportunity",
+        "version",
+        "status",
+        "review_status",
+        "provider",
+        "model_name",
+        "estimated_cost_usd",
+        "created_by",
+        "created_at",
+    ]
+    list_filter = [
+        "status",
+        "review_status",
+        "provider",
+        "model_name",
+        "created_at",
+    ]
+    search_fields = [
+        "opportunity__name",
+        "created_by__email",
+        "idempotency_key",
+        "input_hash",
+        "result_hash",
+    ]
+    ordering = ["-created_at"]
+    list_select_related = ["organization", "opportunity", "created_by"]
 
 
 @admin.register(Approval)

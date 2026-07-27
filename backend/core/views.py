@@ -37,6 +37,14 @@ from .approval_services import (
     stale_material_approvals,
     submit_stage_approval,
 )
+from .ai_services import (
+    AIAnalysisConflict,
+    AIAnalysisLimitExceeded,
+    ai_usage_summary,
+    cancel_ai_analysis,
+    create_ai_analysis,
+    retry_ai_analysis,
+)
 from .exceptions import ApprovalConflict
 from .financial_services import (
     approve_financial_scenario,
@@ -56,6 +64,7 @@ from .job_services import (
     queue_health,
 )
 from .models import (
+    AIAnalysis,
     Approval,
     AuditEvent,
     FinancialScenario,
@@ -75,6 +84,9 @@ from .permissions import (
     request_membership,
 )
 from .serializers import (
+    AIAnalysisCreateSerializer,
+    AIAnalysisRetrySerializer,
+    AIAnalysisSerializer,
     ApprovalApproveSerializer,
     ApprovalRejectSerializer,
     AuditEventSerializer,
@@ -551,6 +563,7 @@ class OpportunityViewSet(viewsets.ModelViewSet):
             "requested_by",
             "decided_by",
             "staled_by",
+            "ai_analysis",
             "financial_scenario",
         ).order_by("-attempt", "-requested_at")
         stage_queryset = StageRecord.objects.prefetch_related(
@@ -565,6 +578,7 @@ class OpportunityViewSet(viewsets.ModelViewSet):
             .select_related(
                 "parcel",
                 "created_by",
+                "selected_ai_analysis",
                 "selected_financial_scenario",
             )
             .prefetch_related(
@@ -655,7 +669,7 @@ class OpportunityViewSet(viewsets.ModelViewSet):
         opportunity = get_object_or_404(
             Opportunity.objects.select_for_update(of=("self",))
             .filter(organization=membership.organization)
-            .select_related("parcel"),
+            .select_related("parcel", "selected_ai_analysis"),
             pk=pk,
         )
         stage_record = get_object_or_404(
@@ -697,10 +711,19 @@ class OpportunityViewSet(viewsets.ModelViewSet):
                 "Submit the selected financial scenario from the financial "
                 "scenario workspace.",
             )
+        ai_analysis = None
+        if stage_record.key == "analyze_with_ai":
+            ai_analysis = opportunity.selected_ai_analysis
+            if ai_analysis:
+                ai_analysis = AIAnalysis.objects.select_for_update().get(
+                    pk=ai_analysis.pk
+                )
+                opportunity.selected_ai_analysis = ai_analysis
         submit_stage_approval(
             opportunity,
             stage_record,
             actor=request.user,
+            ai_analysis=ai_analysis,
         )
         return self._refreshed_response(request, opportunity)
 
@@ -1155,6 +1178,161 @@ class FinancialScenarioViewSet(viewsets.ModelViewSet):
             comment=decision.validated_data["comment"],
         )
         return self._response(request, scenario)
+
+
+class AIAnalysisViewSet(viewsets.ReadOnlyModelViewSet):
+    serializer_class = AIAnalysisSerializer
+    permission_classes = [IsAuthenticated, VerifiedUser, HasWorkspace]
+    http_method_names = ["get", "post", "head", "options"]
+
+    def get_queryset(self):
+        membership = request_membership(self.request)
+        if not membership:
+            return AIAnalysis.objects.none()
+        queryset = AIAnalysis.objects.filter(
+            organization=membership.organization,
+        ).select_related(
+            "opportunity",
+            "opportunity__selected_ai_analysis",
+            "source_analysis",
+            "job",
+            "created_by",
+            "reviewed_by",
+        )
+        opportunity_id = self.request.query_params.get("opportunity")
+        if opportunity_id:
+            opportunity_id = serializers.UUIDField().run_validation(
+                opportunity_id
+            )
+            queryset = queryset.filter(opportunity_id=opportunity_id)
+        return queryset
+
+    def _response(
+        self,
+        request,
+        analysis,
+        *,
+        status_code=status.HTTP_200_OK,
+        idempotent_replay=None,
+    ):
+        analysis = self.get_queryset().get(pk=analysis.pk)
+        response_data = AIAnalysisSerializer(
+            analysis,
+            context={"request": request},
+        ).data
+        if idempotent_replay is not None:
+            response_data["idempotent_replay"] = idempotent_replay
+        return Response(response_data, status=status_code)
+
+    @staticmethod
+    def _conflict_response(conflict, *, status_code):
+        return Response(
+            {
+                "code": conflict.code,
+                "detail": conflict.message,
+                "status": status_code,
+            },
+            status=status_code,
+        )
+
+    def create(self, request, *args, **kwargs):
+        membership = request_membership(request)
+        if membership.role == Membership.Role.VIEWER:
+            raise PermissionDenied("Viewer accounts have read-only access.")
+        request_serializer = AIAnalysisCreateSerializer(data=request.data)
+        request_serializer.is_valid(raise_exception=True)
+        opportunity = get_object_or_404(
+            Opportunity.objects.filter(
+                organization=membership.organization,
+            ),
+            pk=request_serializer.validated_data["opportunity"],
+        )
+        try:
+            analysis, created = create_ai_analysis(
+                opportunity=opportunity,
+                actor=request.user,
+                idempotency_key=request_serializer.validated_data[
+                    "idempotency_key"
+                ],
+            )
+        except AIAnalysisLimitExceeded as conflict:
+            return self._conflict_response(
+                conflict,
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+        except AIAnalysisConflict as conflict:
+            return self._conflict_response(
+                conflict,
+                status_code=status.HTTP_409_CONFLICT,
+            )
+        return self._response(
+            request,
+            analysis,
+            status_code=(
+                status.HTTP_201_CREATED if created else status.HTTP_200_OK
+            ),
+            idempotent_replay=not created,
+        )
+
+    @action(detail=True, methods=["post"])
+    def retry(self, request, pk=None):
+        membership = request_membership(request)
+        if membership.role == Membership.Role.VIEWER:
+            raise PermissionDenied("Viewer accounts have read-only access.")
+        request_serializer = AIAnalysisRetrySerializer(data=request.data)
+        request_serializer.is_valid(raise_exception=True)
+        analysis = self.get_object()
+        try:
+            retried, created = retry_ai_analysis(
+                analysis=analysis,
+                actor=request.user,
+                idempotency_key=request_serializer.validated_data[
+                    "idempotency_key"
+                ],
+            )
+        except AIAnalysisLimitExceeded as conflict:
+            return self._conflict_response(
+                conflict,
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+        except AIAnalysisConflict as conflict:
+            return self._conflict_response(
+                conflict,
+                status_code=status.HTTP_409_CONFLICT,
+            )
+        return self._response(
+            request,
+            retried,
+            status_code=(
+                status.HTTP_201_CREATED if created else status.HTTP_200_OK
+            ),
+            idempotent_replay=not created,
+        )
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        membership = request_membership(request)
+        if membership.role == Membership.Role.VIEWER:
+            raise PermissionDenied("Viewer accounts have read-only access.")
+        analysis = self.get_object()
+        try:
+            analysis = cancel_ai_analysis(
+                analysis=analysis,
+                actor=request.user,
+            )
+        except AIAnalysisConflict as conflict:
+            return self._conflict_response(
+                conflict,
+                status_code=status.HTTP_409_CONFLICT,
+            )
+        return self._response(request, analysis)
+
+    @action(detail=False, methods=["get"])
+    def usage(self, request):
+        membership = request_membership(request)
+        return Response(
+            ai_usage_summary(organization=membership.organization)
+        )
 
 
 class JobViewSet(viewsets.ReadOnlyModelViewSet):

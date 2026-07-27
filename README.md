@@ -13,9 +13,10 @@ React interface demonstrates a deal moving through nine stages:
 8. Manage Assets
 9. Reinvest Profits
 
-This branch contains Paid Beta foundation work through Step 4. It combines the
+This branch contains Paid Beta foundation work through Step 5. It combines the
 existing React/Vite interface with Django REST Framework, PostgreSQL,
-approval-gated financial scenarios, and a persistent Celery job queue.
+approval-gated financial scenarios, a persistent Celery job queue, and
+versioned server-side parcel analysis.
 
 ## Paid Beta foundation status
 
@@ -37,6 +38,9 @@ Included:
 - Owner approval gates and immutable approval decisions
 - Backend-calculated rent and for-sale financial scenarios
 - Persistent tenant-scoped background jobs with safe placeholder task types
+- Versioned Analyze with AI runs using a server-side provider adapter
+- Structured result validation, usage limits, cost estimates, retries, and
+  preservation of the last selected valid analysis
 - Append-only organization audit events
 - PostgreSQL configuration for normal development settings
 - Isolated in-memory SQLite settings for automated backend tests
@@ -47,11 +51,11 @@ Included:
 
 Not included or production-ready:
 
-- Live AI analysis or authoritative zoning/market data
+- A client-selected production AI provider or authoritative zoning/market data
 - The full planned production role matrix or custom roles
 - Stripe Checkout, subscriptions, invoicing, tax, or webhook processing
 - Document uploads or object storage
-- Production implementations for the background-job task types
+- Production implementations for email, malware-scan, and PDF job types
 - Production email delivery
 - GIS/PostGIS behavior
 - External parcel, zoning, market, CRM, accounting, construction, or property
@@ -59,9 +63,10 @@ Not included or production-ready:
 - Production infrastructure, TLS, CDN, WAF, secret management, monitoring,
   backups, or disaster recovery
 
-The Analyze with AI stage is a clearly labeled Paid Beta placeholder; it does not
-run mock or live analysis. Nothing shown should be treated as zoning,
-investment, lending, construction, tax, or legal advice.
+Local Analyze with AI runs use a deterministic fake provider. This verifies the
+complete server-side workflow without calling an external service or requiring
+provider credentials. Its output is test data and must not be treated as
+zoning, investment, lending, construction, tax, or legal advice.
 
 ## Paid Beta Step 4 status
 
@@ -72,17 +77,48 @@ reference, and timestamps. Celery workers consume jobs through a
 Redis-compatible broker. Job records remain available after a browser refresh
 because execution and state live on the server, not in React.
 
-The only available job types in this step are placeholders:
+Step 4 introduced four placeholder job types:
 
 - AI analysis
 - Transactional email
 - Malware scanning
 - PDF generation
 
-They exercise queueing, retries, cancellation, auditing, health reporting, and
-retention without calling an AI provider, sending email, scanning a document,
-or creating a production PDF. Do not treat a completed placeholder job as
-evidence that one of those real operations occurred.
+Step 5 now connects the AI job type to the versioned analysis service and local
+fake provider. Transactional email, malware scanning, and PDF generation remain
+side-effect-free placeholders. Do not treat their completed jobs as evidence
+that a real email, scan, or PDF operation occurred.
+
+## Paid Beta Step 5 status
+
+Step 5 replaces the Analyze with AI screen placeholder with a persistent,
+organization-scoped analysis workflow. An Owner or Team Member starts a run
+from the saved parcel. Django freezes the input snapshot and creates an
+idempotent analysis version and background job. A Celery worker invokes the
+configured server-side provider adapter, validates the complete structured
+result, records token usage and estimated cost, and selects the new version
+only after successful validation.
+
+Queued, running, validating, completed, failed, and cancelled states survive
+browser refreshes. Failed or cancelled reruns never replace the last selected
+valid analysis. Viewer accounts can inspect history but cannot start, retry, or
+cancel runs. A completed result does not advance the workflow: Stage 2 must
+still be submitted, explicitly approved by an Organization Owner, and advanced
+as a separate action.
+
+Every result displays this required warning:
+
+> Zoning, title, market, legal, and regulatory information has not been independently verified.
+
+The local fake provider returns deterministic schema-valid fixtures and has no
+external side effects. No permanent production provider or model has been
+selected. Connecting one requires a client-approved provider, contract, paid
+account, server-side API key, pricing limits, data-retention terms, privacy
+review, and provider-specific adapter implementation and validation.
+
+Before production launch, live PostgreSQL, Redis, Celery worker and scheduler,
+concurrency behavior, and the selected real-provider integration must be
+validated together in staging.
 
 ## Development architecture
 
@@ -104,9 +140,12 @@ PostgreSQL                 Redis
                               v
                          Celery worker
                               |
-                              | job state and audit events
-                              v
-                         PostgreSQL
+                +-------------+-------------+
+                |                           |
+                | job/analysis state        | provider interface
+                v                           v
+           PostgreSQL              deterministic local fake
+                                   (development and tests)
 ```
 
 Default local addresses:
@@ -154,13 +193,19 @@ unsafe requests must first obtain a CSRF token and send it as `X-CSRFToken`.
 | `GET` | `/api/jobs/{id}/` | Read one workspace job and its persistent state |
 | `POST` | `/api/jobs/{id}/cancel/` | Safely cancel a queued or running workspace job |
 | `GET` | `/api/worker-health/` | Read sanitized worker, broker, and workspace job health |
+| `GET`, `POST` | `/api/ai-analyses/` | List opportunity versions or start an idempotent analysis |
+| `GET` | `/api/ai-analyses/{id}/` | Read persistent analysis and job progress |
+| `POST` | `/api/ai-analyses/{id}/retry/` | Create an idempotent retry version |
+| `POST` | `/api/ai-analyses/{id}/cancel/` | Safely cancel active analysis work |
+| `GET` | `/api/ai-analyses/usage/` | Read organization monthly run and estimated-cost usage |
 
 The Owner manages workspace/team settings and all opportunities. Team Members
 can create, edit, archive, and advance opportunities. Owners and Team Members
 can create and cancel background jobs. Viewers can read workspace jobs but
-cannot create or cancel them. These rules are enforced by the API, and
-organization-scoped querysets prevent callers from selecting another
-workspace's records by ID.
+cannot create or cancel them. Owners and Team Members can start, retry, and
+cancel analysis runs; Viewers have read-only analysis access. These rules are
+enforced by the API, and organization-scoped querysets prevent callers from
+selecting another workspace's records by ID.
 
 ## Prerequisites
 
@@ -350,6 +395,33 @@ The worker and scheduler must run as separately supervised processes outside
 local development. Running multiple schedulers for the same environment can
 enqueue duplicate cleanup tasks, so deploy exactly one scheduler instance.
 
+## Local AI provider adapter
+
+The committed local settings select a deterministic fake provider class. Start
+PostgreSQL, Redis, Django, Celery, and React with the commands in this document,
+then open an opportunity at Stage 2 and choose **Start AI analysis**. Keep the
+Celery terminal open: the browser only submits and polls the persistent run;
+closing or refreshing React does not stop worker execution.
+
+Provider configuration belongs in the root `.env` and is read only by Django
+and Celery. Never add provider credentials to `VITE_*` values or frontend
+source. To develop a future production adapter:
+
+1. Implement the existing server-side provider interface in a backend module.
+2. Return the required structured schema and token usage without logging raw
+   credentials or unsafe provider errors.
+3. Set `AI_ANALYSIS_PROVIDER_CLASS` to that class's dotted import path.
+4. Set the approved model, prompt/schema versions, timeout, run limit, and
+   cost settings.
+5. Put credentials in the deployment secret manager using provider-specific
+   server-only variables.
+6. Validate cancellation, timeouts, retries, malformed output, tenant
+   isolation, cost limits, and the exact verification notice in staging.
+
+The provider class setting is executable server configuration. Allow only
+reviewed backend classes; never accept it from a browser request or customer
+input.
+
 ## Frontend setup and run
 
 In a second terminal at the repository root:
@@ -381,7 +453,8 @@ Open `http://localhost:5173`. Requests beginning with `/api` are proxied to
 The test settings intentionally use an isolated in-memory SQLite database.
 They do not read or modify the development PostgreSQL database. They also use
 Celery's in-memory broker and result backend with eager execution, so automated
-tests do not require Redis or a running worker.
+tests do not require Redis or a running worker. AI-analysis tests use the
+deterministic fake provider and never require external provider credentials.
 
 PostgreSQL integration validation is a required release gate before production
 launch. The approval migrations, legacy-opportunity reset, row-lock behavior,
@@ -476,6 +549,17 @@ web server.
 | `BACKGROUND_JOB_RETENTION_DAYS` | Database retention period for terminal job records |
 | `BACKGROUND_JOB_CLEANUP_BATCH_SIZE` | Maximum expired job rows removed by one cleanup run |
 | `BACKGROUND_JOB_HEALTH_TIMEOUT_SECONDS` | Worker health probe timeout |
+| `AI_ANALYSIS_PROVIDER_CLASS` | Dotted path to the reviewed server-side provider adapter |
+| `AI_ANALYSIS_MODEL_NAME` | Model identifier recorded with each analysis version |
+| `AI_ANALYSIS_PROMPT_VERSION` | Prompt version recorded for audit and reproducibility |
+| `AI_ANALYSIS_SCHEMA_VERSION` | Structured-result schema version |
+| `AI_ANALYSIS_TIMEOUT_SECONDS` | Maximum provider-call duration |
+| `AI_ANALYSIS_MONTHLY_RUN_LIMIT` | Per-organization monthly run ceiling |
+| `AI_ANALYSIS_MONTHLY_ESTIMATED_COST_LIMIT_USD` | Per-organization monthly estimated-cost ceiling |
+| `AI_ANALYSIS_ESTIMATED_COST_PER_RUN_USD` | Fixed estimated cost added per run |
+| `AI_ANALYSIS_INPUT_COST_PER_MILLION_TOKENS_USD` | Input-token estimate rate |
+| `AI_ANALYSIS_OUTPUT_COST_PER_MILLION_TOKENS_USD` | Output-token estimate rate |
+| `AI_ANALYSIS_MAX_SNAPSHOT_BYTES` | Maximum serialized parcel snapshot size |
 | `VITE_API_PROXY_TARGET` | Django target for the Vite development proxy |
 
 Local HTTP requires both cookie-secure flags to be `false`. Production must use
@@ -527,6 +611,18 @@ not verify PostgreSQL connectivity.
 - Review `docker compose logs redis` and the Celery worker output.
 - Restart Django, the worker, and the scheduler after changing queue settings.
 
+### Analysis remains queued or does not show a result
+
+- Confirm the worker is running and consuming `CELERY_TASK_DEFAULT_QUEUE`.
+- Confirm Django and the worker use the same database, broker, and analysis
+  settings.
+- Review the saved analysis's safe error code and message in the application;
+  do not expose raw provider responses to a customer.
+- Confirm the configured provider class is importable by the worker.
+- With the local fake provider, confirm the configured model, prompt version,
+  schema version, limits, and costs match `.env.example`.
+- Restart Django and Celery after changing server-side provider settings.
+
 ## Security notes
 
 - `.env` and all `.env.*` files except `.env.example` are ignored by Git.
@@ -541,3 +637,6 @@ not verify PostgreSQL connectivity.
   restricted.
 - Production AI and payment-provider calls must originate from authenticated
   server-side code, never directly from the browser.
+- Do not send parcel data to a production AI provider until the client has
+  approved the provider's data handling, retention, licensing, and geographic
+  processing terms.

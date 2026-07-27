@@ -24,7 +24,7 @@ STAGE_DEFINITIONS = (
 
 class ApprovalWorkflowMigrationTests(TransactionTestCase):
     migrate_from = [("core", "0003_stage_approval_workflow")]
-    migrate_to = [("core", "0006_background_jobs")]
+    migrate_to = [("core", "0007_ai_analysis")]
 
     def setUp(self):
         super().setUp()
@@ -49,6 +49,7 @@ class ApprovalWorkflowMigrationTests(TransactionTestCase):
         Parcel = apps.get_model("core", "Parcel")
         StageRecord = apps.get_model("core", "StageRecord")
         StageTransition = apps.get_model("core", "StageTransition")
+        Approval = apps.get_model("core", "Approval")
 
         organization = Organization.objects.create(
             name="Legacy Development",
@@ -124,6 +125,20 @@ class ApprovalWorkflowMigrationTests(TransactionTestCase):
                 opportunity_id=self.reset_opportunity_id
             )
         }
+        legacy_approval = Approval.objects.create(
+            organization=organization,
+            opportunity_id=self.reset_opportunity_id,
+            stage_record=reset_stages[2],
+            attempt=1,
+            material_digest="a" * 64,
+            status="approved",
+            requested_by=user,
+            decided_by=user,
+            decided_at=completed_at,
+            comment="Legacy owner approval.",
+            self_approval_confirmed=True,
+        )
+        self.legacy_approval_id = legacy_approval.pk
         transitions = [
             StageTransition.objects.create(
                 organization=organization,
@@ -215,6 +230,7 @@ class ApprovalWorkflowMigrationTests(TransactionTestCase):
         StageRecord = self.apps.get_model("core", "StageRecord")
         StageTransition = self.apps.get_model("core", "StageTransition")
         Approval = self.apps.get_model("core", "Approval")
+        AIAnalysis = self.apps.get_model("core", "AIAnalysis")
 
         opportunity = Opportunity.objects.get(pk=self.reset_opportunity_id)
         self.assertEqual(opportunity.current_stage, 2)
@@ -256,8 +272,15 @@ class ApprovalWorkflowMigrationTests(TransactionTestCase):
         self.assertTrue(
             all(transition.approval_id is None for transition in transitions)
         )
+        legacy_approval = Approval.objects.get(pk=self.legacy_approval_id)
+        self.assertEqual(legacy_approval.opportunity_id, opportunity.pk)
+        self.assertEqual(legacy_approval.stage_record.sequence, 2)
+        self.assertEqual(legacy_approval.attempt, 1)
+        self.assertEqual(legacy_approval.status, "approved")
+        self.assertIsNone(legacy_approval.stale_at)
+        self.assertIsNone(legacy_approval.ai_analysis_id)
         self.assertFalse(
-            Approval.objects.filter(opportunity_id=opportunity.pk).exists()
+            AIAnalysis.objects.filter(opportunity_id=opportunity.pk).exists()
         )
 
     def test_all_statuses_reset_but_status_and_stage_two_boundary_are_preserved(self):
@@ -301,10 +324,25 @@ class ApprovalWorkflowMigrationTests(TransactionTestCase):
         )
 
     def test_migrated_opportunity_requires_approval_before_advancing_again(self):
-        from core.models import Opportunity, StageRecord, StageTransition, User
+        from core.ai_services import create_ai_analysis, execute_ai_analysis_job
+        from core.job_services import begin_job_attempt, complete_job
+        from core.models import (
+            AIAnalysis,
+            Approval,
+            Opportunity,
+            StageRecord,
+            StageTransition,
+            User,
+        )
 
         client = APIClient()
-        client.force_authenticate(User.objects.get(pk=self.user_id))
+        owner = User.objects.get(pk=self.user_id)
+        client.force_authenticate(owner)
+        opportunity = Opportunity.objects.get(pk=self.reset_opportunity_id)
+        legacy_approval = Approval.objects.get(pk=self.legacy_approval_id)
+        self.assertEqual(legacy_approval.status, Approval.Status.APPROVED)
+        self.assertIsNone(legacy_approval.stale_at)
+        self.assertIsNone(legacy_approval.ai_analysis_id)
         advance_url = reverse(
             "opportunity-advance",
             args=[self.reset_opportunity_id],
@@ -316,7 +354,60 @@ class ApprovalWorkflowMigrationTests(TransactionTestCase):
             format="json",
         )
         self.assertEqual(blocked.status_code, status.HTTP_409_CONFLICT)
-        self.assertEqual(blocked.data["code"], "approval_required")
+        self.assertEqual(blocked.data["code"], "ai_analysis_required")
+        self.assertFalse(
+            AIAnalysis.objects.filter(opportunity=opportunity).exists()
+        )
+
+        blocked_submission = client.post(
+            reverse(
+                "opportunity-submit-approval",
+                args=[self.reset_opportunity_id, 2],
+            ),
+            {},
+            format="json",
+        )
+        self.assertEqual(
+            blocked_submission.status_code,
+            status.HTTP_409_CONFLICT,
+        )
+        self.assertEqual(
+            blocked_submission.data["code"],
+            "ai_analysis_required",
+        )
+
+        analysis, created = create_ai_analysis(
+            opportunity=opportunity,
+            actor=owner,
+            idempotency_key="legacy-reset-deterministic-analysis",
+            enqueue=False,
+        )
+        self.assertTrue(created)
+        job = begin_job_attempt(analysis.job_id)
+        execute_ai_analysis_job(job)
+        complete_job(job.pk)
+        analysis.refresh_from_db()
+        opportunity.refresh_from_db()
+        self.assertEqual(analysis.status, AIAnalysis.Status.COMPLETED)
+        self.assertEqual(opportunity.selected_ai_analysis_id, analysis.id)
+        legacy_approval.refresh_from_db()
+        self.assertEqual(legacy_approval.status, Approval.Status.APPROVED)
+        self.assertIsNotNone(legacy_approval.stale_at)
+        self.assertIsNone(legacy_approval.ai_analysis_id)
+
+        blocked_for_new_attempt = client.post(
+            advance_url,
+            {"from_stage": 2},
+            format="json",
+        )
+        self.assertEqual(
+            blocked_for_new_attempt.status_code,
+            status.HTTP_409_CONFLICT,
+        )
+        self.assertEqual(
+            blocked_for_new_attempt.data["code"],
+            "approval_stale",
+        )
 
         submitted = client.post(
             reverse(
@@ -328,6 +419,19 @@ class ApprovalWorkflowMigrationTests(TransactionTestCase):
         )
         self.assertEqual(submitted.status_code, status.HTTP_200_OK)
         self.assertEqual(submitted.data["stages"][1]["approval_state"], "requested")
+        replacement_approval = Approval.objects.get(
+            stage_record__opportunity_id=self.reset_opportunity_id,
+            stage_record__sequence=2,
+            attempt=2,
+        )
+        self.assertEqual(replacement_approval.ai_analysis_id, analysis.id)
+        self.assertEqual(
+            Approval.objects.filter(
+                stage_record__opportunity_id=self.reset_opportunity_id,
+                stage_record__sequence=2,
+            ).count(),
+            2,
+        )
 
         approved = client.post(
             reverse(

@@ -2,6 +2,7 @@ from celery import current_app, shared_task
 from django.conf import settings
 from django.utils import timezone
 
+from .ai_services import execute_ai_analysis_job
 from .job_services import (
     NonRetryableJobError,
     RetryableJobError,
@@ -13,10 +14,6 @@ from .job_services import (
     update_job_progress,
 )
 from .models import Job
-
-
-def placeholder_ai_analysis(job):
-    update_job_progress(job.pk, 100)
 
 
 def placeholder_transactional_email(job):
@@ -32,7 +29,7 @@ def placeholder_pdf_generation(job):
 
 
 JOB_HANDLERS = {
-    Job.Type.AI_ANALYSIS: placeholder_ai_analysis,
+    Job.Type.AI_ANALYSIS: execute_ai_analysis_job,
     Job.Type.TRANSACTIONAL_EMAIL: placeholder_transactional_email,
     Job.Type.MALWARE_SCANNING: placeholder_malware_scanning,
     Job.Type.PDF_GENERATION: placeholder_pdf_generation,

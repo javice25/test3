@@ -3,6 +3,7 @@ from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
 
+from core.ai_services import create_ai_analysis
 from core.models import (
     AuditEvent,
     Membership,
@@ -11,6 +12,7 @@ from core.models import (
     StageTransition,
 )
 from core.approval_services import APPROVAL_GATE_STAGE_KEYS
+from core.tasks import execute_job
 
 from .helpers import (
     parcel_payload,
@@ -166,6 +168,20 @@ class OpportunityPersistenceTests(APITestCase):
                     response.data,
                 )
             elif stage["key"] in APPROVAL_GATE_STAGE_KEYS:
+                if sequence == 2:
+                    opportunity = Opportunity.objects.get(pk=opportunity_id)
+                    analysis, created = create_ai_analysis(
+                        opportunity=opportunity,
+                        actor=self.owner,
+                        idempotency_key=f"workflow-ai-{opportunity_id}",
+                        enqueue=False,
+                    )
+                    self.assertTrue(created)
+                    result = execute_job.apply(
+                        args=[str(analysis.job_id)],
+                        throw=False,
+                    )
+                    self.assertTrue(result.successful(), result.result)
                 submitted = self.client.post(
                     reverse(
                         "opportunity-submit-approval",

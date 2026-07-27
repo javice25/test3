@@ -42,8 +42,8 @@ class BackgroundJobApiTests(APITestCase):
     def job_payload(
         self,
         *,
-        job_type=Job.Type.AI_ANALYSIS,
-        idempotency_key="analysis-opportunity-101",
+        job_type=Job.Type.PDF_GENERATION,
+        idempotency_key="pdf-opportunity-101",
         related_resource_type="opportunity",
         related_resource_id="101",
     ):
@@ -118,7 +118,7 @@ class BackgroundJobApiTests(APITestCase):
         )
 
         conflict_payload = self.job_payload(
-            job_type=Job.Type.PDF_GENERATION,
+            job_type=Job.Type.TRANSACTIONAL_EMAIL,
         )
         conflict = self.client.post(
             reverse("job-list"),
@@ -188,6 +188,23 @@ class BackgroundJobApiTests(APITestCase):
         )
 
     def test_create_validates_type_key_and_related_resource_pair(self):
+        dedicated_ai_endpoint = self.client.post(
+            reverse("job-list"),
+            self.job_payload(
+                job_type=Job.Type.AI_ANALYSIS,
+                idempotency_key="generic-ai-job",
+            ),
+            format="json",
+        )
+        self.assertEqual(
+            dedicated_ai_endpoint.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+        self.assertIn("job_type", dedicated_ai_endpoint.data)
+        self.assertFalse(
+            Job.objects.filter(idempotency_key="generic-ai-job").exists()
+        )
+
         invalid_type = self.client.post(
             reverse("job-list"),
             self.job_payload(job_type="unsupported"),
