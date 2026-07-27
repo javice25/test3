@@ -48,11 +48,19 @@ from .financial_services import (
     select_financial_scenario,
     submit_financial_scenario,
 )
+from .job_services import (
+    IdempotencyConflict,
+    JobStateConflict,
+    cancel_job,
+    create_job,
+    queue_health,
+)
 from .models import (
     Approval,
     AuditEvent,
     FinancialScenario,
     Invitation,
+    Job,
     Membership,
     Opportunity,
     StageRecord,
@@ -73,6 +81,8 @@ from .serializers import (
     FinancialScenarioNameSerializer,
     FinancialScenarioSerializer,
     InvitationSerializer,
+    JobCreateSerializer,
+    JobSerializer,
     MembershipSerializer,
     OpportunitySerializer,
     OrganizationSerializer,
@@ -1145,6 +1155,91 @@ class FinancialScenarioViewSet(viewsets.ModelViewSet):
             comment=decision.validated_data["comment"],
         )
         return self._response(request, scenario)
+
+
+class JobViewSet(viewsets.ReadOnlyModelViewSet):
+    serializer_class = JobSerializer
+    permission_classes = [IsAuthenticated, VerifiedUser, HasWorkspace]
+    http_method_names = ["get", "post", "head", "options"]
+
+    def get_queryset(self):
+        membership = request_membership(self.request)
+        if not membership:
+            return Job.objects.none()
+        return Job.objects.filter(
+            organization=membership.organization,
+        ).select_related("created_by")
+
+    def create(self, request, *args, **kwargs):
+        membership = request_membership(request)
+        if membership.role == Membership.Role.VIEWER:
+            raise PermissionDenied("Viewer accounts have read-only access.")
+        request_serializer = JobCreateSerializer(data=request.data)
+        request_serializer.is_valid(raise_exception=True)
+        try:
+            job, created = create_job(
+                organization=membership.organization,
+                actor=request.user,
+                **request_serializer.validated_data,
+            )
+        except IdempotencyConflict as conflict:
+            return Response(
+                {
+                    "code": conflict.code,
+                    "detail": conflict.message,
+                    "status": status.HTTP_409_CONFLICT,
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        job = self.get_queryset().get(pk=job.pk)
+        response_data = JobSerializer(
+            job,
+            context={"request": request},
+        ).data
+        response_data["idempotent_replay"] = not created
+        return Response(
+            response_data,
+            status=(
+                status.HTTP_201_CREATED if created else status.HTTP_200_OK
+            ),
+        )
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        membership = request_membership(request)
+        if membership.role == Membership.Role.VIEWER:
+            raise PermissionDenied("Viewer accounts have read-only access.")
+        job = self.get_object()
+        try:
+            job = cancel_job(job=job, actor=request.user)
+        except JobStateConflict as conflict:
+            return Response(
+                {
+                    "code": conflict.code,
+                    "detail": conflict.message,
+                    "status": status.HTTP_409_CONFLICT,
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        return Response(
+            JobSerializer(job, context={"request": request}).data
+        )
+
+
+class WorkerHealthView(APIView):
+    permission_classes = [IsAuthenticated, VerifiedUser, HasWorkspace]
+
+    def get(self, request):
+        membership = request_membership(request)
+        health = queue_health(organization=membership.organization)
+        health_status = str(health.get("status", "")).lower()
+        response_status = (
+            status.HTTP_200_OK
+            if health_status in {"healthy", "eager"}
+            else status.HTTP_503_SERVICE_UNAVAILABLE
+        )
+        return Response(health, status=response_status)
 
 
 class AuditEventViewSet(viewsets.ReadOnlyModelViewSet):

@@ -1,11 +1,13 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as DjangoUserAdmin
 
+from .job_services import queue_health
 from .models import (
     Approval,
     AuditEvent,
     FinancialScenario,
     Invitation,
+    Job,
     Membership,
     Opportunity,
     Organization,
@@ -96,3 +98,41 @@ class ApprovalAdmin(ReadOnlyLifecycleAdmin):
         "requested_by__email",
         "decided_by__email",
     ]
+
+
+@admin.register(Job)
+class JobAdmin(ReadOnlyLifecycleAdmin):
+    list_display = [
+        "job_type",
+        "status",
+        "organization",
+        "progress",
+        "attempts",
+        "created_by",
+        "created_at",
+        "updated_at",
+        "expires_at",
+    ]
+    list_filter = ["job_type", "status", "created_at", "expires_at"]
+    search_fields = [
+        "idempotency_key",
+        "related_resource_type",
+        "related_resource_id",
+        "created_by__email",
+        "organization__name",
+    ]
+    ordering = ["-created_at"]
+    list_select_related = ["organization", "created_by"]
+
+    def changelist_view(self, request, extra_context=None):
+        health = queue_health()
+        context = {
+            **(extra_context or {}),
+            "queue_health": health,
+            "title": (
+                f"Background jobs - {health.get('queue', 'configured')} queue "
+                f"{str(health.get('status', 'unknown')).lower()}, "
+                f"{health.get('worker_count', 0)} worker(s)"
+            ),
+        }
+        return super().changelist_view(request, extra_context=context)

@@ -24,6 +24,19 @@ def env_list(name, default):
     return [item.strip() for item in value.split(",") if item.strip()]
 
 
+def env_int(name, default, *, minimum=None):
+    raw_value = os.getenv(name, str(default))
+    try:
+        value = int(raw_value)
+    except (TypeError, ValueError) as exc:
+        raise ImproperlyConfigured(f"{name} must be an integer.") from exc
+    if minimum is not None and value < minimum:
+        raise ImproperlyConfigured(
+            f"{name} must be greater than or equal to {minimum}."
+        )
+    return value
+
+
 def database_from_url(value):
     parsed = urlparse(value)
     if parsed.scheme not in {"postgres", "postgresql"}:
@@ -172,3 +185,83 @@ EMAIL_VERIFICATION_MAX_AGE_SECONDS = int(
 PASSWORD_RESET_MAX_AGE_SECONDS = int(
     os.getenv("PASSWORD_RESET_MAX_AGE_SECONDS", "3600")
 )
+
+CELERY_BROKER_URL = os.getenv(
+    "CELERY_BROKER_URL",
+    "redis://127.0.0.1:6379/0",
+)
+CELERY_RESULT_BACKEND = os.getenv(
+    "CELERY_RESULT_BACKEND",
+    "redis://127.0.0.1:6379/1",
+)
+CELERY_TASK_DEFAULT_QUEUE = os.getenv(
+    "CELERY_TASK_DEFAULT_QUEUE",
+    "buildsight",
+)
+CELERY_ACCEPT_CONTENT = ["json"]
+CELERY_TASK_SERIALIZER = "json"
+CELERY_RESULT_SERIALIZER = "json"
+CELERY_TASK_TRACK_STARTED = False
+CELERY_TASK_ACKS_LATE = True
+CELERY_TASK_REJECT_ON_WORKER_LOST = True
+CELERY_WORKER_PREFETCH_MULTIPLIER = 1
+CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
+CELERY_RESULT_EXPIRES = env_int(
+    "CELERY_RESULT_EXPIRES_SECONDS",
+    86400,
+    minimum=60,
+)
+CELERY_TASK_ALWAYS_EAGER = False
+CELERY_TASK_SOFT_TIME_LIMIT = env_int(
+    "CELERY_TASK_SOFT_TIME_LIMIT_SECONDS",
+    270,
+    minimum=1,
+)
+CELERY_TASK_TIME_LIMIT = env_int(
+    "CELERY_TASK_TIME_LIMIT_SECONDS",
+    300,
+    minimum=1,
+)
+if CELERY_TASK_TIME_LIMIT <= CELERY_TASK_SOFT_TIME_LIMIT:
+    raise ImproperlyConfigured(
+        "CELERY_TASK_TIME_LIMIT_SECONDS must be greater than "
+        "CELERY_TASK_SOFT_TIME_LIMIT_SECONDS."
+    )
+
+BACKGROUND_JOB_MAX_ATTEMPTS = env_int(
+    "BACKGROUND_JOB_MAX_ATTEMPTS",
+    3,
+    minimum=1,
+)
+BACKGROUND_JOB_RETRY_BACKOFF_SECONDS = env_int(
+    "BACKGROUND_JOB_RETRY_BACKOFF_SECONDS",
+    5,
+    minimum=1,
+)
+BACKGROUND_JOB_RETRY_BACKOFF_MAX_SECONDS = env_int(
+    "BACKGROUND_JOB_RETRY_BACKOFF_MAX_SECONDS",
+    300,
+    minimum=1,
+)
+BACKGROUND_JOB_RETENTION_DAYS = env_int(
+    "BACKGROUND_JOB_RETENTION_DAYS",
+    30,
+    minimum=1,
+)
+BACKGROUND_JOB_CLEANUP_BATCH_SIZE = env_int(
+    "BACKGROUND_JOB_CLEANUP_BATCH_SIZE",
+    1000,
+    minimum=1,
+)
+BACKGROUND_JOB_HEALTH_TIMEOUT_SECONDS = env_int(
+    "BACKGROUND_JOB_HEALTH_TIMEOUT_SECONDS",
+    1,
+    minimum=1,
+)
+
+CELERY_BEAT_SCHEDULE = {
+    "cleanup-expired-background-jobs": {
+        "task": "core.cleanup_expired_jobs",
+        "schedule": 86400,
+    }
+}

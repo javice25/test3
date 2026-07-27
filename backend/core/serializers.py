@@ -9,6 +9,7 @@ from .models import (
     AuditEvent,
     FinancialScenario,
     Invitation,
+    Job,
     Membership,
     Opportunity,
     Organization,
@@ -847,6 +848,130 @@ class FinancialScenarioNameSerializer(serializers.Serializer):
         allow_blank=False,
         trim_whitespace=True,
     )
+
+
+class JobCreateSerializer(serializers.Serializer):
+    ALLOWED_FIELDS = {
+        "job_type",
+        "idempotency_key",
+        "related_resource_type",
+        "related_resource_id",
+    }
+
+    job_type = serializers.ChoiceField(choices=Job.Type.choices)
+    idempotency_key = serializers.CharField(
+        max_length=255,
+        trim_whitespace=True,
+    )
+    related_resource_type = serializers.CharField(
+        max_length=100,
+        required=False,
+        allow_blank=True,
+        default="",
+        trim_whitespace=True,
+    )
+    related_resource_id = serializers.CharField(
+        max_length=100,
+        required=False,
+        allow_blank=True,
+        default="",
+        trim_whitespace=True,
+    )
+
+    def to_internal_value(self, data):
+        unexpected = sorted(set(data) - self.ALLOWED_FIELDS)
+        if unexpected:
+            raise serializers.ValidationError(
+                {
+                    field: "This field is not accepted for placeholder jobs."
+                    for field in unexpected
+                }
+            )
+        return super().to_internal_value(data)
+
+    def validate_idempotency_key(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError(
+                "Provide a non-empty idempotency key."
+            )
+        return value
+
+    def validate(self, attrs):
+        resource_type = attrs.get("related_resource_type", "")
+        resource_id = attrs.get("related_resource_id", "")
+        if bool(resource_type) != bool(resource_id):
+            raise serializers.ValidationError(
+                {
+                    "related_resource": (
+                        "Provide both related resource type and ID, or omit both."
+                    )
+                }
+            )
+        return attrs
+
+
+class JobSerializer(serializers.ModelSerializer):
+    job_type_label = serializers.CharField(
+        source="get_job_type_display",
+        read_only=True,
+    )
+    status_label = serializers.CharField(
+        source="get_status_display",
+        read_only=True,
+    )
+    created_by_email = serializers.EmailField(
+        source="created_by.email",
+        read_only=True,
+    )
+    allowed_actions = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Job
+        fields = [
+            "id",
+            "job_type",
+            "job_type_label",
+            "status",
+            "status_label",
+            "created_by_email",
+            "created_at",
+            "updated_at",
+            "started_at",
+            "completed_at",
+            "failed_at",
+            "cancelled_at",
+            "expires_at",
+            "attempts",
+            "progress",
+            "safe_error_code",
+            "safe_error_message",
+            "idempotency_key",
+            "related_resource_type",
+            "related_resource_id",
+            "allowed_actions",
+        ]
+        read_only_fields = fields
+
+    def get_allowed_actions(self, instance):
+        request = self.context.get("request")
+        if not request or not request.user.is_authenticated:
+            return []
+        try:
+            membership = request.user.membership
+        except Membership.DoesNotExist:
+            return []
+        if (
+            membership.organization_id != instance.organization_id
+            or membership.role == Membership.Role.VIEWER
+        ):
+            return []
+        if instance.status in {
+            Job.Status.QUEUED,
+            Job.Status.RUNNING,
+        }:
+            return ["cancel"]
+        return []
 
 
 class AuditEventSerializer(serializers.ModelSerializer):

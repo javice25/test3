@@ -959,6 +959,85 @@ class FinancialScenario(models.Model):
         return f"{self.opportunity.name}: {self.name} v{self.version}"
 
 
+class Job(models.Model):
+    class Type(models.TextChoices):
+        AI_ANALYSIS = "ai_analysis", "AI analysis"
+        TRANSACTIONAL_EMAIL = "transactional_email", "Transactional email"
+        MALWARE_SCANNING = "malware_scanning", "Malware scanning"
+        PDF_GENERATION = "pdf_generation", "PDF generation"
+
+    class Status(models.TextChoices):
+        QUEUED = "queued", "Queued"
+        RUNNING = "running", "Running"
+        COMPLETED = "completed", "Completed"
+        FAILED = "failed", "Failed"
+        CANCELLED = "cancelled", "Cancelled"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.PROTECT,
+        related_name="jobs",
+    )
+    job_type = models.CharField(max_length=40, choices=Type.choices)
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.QUEUED,
+    )
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="created_jobs",
+    )
+    attempts = models.PositiveSmallIntegerField(default=0)
+    progress = models.PositiveSmallIntegerField(default=0)
+    safe_error_code = models.CharField(max_length=100, blank=True)
+    safe_error_message = models.CharField(max_length=500, blank=True)
+    idempotency_key = models.CharField(max_length=255)
+    request_fingerprint = models.CharField(max_length=64)
+    task_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    related_resource_type = models.CharField(max_length=100, blank=True)
+    related_resource_id = models.CharField(max_length=100, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    failed_at = models.DateTimeField(null=True, blank=True)
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    expires_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["organization", "idempotency_key"],
+                name="unique_job_org_idempotency",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(progress__gte=0, progress__lte=100),
+                name="job_progress_between_0_and_100",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["organization", "status", "-created_at"],
+                name="job_org_status_created_idx",
+            ),
+            models.Index(
+                fields=["organization", "job_type", "-created_at"],
+                name="job_org_type_created_idx",
+            ),
+            models.Index(
+                fields=["status", "expires_at"],
+                name="job_status_expires_idx",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.get_job_type_display()} ({self.status})"
+
+
 class StageTransition(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     organization = models.ForeignKey(

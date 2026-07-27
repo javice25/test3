@@ -1,0 +1,129 @@
+from celery import current_app, shared_task
+from django.conf import settings
+from django.utils import timezone
+
+from .job_services import (
+    NonRetryableJobError,
+    RetryableJobError,
+    begin_job_attempt,
+    complete_job,
+    fail_job,
+    retry_countdown,
+    retry_job,
+    update_job_progress,
+)
+from .models import Job
+
+
+def placeholder_ai_analysis(job):
+    update_job_progress(job.pk, 100)
+
+
+def placeholder_transactional_email(job):
+    update_job_progress(job.pk, 100)
+
+
+def placeholder_malware_scanning(job):
+    update_job_progress(job.pk, 100)
+
+
+def placeholder_pdf_generation(job):
+    update_job_progress(job.pk, 100)
+
+
+JOB_HANDLERS = {
+    Job.Type.AI_ANALYSIS: placeholder_ai_analysis,
+    Job.Type.TRANSACTIONAL_EMAIL: placeholder_transactional_email,
+    Job.Type.MALWARE_SCANNING: placeholder_malware_scanning,
+    Job.Type.PDF_GENERATION: placeholder_pdf_generation,
+}
+
+
+@shared_task(
+    bind=True,
+    name="core.execute_job",
+    acks_late=True,
+)
+def execute_job(self, job_id):
+    job = begin_job_attempt(job_id)
+    if job is None:
+        return {"job_id": str(job_id), "status": "ignored"}
+
+    handler = JOB_HANDLERS.get(job.job_type)
+    if handler is None:
+        error = NonRetryableJobError(
+            "unsupported_job_type",
+            "The requested job type is not supported.",
+        )
+        fail_job(
+            job.pk,
+            code=error.code,
+            message=error.safe_message,
+        )
+        raise error
+
+    try:
+        handler(job)
+    except RetryableJobError as error:
+        job, should_retry = retry_job(
+            job.pk,
+            code=error.code,
+            message=error.safe_message,
+        )
+        if should_retry:
+            raise self.retry(
+                exc=error,
+                countdown=retry_countdown(job.attempts),
+                max_retries=max(
+                    settings.BACKGROUND_JOB_MAX_ATTEMPTS - 1,
+                    0,
+                ),
+            )
+        raise error
+    except NonRetryableJobError as error:
+        fail_job(
+            job.pk,
+            code=error.code,
+            message=error.safe_message,
+        )
+        raise
+    except Exception:
+        error = NonRetryableJobError(
+            "unexpected_job_error",
+            "The job could not be completed.",
+        )
+        fail_job(
+            job.pk,
+            code=error.code,
+            message=error.safe_message,
+        )
+        raise error from None
+
+    completed_job = complete_job(job.pk)
+    return {
+        "job_id": str(completed_job.pk),
+        "status": completed_job.status,
+    }
+
+
+@shared_task(name="core.cleanup_expired_jobs")
+def cleanup_expired_jobs():
+    current_app.backend.cleanup()
+    expired_ids = list(
+        Job.objects.filter(
+            status__in=[
+                Job.Status.COMPLETED,
+                Job.Status.FAILED,
+                Job.Status.CANCELLED,
+            ],
+            expires_at__lte=timezone.now(),
+        )
+        .order_by("expires_at")
+        .values_list("pk", flat=True)[: settings.BACKGROUND_JOB_CLEANUP_BATCH_SIZE]
+    )
+    if expired_ids:
+        Job.objects.filter(pk__in=expired_ids).delete()
+    return {
+        "status": "completed",
+        "expired_jobs_deleted": len(expired_ids),
+    }

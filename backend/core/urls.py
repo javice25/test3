@@ -8,6 +8,7 @@ from .views import (
     FinancialScenarioViewSet,
     ForgotPasswordView,
     InvitationViewSet,
+    JobViewSet,
     LoginView,
     LogoutView,
     MembershipViewSet,
@@ -18,6 +19,7 @@ from .views import (
     ResetPasswordView,
     SessionView,
     VerifyEmailView,
+    WorkerHealthView,
 )
 
 router = DefaultRouter()
@@ -30,6 +32,7 @@ router.register(
     basename="financial-scenario",
 )
 router.register("audit-events", AuditEventViewSet, basename="audit-event")
+router.register("jobs", JobViewSet, basename="job")
 
 urlpatterns = [
     path("auth/csrf/", CsrfView.as_view(), name="csrf"),
@@ -54,6 +57,7 @@ urlpatterns = [
         name="reset-password",
     ),
     path("organizations/", OrganizationView.as_view(), name="organization"),
+    path("worker-health/", WorkerHealthView.as_view(), name="worker-health"),
     path(
         "invitations/accept/",
         AcceptInvitationView.as_view(),
