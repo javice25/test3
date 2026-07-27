@@ -1,6 +1,35 @@
+# Environment files (commit only the documented template)
+.env
+.env.*
+!.env.example
+
+# Frontend dependencies and generated output
 node_modules/
 dist/
 .vite/
-.env
 playwright-report/
 test-results/
+
+# Python virtual environments and generated files
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Django local/runtime output
+*.sqlite3
+media/
+staticfiles/
+
+# IDE and operating-system files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

@@ -1,10 +1,11 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
-  ArrowDown,
+  ArrowLeft,
   Building2,
   Check,
   ChevronRight,
+  Eye,
   FileText,
   Gauge,
   Handshake,
@@ -12,424 +13,1826 @@ import {
   Home,
   Landmark,
   Loader2,
+  LogOut,
+  Mail,
   MapPin,
+  Pencil,
+  Plus,
   RefreshCcw,
+  Search,
   ShieldCheck,
-  Sparkles,
   Store,
   TrendingUp,
-  Wand2,
 } from "lucide-react";
-
-const C = {
-  pine: "#14312A",
-  pine2: "#1C4034",
-  pine3: "#0F2620",
-  bone: "#F4EFE4",
-  card: "#FBF8F1",
-  brass: "#B0894E",
-  brassLt: "#CBA76A",
-  ink: "#23211C",
-  taupe: "#7C7A6E",
-  sage: "#5B7A5E",
-  clay: "#B0553E",
-  line: "#DED7C6",
-};
+import { api, fieldErrors } from "./api.js";
 
 const STAGES = [
-  {
-    key: "find",
-    label: "Find Land",
-    sub: "Sourcing",
-    Icon: MapPin,
-    entity: "SmithLink Development",
-    assistant: "Land Acquisition Analyst",
-  },
+  { key: "find", label: "Find Land", sub: "Sourcing", Icon: MapPin },
   {
     key: "analyze",
     label: "Analyze with AI",
     sub: "Feasibility",
-    Icon: Sparkles,
-    entity: "BuildSight AI",
-    assistant: "Zoning Specialist",
+    Icon: TrendingUp,
   },
-  {
-    key: "acquire",
-    label: "Acquire Land",
-    sub: "Close",
-    Icon: Handshake,
-    entity: "SmithLink Development",
-    assistant: "Compliance Officer",
-  },
+  { key: "acquire", label: "Acquire Land", sub: "Close", Icon: Handshake },
   {
     key: "finance",
     label: "Finance Project",
     sub: "Capital stack",
     Icon: Landmark,
-    entity: "SmithLink Capital",
-    assistant: "Investor Relations Manager",
   },
   {
     key: "infra",
     label: "Develop Infrastructure",
     sub: "Site work",
     Icon: HardHat,
-    entity: "SmithLink Development",
-    assistant: "Civil Engineering Assistant",
   },
-  {
-    key: "build",
-    label: "Build Homes",
-    sub: "Vertical",
-    Icon: Home,
-    entity: "Cannon Mills Homes",
-    assistant: "Construction Superintendent",
-  },
+  { key: "build", label: "Build Homes", sub: "Vertical", Icon: Home },
   {
     key: "sell",
     label: "Sell or Rent",
     sub: "Disposition",
     Icon: Store,
-    entity: "SmithLink Development",
-    assistant: "Marketing Manager",
   },
   {
     key: "manage",
     label: "Manage Assets",
     sub: "Operations",
     Icon: Gauge,
-    entity: "SmithLink Property Mgmt",
-    assistant: "Property Manager",
   },
   {
     key: "reinvest",
     label: "Reinvest Profits",
     sub: "Compound",
     Icon: RefreshCcw,
-    entity: "SmithLink Holdings",
-    assistant: "Executive Assistant",
   },
 ];
 
-const PRESETS = [
-  {
-    name: "Watson St. Assemblage",
-    market: "Rock Hill, SC",
-    acres: 2.4,
-    price: 310000,
-    units: 14,
-    product: "Build-to-Rent Townhomes",
-    rent: 1875,
-    arv: 289000,
-    infra: 420000,
-    note: "Two contiguous parcels, sewer at street.",
-  },
-  {
-    name: "Saunders St. Infill",
-    market: "Chester, SC",
-    acres: 0.8,
-    price: 78000,
-    units: 4,
-    product: "For-Sale Cottages",
-    rent: 1550,
-    arv: 245000,
-    infra: 140000,
-    note: "New construction, corner lot, R-2.",
-  },
-  {
-    name: "America St. Subdivision",
-    market: "Rock Hill, SC",
-    acres: 5.1,
-    price: 540000,
-    units: 26,
-    product: "Build-to-Rent Community",
-    rent: 1950,
-    arv: 305000,
-    infra: 980000,
-    note: "Requires minor subdivision and variance.",
-  },
-];
-
-const EMPTY_CUSTOM_DEAL = {
-  name: "New parcel",
-  market: "Rock Hill, SC",
-  acres: 1.5,
-  price: 200000,
-  units: 8,
-  product: "Build-to-Rent Townhomes",
-  rent: 1800,
-  arv: 275000,
-  infra: 300000,
-  note: "Initial desktop review.",
+const ROLE_LABELS = {
+  owner: "Organization Owner",
+  organization_owner: "Organization Owner",
+  admin: "Administrator",
+  administrator: "Administrator",
+  acquisition_analyst: "Acquisition Analyst",
+  finance: "Finance",
+  construction: "Construction",
+  property_manager: "Property Manager",
+  executive_approver: "Executive Approver",
+  team_member: "Team Member",
+  viewer: "Read-only Viewer",
+  read_only_viewer: "Read-only Viewer",
+  "read-only_viewer": "Read-only Viewer",
+  "read-only viewer": "Read-only Viewer",
 };
 
-const finiteNumber = (value, fallback = 0) => {
-  const number = Number(value);
-  return Number.isFinite(number) ? number : fallback;
+const EMPTY_PARCEL = {
+  name: "",
+  description: "",
+  addressLine1: "",
+  addressLine2: "",
+  city: "",
+  state: "",
+  postalCode: "",
+  county: "",
+  parcelNumber: "",
+  acres: "",
+  price: "",
+  latitude: "",
+  longitude: "",
+  zoningCode: "",
+  note: "",
 };
 
-const money = (number) => {
-  if (
-    number === null ||
-    number === undefined ||
-    !Number.isFinite(Number(number))
-  ) {
-    return "—";
-  }
-  if (Math.abs(number) >= 1_000_000) {
-    return `${number < 0 ? "-" : ""}$${(Math.abs(number) / 1_000_000).toFixed(2)}M`;
-  }
-  return `${number < 0 ? "-" : ""}$${Math.round(Math.abs(number)).toLocaleString()}`;
-};
+function cleanRole(value) {
+  return String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, "_")
+    .replace(/-/g, "_");
+}
 
-const pct = (number) =>
-  Number.isFinite(Number(number)) ? `${(number * 100).toFixed(1)}%` : "—";
+function roleLabel(role) {
+  return ROLE_LABELS[cleanRole(role)] || role || "Team member";
+}
 
-function proforma(deal) {
-  const hard = deal.units * deal.costPerUnit;
-  const soft = 0.15 * (hard + deal.infra);
-  const totalCost = deal.price + hard + deal.infra + soft;
+function isViewerRole(role) {
+  return ["viewer", "read_only_viewer"].includes(cleanRole(role));
+}
 
-  const capRate = 0.065;
-  const rate = 0.0725;
-  const ltv = 0.65;
-  const annualRent = deal.units * deal.rent * 12;
-  const opEx = annualRent * 0.35;
-  const noi = annualRent - opEx;
-  const stabilizedValue = noi / capRate;
-  const sellRevenue = deal.units * deal.arv;
-  const exitValue = deal.strategy === "rent" ? stabilizedValue : sellRevenue;
-  const profit = exitValue - totalCost;
-  const margin = exitValue ? profit / exitValue : 0;
-  const roi = totalCost ? profit / totalCost : 0;
+function unwrap(payload, key) {
+  if (!payload || typeof payload !== "object") return payload;
+  return payload[key] ?? payload.data?.[key] ?? payload.data ?? payload;
+}
 
-  const loan = stabilizedValue * ltv;
-  const monthlyRate = rate / 12;
-  const payments = 360;
-  const debtService =
-    loan *
-    (monthlyRate / (1 - Math.pow(1 + monthlyRate, -payments))) *
-    12;
-  const dscr = debtService ? noi / debtService : 0;
+function sessionFrom(payload) {
+  const source = unwrap(payload, "session") || {};
+  const user = source.user || payload?.user || null;
+  const organizations =
+    source.organizations || payload?.organizations || user?.organizations || [];
+  const organization =
+    source.organization ||
+    source.current_organization ||
+    payload?.organization ||
+    payload?.current_organization ||
+    organizations[0] ||
+    null;
+  const membership =
+    source.membership || payload?.membership || organization?.membership || {};
+  const role =
+    membership.role ||
+    organization?.role ||
+    user?.role ||
+    source.role ||
+    payload?.role ||
+    "";
+  const explicitAuthenticated =
+    source.authenticated ?? payload?.authenticated ?? payload?.is_authenticated;
 
   return {
-    hard,
-    soft,
-    totalCost,
-    annualRent,
-    noi,
-    stabilizedValue,
-    sellRevenue,
-    exitValue,
-    profit,
-    margin,
-    roi,
-    dscr,
-    loan,
-    equity: totalCost * 0.3,
-    senior: totalCost * 0.6,
-    oz: totalCost * 0.1,
+    authenticated:
+      explicitAuthenticated === undefined ? Boolean(user) : explicitAuthenticated,
+    user,
+    organization,
+    organizations,
+    role,
   };
 }
 
-function createMockAnalysis(deal) {
-  const density = deal.units / deal.acres;
-  const isRockHill = deal.market.toLowerCase().includes("rock hill");
-  const needsCare = density > 8 || deal.note.toLowerCase().includes("variance");
+function isEmailVerified(user) {
+  const value =
+    user?.email_verified ??
+    user?.is_email_verified ??
+    user?.verified ??
+    user?.is_verified;
+  return value === undefined ? true : Boolean(value);
+}
+
+function stageIndex(value, fallback = 0) {
+  const candidate =
+    value && typeof value === "object"
+      ? value.number ??
+        value.stage_number ??
+        value.sequence ??
+        value.position ??
+        value.order ??
+        value.key ??
+        value.name
+      : value;
+  const asNumber = Number(candidate);
+  if (candidate !== "" && Number.isFinite(asNumber)) {
+    const oneBased = Math.trunc(asNumber);
+    return Math.max(
+      0,
+      Math.min(STAGES.length - 1, oneBased > 0 ? oneBased - 1 : 0),
+    );
+  }
+
+  const key = String(candidate || "").trim().toLowerCase();
+  const index = STAGES.findIndex(
+    (item) => item.key === key || item.label.toLowerCase() === key,
+  );
+  return index >= 0 ? index : fallback;
+}
+
+function finiteValue(value, fallback = 0) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : fallback;
+}
+
+function normalizeOpportunity(payload) {
+  const source = unwrap(payload, "opportunity") || {};
+  const parcel = source.parcel || {};
+  const stages = Array.isArray(source.stages)
+    ? source.stages
+    : Array.isArray(payload?.stages)
+      ? payload.stages
+      : [];
+  const unlockedIndexes = stages
+    .map((stage, index) => ({
+      index: stageIndex(stage, index),
+      status: String(stage?.status || "").toLowerCase(),
+    }))
+    .filter(({ status }) => status === "completed" || status === "current")
+    .map(({ index }) => index);
+  const current = stageIndex(source.current_stage ?? 1, 0);
+  const reached = Math.max(current, ...unlockedIndexes, 0);
+  const market = [parcel.city, parcel.state].filter(Boolean).join(", ");
 
   return {
-    verdict: needsCare ? "Proceed with caution" : "Proceed",
-    confidence: needsCare ? 78 : 86,
-    headline: needsCare
-      ? `${deal.name} has a workable path, but density and entitlement assumptions should be confirmed before pricing the land as fully approved.`
-      : `${deal.name} appears aligned with the proposed product and merits controlled predevelopment diligence.`,
-    zoning: isRockHill
-      ? `Rock Hill staff should confirm the base district, frontage, parking, and whether the parcel qualifies for administrative subdivision review. Schedule a pre-application meeting before the due-diligence clock starts and verify utility capacity in writing.`
-      : `Confirm Chester's current zoning map, dimensional standards, and any design review that applies to this infill site. The concept appears plausible, but the city should validate setbacks, access, and utility service before closing.`,
-    yield: `The target of ${deal.units} units equals ${density.toFixed(1)} units per gross acre. Allowing for access, stormwater, open space, and utility easements, underwrite a planning range of ${Math.max(1, Math.floor(deal.units * 0.85))}–${deal.units} units until a civil test fit is complete.`,
-    market:
-      deal.strategy === "rent"
-        ? `The ${deal.market} submarket supports demand for attainable new rental product, but the ${money(deal.rent)} target should be tested against current concessions and competing deliveries. Phase lease-up assumptions and obtain fresh property-manager comps before financing.`
-        : `New, attainable for-sale housing should have a buyer pool in ${deal.market}. Validate the ${money(deal.arv)} target with three recent closed new-construction comparables and include an absorption cushion in the schedule.`,
-    risks: [
-      {
-        risk: "Entitlement path is not yet documented",
-        mitigation:
-          "Obtain a written zoning verification and complete a staff pre-application meeting during due diligence.",
-      },
-      {
-        risk: "Civil constraints could reduce the unit yield",
-        mitigation:
-          "Commission boundary, topographic, utility, and concept-plan work before the inspection period expires.",
-      },
-      {
-        risk:
-          deal.strategy === "rent"
-            ? "Achieved rent or lease-up may trail underwriting"
-            : "Sale prices or absorption may soften",
-        mitigation:
-          deal.strategy === "rent"
-            ? "Refresh rent comps, survey concessions, and stress-test a six-month slower stabilization."
-            : "Refresh closed-sale comps and carry additional interest and marketing reserve.",
-      },
-    ],
-    next: `Request a pre-application meeting and order a civil yield study while negotiating a due-diligence contingency of at least 60 days.`,
+    id: source.id ?? source.uuid,
+    name: source.name ?? source.parcel_name ?? "Untitled opportunity",
+    description: source.description ?? "",
+    status: source.status ?? "active",
+    market,
+    address: [parcel.address_line1, parcel.address_line2]
+      .filter(Boolean)
+      .join(", "),
+    addressLine1: parcel.address_line1 ?? "",
+    addressLine2: parcel.address_line2 ?? "",
+    city: parcel.city ?? "",
+    state: parcel.state ?? "",
+    postalCode: parcel.postal_code ?? "",
+    county: parcel.county ?? "",
+    parcelNumber: parcel.parcel_number ?? "",
+    acres: parcel.lot_size_acres ?? 0,
+    price: parcel.asking_price ?? 0,
+    latitude: parcel.latitude ?? "",
+    longitude: parcel.longitude ?? "",
+    zoningCode: parcel.zoning_code ?? "",
+    note: parcel.notes ?? "",
+    currentStage: Math.max(current, reached),
+    reachedStage: Math.max(current, reached),
+    cycle: Math.max(1, finiteValue(source.cycle ?? source.flywheel_cycle, 1)),
+    updatedAt: source.updated_at ?? source.updatedAt ?? null,
+    stages,
+    raw: source,
   };
+}
+
+function opportunityList(payload) {
+  const source = Array.isArray(payload)
+    ? payload
+    : payload?.results ||
+      payload?.opportunities ||
+      payload?.data?.results ||
+      payload?.data ||
+      [];
+  return Array.isArray(source) ? source.map(normalizeOpportunity) : [];
+}
+
+function parcelPayload(values) {
+  return {
+    name: values.name.trim(),
+    description: values.description.trim(),
+    parcel: {
+      address_line1: values.addressLine1.trim(),
+      address_line2: values.addressLine2.trim(),
+      city: values.city.trim(),
+      state: values.state.trim(),
+      postal_code: values.postalCode.trim(),
+      county: values.county.trim(),
+      parcel_number: values.parcelNumber.trim(),
+      lot_size_acres: values.acres === "" ? null : finiteValue(values.acres),
+      asking_price: values.price === "" ? null : finiteValue(values.price),
+      latitude:
+        values.latitude === "" ? null : finiteValue(values.latitude),
+      longitude:
+        values.longitude === "" ? null : finiteValue(values.longitude),
+      zoning_code: values.zoningCode.trim(),
+      notes: values.note.trim(),
+    },
+  };
+}
+
+function parcelFormValues(opportunity) {
+  if (!opportunity) return { ...EMPTY_PARCEL };
+  return {
+    name: opportunity.name || "",
+    description: opportunity.description || "",
+    addressLine1: opportunity.addressLine1 || "",
+    addressLine2: opportunity.addressLine2 || "",
+    city: opportunity.city || "",
+    state: opportunity.state || "",
+    postalCode: opportunity.postalCode || "",
+    county: opportunity.county || "",
+    parcelNumber: opportunity.parcelNumber || "",
+    acres: opportunity.acres ?? "",
+    price: opportunity.price ?? "",
+    latitude: opportunity.latitude ?? "",
+    longitude: opportunity.longitude ?? "",
+    zoningCode: opportunity.zoningCode || "",
+    note: opportunity.note || "",
+  };
+}
+
+function money(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return "—";
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+    maximumFractionDigits: 0,
+  }).format(number);
+}
+
+function formatDate(value) {
+  if (!value) return "No saved update";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "Recently updated";
+  return new Intl.DateTimeFormat("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  }).format(date);
+}
+
+function routeName() {
+  const path = window.location.pathname.replace(/\/+$/, "") || "/";
+  if (path.endsWith("/register")) return "register";
+  if (path.endsWith("/forgot-password")) return "forgot";
+  if (path.endsWith("/reset-password")) return "reset";
+  if (path.endsWith("/verify-email")) return "verify";
+  return "login";
+}
+
+function navigateAuth(route) {
+  const path = route === "login" ? "/login" : `/${route}`;
+  window.history.pushState({}, "", path);
+  window.dispatchEvent(new PopStateEvent("popstate"));
 }
 
 export default function App() {
-  const [stage, setStage] = useState(0);
-  const [reached, setReached] = useState(0);
-  const [cycle, setCycle] = useState(1);
-  const [deal, setDeal] = useState(null);
-  const [analysis, setAnalysis] = useState(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(null);
+  const [session, setSession] = useState({
+    status: "loading",
+    authenticated: false,
+    user: null,
+    organization: null,
+    organizations: [],
+    role: "",
+  });
+  const [pendingVerificationEmail, setPendingVerificationEmail] = useState("");
+
+  const refreshSession = async () => {
+    setSession((current) => ({ ...current, status: "loading" }));
+    try {
+      const payload = await api("/api/auth/session/");
+      setSession({ status: "ready", ...sessionFrom(payload) });
+    } catch (error) {
+      if (error.status === 401 || error.status === 403) {
+        setSession({
+          status: "ready",
+          authenticated: false,
+          user: null,
+          organization: null,
+          organizations: [],
+          role: "",
+        });
+      } else {
+        setSession((current) => ({
+          ...current,
+          status: "error",
+          error: error.message,
+        }));
+      }
+    }
+  };
+
+  useEffect(() => {
+    refreshSession();
+  }, []);
+
+  if (session.status === "loading") {
+    return <FullScreenState title="Opening BuildSight" loading />;
+  }
+
+  if (session.status === "error") {
+    return (
+      <FullScreenState
+        title="BuildSight could not start"
+        message={session.error}
+        actionLabel="Try again"
+        onAction={refreshSession}
+      />
+    );
+  }
+
+  if (!session.authenticated) {
+    return (
+      <AuthGateway
+        pendingVerificationEmail={pendingVerificationEmail}
+        setPendingVerificationEmail={setPendingVerificationEmail}
+        onAuthenticated={refreshSession}
+      />
+    );
+  }
+
+  if (!isEmailVerified(session.user)) {
+    return (
+      <VerificationNotice
+        email={session.user?.email}
+        onVerified={refreshSession}
+        onLogout={async () => {
+          await api("/api/auth/logout/", { method: "POST" });
+          await refreshSession();
+        }}
+      />
+    );
+  }
+
+  if (!session.organization) {
+    return <OrganizationOnboarding session={session} onComplete={refreshSession} />;
+  }
+
+  return (
+    <ProductApp
+      session={session}
+      onSessionChanged={refreshSession}
+      onLogout={async () => {
+        await api("/api/auth/logout/", { method: "POST" });
+        await refreshSession();
+      }}
+    />
+  );
+}
+
+function FullScreenState({
+  title,
+  message,
+  loading = false,
+  actionLabel,
+  onAction,
+}) {
+  return (
+    <div className="state-screen ui">
+      <div className="state-card">
+        <span className="brand-mark">
+          {loading ? <Loader2 className="spinner" size={20} /> : <Building2 size={20} />}
+        </span>
+        <h1 className="disp">{title}</h1>
+        {message && <p>{message}</p>}
+        {onAction && (
+          <button className="primary-button" type="button" onClick={onAction}>
+            {actionLabel}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function AuthGateway({
+  pendingVerificationEmail,
+  setPendingVerificationEmail,
+  onAuthenticated,
+}) {
+  const [route, setRoute] = useState(routeName);
+
+  useEffect(() => {
+    const onPopState = () => setRoute(routeName());
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  if (pendingVerificationEmail && route !== "verify") {
+    return (
+      <VerificationNotice
+        email={pendingVerificationEmail}
+        onVerified={async () => {
+          setPendingVerificationEmail("");
+          navigateAuth("login");
+          await onAuthenticated();
+        }}
+        onLogout={() => {
+          setPendingVerificationEmail("");
+          navigateAuth("login");
+        }}
+      />
+    );
+  }
+
+  if (route === "register") {
+    return (
+      <RegisterPage
+        onComplete={(email) => setPendingVerificationEmail(email)}
+        onLogin={() => navigateAuth("login")}
+      />
+    );
+  }
+  if (route === "forgot") {
+    return <ForgotPasswordPage onBack={() => navigateAuth("login")} />;
+  }
+  if (route === "reset") {
+    return <ResetPasswordPage onComplete={() => navigateAuth("login")} />;
+  }
+  if (route === "verify") {
+    return (
+      <VerifyEmailPage
+        onComplete={async () => {
+          navigateAuth("login");
+          await onAuthenticated();
+        }}
+        onBack={() => navigateAuth("login")}
+      />
+    );
+  }
+
+  return (
+    <LoginPage
+      onComplete={onAuthenticated}
+      onVerificationRequired={setPendingVerificationEmail}
+      onRegister={() => navigateAuth("register")}
+      onForgot={() => navigateAuth("forgot-password")}
+    />
+  );
+}
+
+function AuthFrame({ eyebrow, title, copy, children, footer }) {
+  return (
+    <div className="auth-shell ui">
+      <section className="auth-story">
+        <div className="auth-brand">
+          <span className="brand-mark">
+            <Building2 size={19} />
+          </span>
+          <div>
+            <div className="brand-name">BuildSight AI</div>
+            <div className="brand-subtitle">DEVELOPMENT OPERATING SYSTEM</div>
+          </div>
+        </div>
+        <div className="auth-story-content">
+          <div className="auth-kicker mono">THE DEVELOPMENT FLYWHEEL</div>
+          <h1 className="disp">One workspace from parcel to portfolio.</h1>
+          <p>
+            Keep every opportunity, decision, and stage visible to the team
+            responsible for moving it forward.
+          </p>
+          <div className="auth-stage-line" aria-label="Nine-stage workflow">
+            {STAGES.map((stage, index) => (
+              <span key={stage.key} title={stage.label}>
+                {index + 1}
+              </span>
+            ))}
+          </div>
+        </div>
+        <div className="auth-trust mono">
+          <ShieldCheck size={14} /> SECURE ORGANIZATION WORKSPACES
+        </div>
+      </section>
+      <main className="auth-main">
+        <div className="auth-panel">
+          <div className="auth-eyebrow mono">{eyebrow}</div>
+          <h2 className="disp">{title}</h2>
+          {copy && <p className="auth-copy">{copy}</p>}
+          {children}
+          {footer && <div className="auth-footer">{footer}</div>}
+        </div>
+      </main>
+    </div>
+  );
+}
+
+function LoginPage({
+  onComplete,
+  onVerificationRequired,
+  onRegister,
+  onForgot,
+}) {
+  const [values, setValues] = useState({ email: "", password: "" });
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+
+  const submit = async (event) => {
+    event.preventDefault();
+    setSubmitting(true);
+    setError("");
+    try {
+      await api("/api/auth/login/", { method: "POST", body: values });
+      await onComplete();
+    } catch (requestError) {
+      if (requestError.status === 403 && /verif/i.test(requestError.message)) {
+        onVerificationRequired(values.email);
+        return;
+      }
+      setError(requestError.message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <AuthFrame
+      eyebrow="WELCOME BACK"
+      title="Sign in to your workspace"
+      footer={
+        <>
+          New to BuildSight?{" "}
+          <button className="text-button" type="button" onClick={onRegister}>
+            Create an account
+          </button>
+        </>
+      }
+    >
+      <form className="auth-form" onSubmit={submit}>
+        <TextInput
+          label="Work email"
+          type="email"
+          autoComplete="email"
+          value={values.email}
+          onChange={(value) => setValues({ ...values, email: value })}
+          required
+        />
+        <TextInput
+          label="Password"
+          type="password"
+          autoComplete="current-password"
+          value={values.password}
+          onChange={(value) => setValues({ ...values, password: value })}
+          required
+        />
+        <button className="forgot-link" type="button" onClick={onForgot}>
+          Forgot password?
+        </button>
+        <FormError message={error} />
+        <SubmitButton submitting={submitting}>Sign in</SubmitButton>
+      </form>
+    </AuthFrame>
+  );
+}
+
+function RegisterPage({ onComplete, onLogin }) {
+  const [values, setValues] = useState({
+    first_name: "",
+    last_name: "",
+    email: "",
+    password: "",
+    password_confirm: "",
+  });
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+  const [errors, setErrors] = useState({});
+
+  const submit = async (event) => {
+    event.preventDefault();
+    setError("");
+    setErrors({});
+    if (values.password !== values.password_confirm) {
+      setErrors({ password_confirm: "Passwords do not match." });
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await api("/api/auth/register/", {
+        method: "POST",
+        body: {
+          first_name: values.first_name,
+          last_name: values.last_name,
+          email: values.email,
+          password: values.password,
+        },
+      });
+      onComplete(values.email);
+    } catch (requestError) {
+      setError(requestError.message);
+      setErrors(fieldErrors(requestError));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <AuthFrame
+      eyebrow="START YOUR WORKSPACE"
+      title="Create your account"
+      copy="Use your work email. You will verify it before creating a company workspace."
+      footer={
+        <>
+          Already have an account?{" "}
+          <button className="text-button" type="button" onClick={onLogin}>
+            Sign in
+          </button>
+        </>
+      }
+    >
+      <form className="auth-form" onSubmit={submit}>
+        <div className="auth-name-grid">
+          <TextInput
+            label="First name"
+            autoComplete="given-name"
+            value={values.first_name}
+            onChange={(value) => setValues({ ...values, first_name: value })}
+            error={errors.first_name}
+            required
+          />
+          <TextInput
+            label="Last name"
+            autoComplete="family-name"
+            value={values.last_name}
+            onChange={(value) => setValues({ ...values, last_name: value })}
+            error={errors.last_name}
+            required
+          />
+        </div>
+        <TextInput
+          label="Work email"
+          type="email"
+          autoComplete="email"
+          value={values.email}
+          onChange={(value) => setValues({ ...values, email: value })}
+          error={errors.email}
+          required
+        />
+        <TextInput
+          label="Password"
+          type="password"
+          autoComplete="new-password"
+          value={values.password}
+          onChange={(value) => setValues({ ...values, password: value })}
+          error={errors.password}
+          hint="Use at least 12 characters."
+          minLength={12}
+          required
+        />
+        <TextInput
+          label="Confirm password"
+          type="password"
+          autoComplete="new-password"
+          value={values.password_confirm}
+          onChange={(value) =>
+            setValues({ ...values, password_confirm: value })
+          }
+          error={errors.password_confirm}
+          minLength={12}
+          required
+        />
+        <FormError message={error} />
+        <SubmitButton submitting={submitting}>Create account</SubmitButton>
+      </form>
+    </AuthFrame>
+  );
+}
+
+function ForgotPasswordPage({ onBack }) {
+  const [email, setEmail] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [sent, setSent] = useState(false);
+  const [error, setError] = useState("");
+
+  const submit = async (event) => {
+    event.preventDefault();
+    setSubmitting(true);
+    setError("");
+    try {
+      await api("/api/auth/forgot-password/", {
+        method: "POST",
+        body: { email },
+      });
+      setSent(true);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <AuthFrame
+      eyebrow="ACCOUNT RECOVERY"
+      title={sent ? "Check your inbox" : "Reset your password"}
+      copy={
+        sent
+          ? "If an account exists for that address, a reset link is on its way."
+          : "Enter your work email and we will send a secure reset link."
+      }
+      footer={
+        <button className="text-button with-icon" type="button" onClick={onBack}>
+          <ArrowLeft size={14} /> Back to sign in
+        </button>
+      }
+    >
+      {!sent && (
+        <form className="auth-form" onSubmit={submit}>
+          <TextInput
+            label="Work email"
+            type="email"
+            autoComplete="email"
+            value={email}
+            onChange={setEmail}
+            required
+          />
+          <FormError message={error} />
+          <SubmitButton submitting={submitting}>Send reset link</SubmitButton>
+        </form>
+      )}
+      {sent && (
+        <div className="auth-success" role="status">
+          <Mail size={22} />
+          <span>For security, this message is the same for every address.</span>
+        </div>
+      )}
+    </AuthFrame>
+  );
+}
+
+function ResetPasswordPage({ onComplete }) {
+  const token = new URLSearchParams(window.location.search).get("token") || "";
+  const [values, setValues] = useState({ password: "", password_confirm: "" });
+  const [submitting, setSubmitting] = useState(false);
+  const [complete, setComplete] = useState(false);
+  const [error, setError] = useState("");
+
+  const submit = async (event) => {
+    event.preventDefault();
+    setError("");
+    if (values.password !== values.password_confirm) {
+      setError("Passwords do not match.");
+      return;
+    }
+    if (!token) {
+      setError("This reset link is incomplete. Request a new one.");
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await api("/api/auth/reset-password/", {
+        method: "POST",
+        body: { token, password: values.password },
+      });
+      setComplete(true);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <AuthFrame
+      eyebrow="ACCOUNT RECOVERY"
+      title={complete ? "Password updated" : "Choose a new password"}
+      copy={
+        complete
+          ? "Your new password is ready. Sign in to continue."
+          : "Use a unique password with at least 12 characters."
+      }
+    >
+      {complete ? (
+        <button className="primary-button full-button" type="button" onClick={onComplete}>
+          Return to sign in
+        </button>
+      ) : (
+        <form className="auth-form" onSubmit={submit}>
+          <TextInput
+            label="New password"
+            type="password"
+            autoComplete="new-password"
+            value={values.password}
+            onChange={(value) => setValues({ ...values, password: value })}
+            minLength={12}
+            required
+          />
+          <TextInput
+            label="Confirm new password"
+            type="password"
+            autoComplete="new-password"
+            value={values.password_confirm}
+            onChange={(value) =>
+              setValues({ ...values, password_confirm: value })
+            }
+            minLength={12}
+            required
+          />
+          <FormError message={error} />
+          <SubmitButton submitting={submitting}>Update password</SubmitButton>
+        </form>
+      )}
+    </AuthFrame>
+  );
+}
+
+function VerifyEmailPage({ onComplete, onBack }) {
+  const token = new URLSearchParams(window.location.search).get("token") || "";
+  const [status, setStatus] = useState("ready");
+  const [error, setError] = useState("");
+
+  const verify = async () => {
+    if (!token) {
+      setError("This verification link is incomplete. Request a new email.");
+      return;
+    }
+    setStatus("loading");
+    setError("");
+    try {
+      await api("/api/auth/verify-email/", {
+        method: "POST",
+        body: { token },
+      });
+      setStatus("complete");
+    } catch (requestError) {
+      setError(requestError.message);
+      setStatus("ready");
+    }
+  };
+
+  return (
+    <AuthFrame
+      eyebrow="VERIFY YOUR EMAIL"
+      title={status === "complete" ? "Email verified" : "Confirm your address"}
+      copy={
+        status === "complete"
+          ? "Your account is verified and ready."
+          : "Confirm this email address before entering a company workspace."
+      }
+      footer={
+        status !== "complete" && (
+          <button className="text-button with-icon" type="button" onClick={onBack}>
+            <ArrowLeft size={14} /> Back to sign in
+          </button>
+        )
+      }
+    >
+      <FormError message={error} />
+      {status === "complete" ? (
+        <button className="primary-button full-button" type="button" onClick={onComplete}>
+          Continue to BuildSight
+        </button>
+      ) : (
+        <button
+          className="primary-button full-button"
+          type="button"
+          onClick={verify}
+          disabled={status === "loading"}
+        >
+          {status === "loading" && <Loader2 className="spinner" size={16} />}
+          Verify email
+        </button>
+      )}
+    </AuthFrame>
+  );
+}
+
+function VerificationNotice({ email, onVerified, onLogout }) {
+  const [submitting, setSubmitting] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+
+  const resend = async () => {
+    setSubmitting(true);
+    setError("");
+    setMessage("");
+    try {
+      await api("/api/auth/resend-verification/", {
+        method: "POST",
+        body: email ? { email } : {},
+      });
+      setMessage("A new verification email has been sent.");
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <AuthFrame
+      eyebrow="ONE MORE STEP"
+      title="Check your email"
+      copy={`We sent a verification link to ${email || "your email address"}. Open it to secure your account.`}
+      footer={
+        <button className="text-button" type="button" onClick={onLogout}>
+          Use a different account
+        </button>
+      }
+    >
+      <div className="verification-icon">
+        <Mail size={25} />
+      </div>
+      {message && <div className="success-panel">{message}</div>}
+      <FormError message={error} />
+      <button
+        className="secondary-button full-button"
+        type="button"
+        onClick={resend}
+        disabled={submitting}
+      >
+        {submitting && <Loader2 className="spinner" size={16} />}
+        Resend verification email
+      </button>
+      <button className="text-button refresh-session" type="button" onClick={onVerified}>
+        I have verified my email
+      </button>
+    </AuthFrame>
+  );
+}
+
+function OrganizationOnboarding({ session, onComplete }) {
+  const [name, setName] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+
+  const submit = async (event) => {
+    event.preventDefault();
+    setSubmitting(true);
+    setError("");
+    try {
+      await api("/api/organizations/", {
+        method: "POST",
+        body: { name: name.trim() },
+      });
+      await onComplete();
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="onboarding-shell ui">
+      <div className="onboarding-card">
+        <span className="brand-mark">
+          <Building2 size={20} />
+        </span>
+        <div className="auth-eyebrow mono">ORGANIZATION SETUP</div>
+        <h1 className="disp">Create your company workspace</h1>
+        <p>
+          Opportunities and workflow activity stay inside this secure
+          organization. You will begin as the Organization Owner.
+        </p>
+        <form className="auth-form" onSubmit={submit}>
+          <TextInput
+            label="Company name"
+            value={name}
+            onChange={setName}
+            placeholder="Example Development Company"
+            autoComplete="organization"
+            required
+          />
+          <div className="identity-note">
+            <Mail size={15} /> Signed in as {session.user?.email}
+          </div>
+          <FormError message={error} />
+          <SubmitButton submitting={submitting}>
+            Create workspace
+          </SubmitButton>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function TextInput({
+  label,
+  error,
+  hint,
+  onChange,
+  value,
+  type = "text",
+  ...inputProps
+}) {
+  const id = `input-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+  return (
+    <label className="text-input" htmlFor={id}>
+      <span className="field-label">{label.toUpperCase()}</span>
+      <input
+        id={id}
+        type={type}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        aria-invalid={Boolean(error)}
+        aria-describedby={error || hint ? `${id}-help` : undefined}
+        {...inputProps}
+      />
+      {(error || hint) && (
+        <span id={`${id}-help`} className={error ? "field-error" : "field-hint"}>
+          {error || hint}
+        </span>
+      )}
+    </label>
+  );
+}
+
+function FormError({ message }) {
+  if (!message) return null;
+  return (
+    <div className="form-error" role="alert">
+      <AlertTriangle size={16} />
+      <span>{message}</span>
+    </div>
+  );
+}
+
+function SubmitButton({ submitting, children }) {
+  return (
+    <button
+      className="primary-button full-button"
+      type="submit"
+      disabled={submitting}
+    >
+      {submitting && <Loader2 className="spinner" size={16} />}
+      {children}
+    </button>
+  );
+}
+
+function ProductApp({ session, onSessionChanged, onLogout }) {
+  const [view, setView] = useState("list");
+  const [opportunities, setOpportunities] = useState([]);
+  const [selected, setSelected] = useState(null);
+  const [status, setStatus] = useState("loading");
+  const [error, setError] = useState("");
+  const readOnly = isViewerRole(session.role);
+
+  const loadOpportunities = async () => {
+    setStatus("loading");
+    setError("");
+    try {
+      const payload = await api("/api/opportunities/");
+      setOpportunities(opportunityList(payload));
+      setStatus("ready");
+    } catch (requestError) {
+      if (requestError.status === 401) {
+        await onSessionChanged();
+        return;
+      }
+      setError(requestError.message);
+      setStatus("error");
+    }
+  };
+
+  useEffect(() => {
+    loadOpportunities();
+  }, []);
+
+  const openOpportunity = async (opportunity) => {
+    setSelected(opportunity);
+    setView("opening");
+    try {
+      const payload = await api(`/api/opportunities/${opportunity.id}/`);
+      const detailed = normalizeOpportunity(payload);
+      setSelected(detailed);
+      setOpportunities((current) =>
+        current.map((item) => (item.id === detailed.id ? detailed : item)),
+      );
+      setView("workspace");
+    } catch (requestError) {
+      setError(requestError.message);
+      setStatus("error");
+      setView("list");
+    }
+  };
+
+  const saveOpportunity = (opportunity) => {
+    setSelected(opportunity);
+    setOpportunities((current) => {
+      const exists = current.some((item) => item.id === opportunity.id);
+      return exists
+        ? current.map((item) =>
+            item.id === opportunity.id ? opportunity : item,
+          )
+        : [opportunity, ...current];
+    });
+    setView("workspace");
+  };
+
+  if (view === "new") {
+    return (
+      <ParcelEditor
+        mode="create"
+        onCancel={() => setView("list")}
+        onSaved={saveOpportunity}
+      />
+    );
+  }
+
+  if (view === "opening") {
+    return <FullScreenState title="Opening opportunity" loading />;
+  }
+
+  if (view === "edit" && selected) {
+    return (
+      <ParcelEditor
+        mode="edit"
+        opportunity={selected}
+        onCancel={() => setView("workspace")}
+        onSaved={saveOpportunity}
+      />
+    );
+  }
+
+  if (view === "workspace" && selected) {
+    return (
+      <OpportunityWorkspace
+        key={selected.id}
+        opportunity={selected}
+        organization={session.organization}
+        role={session.role}
+        readOnly={readOnly}
+        onBack={() => setView("list")}
+        onEdit={() => setView("edit")}
+        onChanged={saveOpportunity}
+      />
+    );
+  }
+
+  return (
+    <OpportunityDashboard
+      session={session}
+      opportunities={opportunities}
+      status={status}
+      error={error}
+      readOnly={readOnly}
+      onRetry={loadOpportunities}
+      onRefresh={loadOpportunities}
+      onNew={() => setView("new")}
+      onOpen={openOpportunity}
+      onLogout={onLogout}
+    />
+  );
+}
+
+function OpportunityDashboard({
+  session,
+  opportunities,
+  status,
+  error,
+  readOnly,
+  onRetry,
+  onRefresh,
+  onNew,
+  onOpen,
+  onLogout,
+}) {
+  const [query, setQuery] = useState("");
+  const filtered = useMemo(() => {
+    const term = query.trim().toLowerCase();
+    if (!term) return opportunities;
+    return opportunities.filter((item) =>
+      [
+        item.name,
+        item.market,
+        item.address,
+        item.parcelNumber,
+        item.county,
+        item.zoningCode,
+      ]
+        .join(" ")
+        .toLowerCase()
+        .includes(term),
+    );
+  }, [opportunities, query]);
+
+  return (
+    <div className="dashboard-shell ui">
+      <DashboardHeader session={session} onLogout={onLogout} />
+      <main className="dashboard-main">
+        <div className="dashboard-heading">
+          <div>
+            <div className="page-eyebrow mono">DEVELOPMENT PIPELINE</div>
+            <h1 className="disp">Saved opportunities</h1>
+            <p>
+              Open a parcel to review its data and move through the nine-stage
+              development workflow.
+            </p>
+          </div>
+          {!readOnly && (
+            <button className="primary-button" type="button" onClick={onNew}>
+              <Plus size={17} /> New opportunity
+            </button>
+          )}
+        </div>
+
+        {readOnly && <ReadOnlyBanner />}
+
+        <div className="list-toolbar">
+          <label className="search-control">
+            <Search size={16} aria-hidden="true" />
+            <span className="sr-only">Search opportunities</span>
+            <input
+              type="search"
+              placeholder="Search name, address, market, or parcel number"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+          </label>
+          <button
+            className="icon-button"
+            type="button"
+            onClick={onRefresh}
+            disabled={status === "loading"}
+            aria-label="Refresh opportunities"
+          >
+            <RefreshCcw
+              size={16}
+              className={status === "loading" ? "spinner" : ""}
+            />
+          </button>
+        </div>
+
+        {status === "loading" && (
+          <InlineState title="Loading opportunities" loading />
+        )}
+        {status === "error" && (
+          <InlineState
+            title="Opportunities could not be loaded"
+            message={error}
+            actionLabel="Try again"
+            onAction={onRetry}
+          />
+        )}
+        {status === "ready" && opportunities.length === 0 && (
+          <InlineState
+            Icon={MapPin}
+            title="No opportunities yet"
+            message={
+              readOnly
+                ? "An Organization Owner or Acquisition Analyst can add the first parcel."
+                : "Create the first parcel to start your development pipeline."
+            }
+            actionLabel={readOnly ? undefined : "Create opportunity"}
+            onAction={readOnly ? undefined : onNew}
+          />
+        )}
+        {status === "ready" &&
+          opportunities.length > 0 &&
+          filtered.length === 0 && (
+            <InlineState
+              Icon={Search}
+              title="No matching opportunities"
+              message="Try a different name, address, market, or parcel number."
+            />
+          )}
+        {status === "ready" && filtered.length > 0 && (
+          <div className="opportunity-grid">
+            {filtered.map((opportunity) => (
+              <OpportunityCard
+                key={opportunity.id}
+                opportunity={opportunity}
+                onOpen={() => onOpen(opportunity)}
+              />
+            ))}
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}
+
+function DashboardHeader({ session, onLogout }) {
+  return (
+    <header className="dashboard-header">
+      <div className="dashboard-brand">
+        <span className="brand-mark">
+          <Building2 size={19} />
+        </span>
+        <div>
+          <div className="brand-name">BuildSight AI</div>
+          <div className="brand-subtitle">
+            {(session.organization?.name || "ORGANIZATION WORKSPACE").toUpperCase()}
+          </div>
+        </div>
+      </div>
+      <div className="account-summary">
+        <div>
+          <strong>
+            {session.user?.first_name ||
+              session.user?.name ||
+              session.user?.email}
+          </strong>
+          <span className="mono">{roleLabel(session.role).toUpperCase()}</span>
+        </div>
+        <button className="icon-button light" type="button" onClick={onLogout}>
+          <LogOut size={16} />
+          <span className="logout-label">Sign out</span>
+        </button>
+      </div>
+    </header>
+  );
+}
+
+function OpportunityCard({ opportunity, onOpen }) {
+  const StageIcon = STAGES[opportunity.currentStage].Icon;
+  return (
+    <article className="opportunity-card">
+      <div className="opportunity-card-top">
+        <span className="parcel-icon">
+          <MapPin size={17} />
+        </span>
+        <span className="stage-pill mono">
+          STAGE {opportunity.currentStage + 1} OF 9
+        </span>
+      </div>
+      <h2 className="disp">{opportunity.name}</h2>
+      <p className="opportunity-location">
+        {opportunity.address || opportunity.market || "Location not entered"}
+      </p>
+      <div className="opportunity-facts">
+        <span>
+          <strong>{opportunity.acres || "—"}</strong> acres
+        </span>
+        <span>
+          <strong>{opportunity.zoningCode || "—"}</strong> zoning
+        </span>
+        <span>
+          <strong>{money(opportunity.price)}</strong> asking
+        </span>
+      </div>
+      <div className="opportunity-stage">
+        <StageIcon size={15} />
+        <div>
+          <span className="mono">CURRENT STAGE</span>
+          <strong>{STAGES[opportunity.currentStage].label}</strong>
+        </div>
+      </div>
+      <div className="opportunity-card-footer">
+        <span className="mono">UPDATED {formatDate(opportunity.updatedAt)}</span>
+        <button className="open-button" type="button" onClick={onOpen}>
+          Open <ChevronRight size={15} />
+        </button>
+      </div>
+    </article>
+  );
+}
+
+function InlineState({
+  Icon = Building2,
+  title,
+  message,
+  loading,
+  actionLabel,
+  onAction,
+}) {
+  return (
+    <div className="inline-state">
+      <span className="inline-state-icon">
+        {loading ? <Loader2 className="spinner" size={21} /> : <Icon size={21} />}
+      </span>
+      <h2 className="disp">{title}</h2>
+      {message && <p>{message}</p>}
+      {onAction && (
+        <button className="secondary-button" type="button" onClick={onAction}>
+          {actionLabel}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function ReadOnlyBanner() {
+  return (
+    <div className="readonly-banner" role="status">
+      <Eye size={17} />
+      <div>
+        <strong>Read-only workspace</strong>
+        <span>
+          Viewers can review saved opportunities and reached stages but cannot
+          create, edit, or advance records.
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function ParcelEditor({ mode, opportunity, onCancel, onSaved }) {
+  const [values, setValues] = useState(() => parcelFormValues(opportunity));
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+  const [errors, setErrors] = useState({});
+
+  const update = (key) => (value) =>
+    setValues((current) => ({ ...current, [key]: value }));
+
+  const validate = () => {
+    const next = {};
+    if (!values.name.trim()) next.name = "Enter an opportunity name.";
+    if (!values.addressLine1.trim())
+      next.address_line1 = "Enter a parcel street address.";
+    if (!values.city.trim()) next.city = "Enter a city.";
+    if (!/^[a-z]{2}$/i.test(values.state.trim()))
+      next.state = "Enter a two-letter state abbreviation.";
+    if (!values.postalCode.trim()) next.postal_code = "Enter a postal code.";
+    if (values.acres !== "" && !(finiteValue(values.acres) > 0))
+      next.lot_size_acres = "Acres must be above zero.";
+    if (finiteValue(values.price) < 0) next.price = "Price cannot be negative.";
+    if (
+      values.latitude !== "" &&
+      (finiteValue(values.latitude) < -90 || finiteValue(values.latitude) > 90)
+    )
+      next.latitude = "Latitude must be between -90 and 90.";
+    if (
+      values.longitude !== "" &&
+      (finiteValue(values.longitude) < -180 ||
+        finiteValue(values.longitude) > 180)
+    )
+      next.longitude = "Longitude must be between -180 and 180.";
+    setErrors(next);
+    return Object.keys(next).length === 0;
+  };
+
+  const submit = async (event) => {
+    event.preventDefault();
+    setError("");
+    if (!validate()) return;
+    setSubmitting(true);
+    try {
+      const path =
+        mode === "edit"
+          ? `/api/opportunities/${opportunity.id}/`
+          : "/api/opportunities/";
+      const payload = await api(path, {
+        method: mode === "edit" ? "PATCH" : "POST",
+        body: parcelPayload(values),
+      });
+      onSaved(normalizeOpportunity(payload));
+    } catch (requestError) {
+      setError(requestError.message);
+      setErrors(fieldErrors(requestError));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="editor-shell ui">
+      <header className="editor-header">
+        <button className="back-button" type="button" onClick={onCancel}>
+          <ArrowLeft size={16} /> Back
+        </button>
+        <div className="editor-brand">
+          <span className="brand-mark">
+            <Building2 size={17} />
+          </span>
+          <span className="disp">BuildSight AI</span>
+        </div>
+      </header>
+      <main className="editor-main">
+        <div className="page-eyebrow mono">
+          {mode === "edit" ? "EDIT SAVED PARCEL" : "NEW OPPORTUNITY"}
+        </div>
+        <h1 className="disp">
+          {mode === "edit" ? "Update parcel information" : "Enter parcel information"}
+        </h1>
+        <p className="editor-copy">
+          These saved facts anchor the opportunity through all nine workflow
+          stages. Financial and AI workflows arrive in later phases.
+        </p>
+        <form className="parcel-form" onSubmit={submit}>
+          <FormSection title="Opportunity identity" eyebrow="01 · OPPORTUNITY">
+            <div className="form-grid">
+              <TextInput
+                label="Opportunity name"
+                value={values.name}
+                onChange={update("name")}
+                error={errors.name}
+                placeholder="Watson Street assemblage"
+                required
+              />
+              <label className="text-input">
+                <span className="field-label">DESCRIPTION</span>
+                <textarea
+                  rows="3"
+                  value={values.description}
+                  onChange={(event) => update("description")(event.target.value)}
+                  placeholder="Short internal description of the opportunity"
+                />
+              </label>
+            </div>
+          </FormSection>
+          <FormSection title="Parcel location" eyebrow="02 · LOCATION">
+            <div className="form-grid">
+              <div className="full-span">
+                <TextInput
+                  label="Address line 1"
+                  value={values.addressLine1}
+                  onChange={update("addressLine1")}
+                  error={errors.address_line1}
+                  placeholder="Street address"
+                  required
+                />
+              </div>
+              <div className="full-span">
+                <TextInput
+                  label="Address line 2"
+                  value={values.addressLine2}
+                  onChange={update("addressLine2")}
+                  error={errors.address_line2}
+                  placeholder="Suite, unit, or additional location detail"
+                />
+              </div>
+              <TextInput
+                label="City"
+                value={values.city}
+                onChange={update("city")}
+                error={errors.city}
+                placeholder="Rock Hill"
+                required
+              />
+              <TextInput
+                label="State"
+                value={values.state}
+                onChange={(value) => update("state")(value.toUpperCase())}
+                error={errors.state}
+                placeholder="SC"
+                maxLength={2}
+                required
+              />
+              <TextInput
+                label="Postal code"
+                value={values.postalCode}
+                onChange={update("postalCode")}
+                error={errors.postal_code}
+                placeholder="29730"
+                required
+              />
+              <TextInput
+                label="County"
+                value={values.county}
+                onChange={update("county")}
+                error={errors.county}
+                placeholder="York County"
+              />
+            </div>
+          </FormSection>
+          <FormSection title="Parcel facts" eyebrow="03 · PARCEL">
+            <div className="form-grid">
+              <TextInput
+                label="Parcel number"
+                value={values.parcelNumber}
+                onChange={update("parcelNumber")}
+                error={errors.parcel_number}
+                placeholder="Tax map or assessor parcel number"
+              />
+              <TextInput
+                label="Zoning code"
+                value={values.zoningCode}
+                onChange={update("zoningCode")}
+                error={errors.zoning_code}
+                placeholder="Current recorded zoning"
+              />
+              <TextInput
+                label="Lot size"
+                type="number"
+                min="0.01"
+                step="0.01"
+                value={values.acres}
+                onChange={update("acres")}
+                error={errors.lot_size_acres}
+                hint="Acres"
+              />
+              <TextInput
+                label="Asking price"
+                type="number"
+                min="0"
+                step="1"
+                value={values.price}
+                onChange={update("price")}
+                error={errors.asking_price || errors.price}
+                hint="USD"
+              />
+              <TextInput
+                label="Latitude"
+                type="number"
+                min="-90"
+                max="90"
+                step="any"
+                value={values.latitude}
+                onChange={update("latitude")}
+                error={errors.latitude}
+              />
+              <TextInput
+                label="Longitude"
+                type="number"
+                min="-180"
+                max="180"
+                step="any"
+                value={values.longitude}
+                onChange={update("longitude")}
+                error={errors.longitude}
+              />
+              <label className="text-input full-span">
+                <span className="field-label">PARCEL NOTES</span>
+                <textarea
+                  rows="4"
+                  value={values.note}
+                  onChange={(event) => update("note")(event.target.value)}
+                  placeholder="Known utility, access, entitlement, or diligence context"
+                />
+              </label>
+            </div>
+          </FormSection>
+          <FormError message={error} />
+          <div className="form-actions">
+            <button className="secondary-button" type="button" onClick={onCancel}>
+              Cancel
+            </button>
+            <SubmitButton submitting={submitting}>
+              {mode === "edit" ? "Save changes" : "Create opportunity"}
+            </SubmitButton>
+          </div>
+        </form>
+      </main>
+    </div>
+  );
+}
+
+function FormSection({ eyebrow, title, children }) {
+  return (
+    <section className="form-section">
+      <div className="card-eyebrow mono">{eyebrow}</div>
+      <h2 className="disp">{title}</h2>
+      {children}
+    </section>
+  );
+}
+
+function OpportunityWorkspace({
+  opportunity,
+  organization,
+  role,
+  readOnly,
+  onBack,
+  onEdit,
+  onChanged,
+}) {
+  const [selectedStage, setSelectedStage] = useState(opportunity.currentStage);
+  const [record, setRecord] = useState(opportunity);
+  const [advancing, setAdvancing] = useState(false);
+  const [error, setError] = useState("");
   const mainRef = useRef(null);
 
-  const pf = useMemo(() => (deal ? proforma(deal) : null), [deal]);
-  const active = STAGES[stage];
-
-  const scrollToTop = () => {
-    if (mainRef.current) {
-      mainRef.current.scrollTop = 0;
-    }
-  };
-
   const goTo = (index) => {
-    if (index <= reached) {
-      setStage(index);
-      scrollToTop();
-    }
+    if (index > record.reachedStage) return;
+    setSelectedStage(index);
+    setError("");
+    mainRef.current?.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const advance = () => {
-    const next = Math.min(stage + 1, STAGES.length - 1);
-    setReached((current) => Math.max(current, next));
-    setStage(next);
-    scrollToTop();
-  };
-
-  const startDeal = (source) => {
-    const product = String(source.product || "Build-to-Rent Townhomes");
-    const rentStrategy = product.includes("Rent");
-    setDeal({
-      ...source,
-      name: String(source.name || "").trim() || "Unnamed parcel",
-      market: String(source.market || "").trim() || "Unknown market",
-      product,
-      note: String(source.note || ""),
-      acres: Math.max(0.1, finiteNumber(source.acres, 0.1)),
-      price: Math.max(0, finiteNumber(source.price)),
-      units: Math.max(1, Math.round(finiteNumber(source.units, 1))),
-      rent: Math.max(0, finiteNumber(source.rent)),
-      arv: Math.max(0, finiteNumber(source.arv)),
-      infra: Math.max(0, finiteNumber(source.infra)),
-      costPerUnit: rentStrategy ? 168000 : 152000,
-      strategy: rentStrategy ? "rent" : "sell",
-    });
-    setAnalysis(null);
-    setError(null);
-    setReached(1);
-    setStage(1);
-    scrollToTop();
-  };
-
-  const reinvest = () => {
-    setCycle((current) => current + 1);
-    setDeal(null);
-    setAnalysis(null);
-    setError(null);
-    setReached(0);
-    setStage(0);
-    scrollToTop();
-  };
-
-  const runAnalysis = async () => {
-    if (!deal) return;
-
-    setLoading(true);
-    setError(null);
-    setAnalysis(null);
-
+  const advance = async () => {
+    if (
+      readOnly ||
+      selectedStage !== record.currentStage ||
+      record.status !== "active"
+    )
+      return;
+    setAdvancing(true);
+    setError("");
     try {
-      await new Promise((resolve) => window.setTimeout(resolve, 900));
-      setAnalysis(createMockAnalysis(deal));
-      setReached((current) => Math.max(current, 2));
-    } catch {
-      setError("The demo analysis could not be completed. Please try again.");
+      const payload = await api(`/api/opportunities/${record.id}/advance/`, {
+        method: "POST",
+        body: { from_stage: selectedStage + 1 },
+      });
+      const updated = normalizeOpportunity(payload);
+      setRecord(updated);
+      setSelectedStage(updated.currentStage);
+      onChanged(updated);
+      mainRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+    } catch (requestError) {
+      setError(requestError.message);
     } finally {
-      setLoading(false);
+      setAdvancing(false);
     }
   };
+
+  const active = STAGES[selectedStage];
 
   return (
     <div className="app-shell ui">
       <aside className="sidebar" aria-label="BuildSight workflow">
         <div className="brand">
           <span className="brand-mark">
-            <Building2 size={19} strokeWidth={2.2} />
+            <Building2 size={19} />
           </span>
           <div>
             <div className="brand-name">BuildSight AI</div>
-            <div className="brand-subtitle">SMITHLINK HOLDINGS OS</div>
+            <div className="brand-subtitle">
+              {(organization?.name || "ORGANIZATION").toUpperCase()}
+            </div>
           </div>
         </div>
-
-        <div className="pipeline-label mono">CORE BUSINESS ENGINE</div>
-
+        <button className="all-opportunities" type="button" onClick={onBack}>
+          <ArrowLeft size={14} /> All opportunities
+        </button>
+        <div className="pipeline-label mono">NINE-STAGE WORKFLOW</div>
         <nav className="stage-nav bs-scroll" aria-label="Project stages">
-          {STAGES.map((item, index) => {
-            const done = index < reached && index !== stage;
-            const isActive = index === stage;
-            const locked = index > reached;
-            const StageIcon = item.Icon;
-
+          {STAGES.map((stage, index) => {
+            const activeStage = index === selectedStage;
+            const locked = index > record.reachedStage;
+            const completed = index < record.reachedStage;
+            const Icon = stage.Icon;
             return (
-              <div key={item.key}>
+              <div key={stage.key}>
                 <button
-                  className={`stage-button ${isActive ? "active" : ""} ${locked ? "locked" : ""}`}
+                  className={`stage-button ${activeStage ? "active" : ""} ${locked ? "locked" : ""}`}
                   type="button"
                   disabled={locked}
                   onClick={() => goTo(index)}
-                  aria-current={isActive ? "step" : undefined}
-                  aria-label={`${index + 1}. ${item.label}${locked ? ", locked" : ""}`}
+                  aria-current={activeStage ? "step" : undefined}
+                  aria-label={`${index + 1}. ${stage.label}${locked ? ", locked" : ""}`}
                 >
                   <span
-                    className={`stage-icon ${isActive ? "active" : ""} ${done ? "done" : ""}`}
+                    className={`stage-icon ${activeStage ? "active" : ""} ${completed ? "done" : ""}`}
                   >
-                    {done ? (
-                      <Check size={15} strokeWidth={3} />
-                    ) : (
-                      <StageIcon size={15} strokeWidth={2.2} />
-                    )}
+                    {completed ? <Check size={15} strokeWidth={3} /> : <Icon size={15} />}
                   </span>
                   <span>
                     <span className="stage-number mono">
-                      {String(index + 1).padStart(2, "0")} ·{" "}
-                      {item.sub.toUpperCase()}
+                      {String(index + 1).padStart(2, "0")} · {stage.sub.toUpperCase()}
                     </span>
-                    <span className="stage-name">{item.label}</span>
+                    <span className="stage-name">{stage.label}</span>
                   </span>
                 </button>
                 {index < STAGES.length - 1 && (
                   <div
-                    className={`stage-connector ${index < reached ? "reached" : ""} ${index === stage ? "pulsing" : ""}`}
+                    className={`stage-connector ${index < record.reachedStage ? "reached" : ""}`}
                   />
                 )}
               </div>
             );
           })}
-          <div className="loop-indicator mono">
-            <RefreshCcw size={12} />
-            REINVEST → ACQUIRE MORE LAND
-          </div>
         </nav>
-
         <div className="cycle">
           <span className="cycle-label mono">FLYWHEEL TURN</span>
           <span className="cycle-number disp">
-            {String(cycle).padStart(2, "0")}
+            {String(record.cycle).padStart(2, "0")}
           </span>
         </div>
       </aside>
@@ -438,1066 +1841,280 @@ export default function App() {
         <header className="topbar">
           <div>
             <div className="topbar-eyebrow mono">
-              {active.entity.toUpperCase()}
+              STAGE {selectedStage + 1} OF 9 · {active.sub.toUpperCase()}
             </div>
             <div className="topbar-title">{active.label}</div>
           </div>
-          {deal && (
-            <div className="deal-chip" aria-label="Active deal">
-              <div className="deal-chip-name">{deal.name}</div>
+          <div className="topbar-actions">
+            <div className="deal-chip" aria-label="Active opportunity">
+              <div className="deal-chip-name">{record.name}</div>
               <div className="deal-chip-detail">
-                {deal.market} · {deal.acres} ac · {deal.units} units
+                {record.market || "Market not entered"} · {record.acres || "—"} ac ·{" "}
+                {record.parcelNumber || "No parcel number"}
               </div>
             </div>
-          )}
+            {!readOnly && selectedStage === 0 && (
+              <button className="icon-button edit-opportunity" type="button" onClick={onEdit}>
+                <Pencil size={15} /> <span>Edit parcel</span>
+              </button>
+            )}
+          </div>
         </header>
-
+        {readOnly && <ReadOnlyBanner />}
         <div className="workspace-body">
           <main ref={mainRef} className="stage-canvas bs-scroll">
-            <Stage
-              stageKey={active.key}
-              deal={deal}
-              setDeal={setDeal}
-              pf={pf}
-              analysis={analysis}
-              loading={loading}
-              error={error}
-              runAnalysis={runAnalysis}
-              startDeal={startDeal}
-              advance={advance}
-              reinvest={reinvest}
-              cycle={cycle}
-            />
+            {selectedStage === 0 ? (
+              <FindStage
+                opportunity={record}
+                readOnly={readOnly}
+                isCurrent={selectedStage === record.currentStage}
+                workflowComplete={record.status === "completed"}
+                advancing={advancing}
+                error={error}
+                onAdvance={advance}
+                onEdit={onEdit}
+              />
+            ) : (
+              <PhasePlaceholder
+                stageIndex={selectedStage}
+                opportunity={record}
+                readOnly={readOnly}
+                isCurrent={selectedStage === record.currentStage}
+                workflowComplete={record.status === "completed"}
+                advancing={advancing}
+                error={error}
+                onAdvance={advance}
+              />
+            )}
           </main>
-
-          <RightRail active={active} deal={deal} pf={pf} />
+          <WorkspaceRail
+            opportunity={record}
+            selectedStage={selectedStage}
+            role={role}
+          />
         </div>
       </div>
     </div>
   );
 }
 
-function RightRail({ active, deal, pf }) {
-  return (
-    <aside className="right-rail bs-scroll" aria-label="Project summary">
-      <div className="rail-label mono">ACTIVE AI ASSISTANT</div>
-      <div className="assistant-card">
-        <div className="assistant-card-row">
-          <span className="assistant-icon">
-            <Wand2 size={16} />
-          </span>
-          <div>
-            <div className="assistant-title">{active.assistant}</div>
-            <div className="assistant-status mono">
-              ON TASK · {active.sub.toUpperCase()}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div className="rail-label mono" style={{ marginTop: 22 }}>
-        LIVE PRO FORMA
-      </div>
-      {pf ? (
-        <div className="metrics">
-          <Metric label="Total project cost" value={money(pf.totalCost)} />
-          <Metric
-            label={
-              deal.strategy === "rent" ? "Stabilized value" : "Gross sell-out"
-            }
-            value={money(pf.exitValue)}
-          />
-          <Metric
-            label="Projected profit"
-            value={money(pf.profit)}
-            accent={pf.profit >= 0 ? C.sage : C.clay}
-          />
-          <Metric label="Margin on value" value={pct(pf.margin)} />
-          <Metric
-            label="Return on cost"
-            value={pct(pf.roi)}
-            accent={C.brass}
-          />
-          {deal.strategy === "rent" && (
-            <Metric
-              label="Stabilized DSCR"
-              value={`${pf.dscr.toFixed(2)}×`}
-              accent={pf.dscr >= 1.25 ? C.sage : C.clay}
-            />
-          )}
-        </div>
-      ) : (
-        <div className="empty-rail mono">
-          Select or enter a parcel to begin. Numbers populate here and flow
-          through every stage.
-        </div>
-      )}
-
-      <div className="rail-note mono">
-        Every completed project feeds performance data back into BuildSight AI,
-        improving the next recommendation.
-      </div>
-    </aside>
-  );
-}
-
-function Metric({ label, value, accent }) {
-  return (
-    <div className="metric">
-      <span className="metric-label">{label}</span>
-      <span className="metric-value mono" style={{ color: accent || C.ink }}>
-        {value}
-      </span>
-    </div>
-  );
-}
-
-function AdvanceButton({ onClick, children }) {
-  return (
-    <button className="advance-button" type="button" onClick={onClick}>
-      {children}
-      <ChevronRight size={16} />
-    </button>
-  );
-}
-
-function Card({ title, eyebrow, children, className = "", style }) {
-  return (
-    <section className={`card rise ${className}`} style={style}>
-      {eyebrow && <div className="card-eyebrow">{eyebrow}</div>}
-      {title && <h3 className="card-title">{title}</h3>}
-      {children}
-    </section>
-  );
-}
-
-function Field({
-  label,
-  value,
-  onChange,
-  prefix,
-  suffix,
-  options,
-  type = "text",
-  min,
-  step,
+function FindStage({
+  opportunity,
+  readOnly,
+  isCurrent,
+  workflowComplete,
+  advancing,
+  error,
+  onAdvance,
+  onEdit,
 }) {
-  const inputId = `field-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
-
-  const accessibleLabel = `${label}${prefix ? ` ${prefix}` : ""}${suffix ? ` ${suffix}` : ""}`;
-
-  return (
-    <label htmlFor={inputId}>
-      <span className="field-label">{label.toUpperCase()}</span>
-      <span className="field-control">
-        {prefix && <span className="field-affix">{prefix}</span>}
-        {options ? (
-          <select
-            id={inputId}
-            aria-label={accessibleLabel}
-            value={value}
-            onChange={(event) => onChange(event.target.value)}
-          >
-            {options.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-        ) : (
-          <input
-            id={inputId}
-            type={type}
-            min={min}
-            step={step}
-            aria-label={accessibleLabel}
-            value={value}
-            onChange={(event) => onChange(event.target.value)}
-          />
-        )}
-        {suffix && <span className="field-affix">{suffix}</span>}
-      </span>
-    </label>
-  );
-}
-
-function Stage(props) {
-  switch (props.stageKey) {
-    case "find":
-      return <FindLand {...props} />;
-    case "analyze":
-      return <Analyze {...props} />;
-    case "acquire":
-      return <Acquire {...props} />;
-    case "finance":
-      return <Finance {...props} />;
-    case "infra":
-      return <Infrastructure {...props} />;
-    case "build":
-      return <Build {...props} />;
-    case "sell":
-      return <SellOrRent {...props} />;
-    case "manage":
-      return <Manage {...props} />;
-    case "reinvest":
-      return <Reinvest {...props} />;
-    default:
-      return null;
-  }
-}
-
-function FindLand({ startDeal }) {
-  const [custom, setCustom] = useState(EMPTY_CUSTOM_DEAL);
-  const updateCustom = (key) => (value) => {
-    setCustom((current) => ({ ...current, [key]: value }));
-  };
-
   return (
     <div className="stage-page">
       <p className="stage-intro">
-        SmithLink Development sources and entitles land. Pick a live opportunity
-        from the pipeline to run it end-to-end, or enter your own parcel.
-        BuildSight AI carries the deal through all nine stages.
+        Review the parcel record that anchors this opportunity. Phase 1 saves
+        this information securely and carries the opportunity’s stage progress
+        across sessions.
       </p>
-
-      <div className="section-label">SOURCED OPPORTUNITIES</div>
-      <div className="preset-grid">
-        {PRESETS.map((preset) => (
-          <button
-            className="preset-card rise"
-            type="button"
-            key={preset.name}
-            onClick={() => startDeal(preset)}
-          >
-            <span className="preset-name">{preset.name}</span>
-            <span className="preset-detail">
-              {preset.market} · {preset.acres} ac · {preset.product}
-            </span>
-            <span className="preset-note">{preset.note}</span>
-            <span className="preset-footer">
-              <span>
-                <span className="preset-price disp">
-                  {money(preset.price)}
-                </span>
-                <span className="preset-units mono">
-                  {preset.units} UNITS
-                </span>
-              </span>
-              <span className="inline-action">
-                Run deal <ChevronRight size={14} />
-              </span>
-            </span>
-          </button>
-        ))}
+      <div className="parcel-summary">
+        <section className="summary-hero">
+          <div className="card-eyebrow mono">SAVED PARCEL</div>
+          <h1 className="disp">{opportunity.name}</h1>
+          <p>{opportunity.address || "No street address entered"}</p>
+          <span>
+            <MapPin size={14} /> {opportunity.market || "Market not entered"}
+          </span>
+        </section>
+        <section className="summary-grid">
+          <SummaryFact label="Gross acres" value={`${opportunity.acres || "—"} ac`} />
+          <SummaryFact label="Asking price" value={money(opportunity.price)} />
+          <SummaryFact
+            label="Parcel number"
+            value={opportunity.parcelNumber || "Not entered"}
+          />
+          <SummaryFact
+            label="County"
+            value={opportunity.county || "Not entered"}
+          />
+          <SummaryFact
+            label="Zoning code"
+            value={opportunity.zoningCode || "Not entered"}
+          />
+          <SummaryFact
+            label="Coordinates"
+            value={
+              opportunity.latitude !== "" && opportunity.longitude !== ""
+                ? `${opportunity.latitude}, ${opportunity.longitude}`
+                : "Not entered"
+            }
+          />
+        </section>
+        {opportunity.note && (
+          <section className="parcel-note">
+            <div className="card-eyebrow mono">INITIAL NOTES</div>
+            <p>{opportunity.note}</p>
+          </section>
+        )}
       </div>
-
-      <Card eyebrow="CUSTOM OPPORTUNITY" title="Enter another parcel">
-        <div className="form-grid">
-          <Field
-            label="Parcel name"
-            value={custom.name}
-            onChange={updateCustom("name")}
-          />
-          <Field
-            label="Market"
-            value={custom.market}
-            onChange={updateCustom("market")}
-          />
-          <Field
-            label="Site size"
-            type="number"
-            min="0.1"
-            step="0.1"
-            value={custom.acres}
-            onChange={updateCustom("acres")}
-            suffix="ac"
-          />
-          <Field
-            label="Asking price"
-            type="number"
-            min="0"
-            step="1000"
-            value={custom.price}
-            onChange={updateCustom("price")}
-            prefix="$"
-          />
-          <Field
-            label="Target units"
-            type="number"
-            min="1"
-            step="1"
-            value={custom.units}
-            onChange={updateCustom("units")}
-          />
-          <Field
-            label="Product"
-            value={custom.product}
-            onChange={updateCustom("product")}
-            options={[
-              {
-                value: "Build-to-Rent Townhomes",
-                label: "Build-to-Rent Townhomes",
-              },
-              {
-                value: "Build-to-Rent Community",
-                label: "Build-to-Rent Community",
-              },
-              { value: "For-Sale Cottages", label: "For-Sale Cottages" },
-            ]}
-          />
-          <Field
-            label="Monthly rent"
-            type="number"
-            min="0"
-            step="25"
-            value={custom.rent}
-            onChange={updateCustom("rent")}
-            prefix="$"
-          />
-          <Field
-            label="Finished value per unit"
-            type="number"
-            min="0"
-            step="1000"
-            value={custom.arv}
-            onChange={updateCustom("arv")}
-            prefix="$"
-          />
-          <Field
-            label="Infrastructure budget"
-            type="number"
-            min="0"
-            step="1000"
-            value={custom.infra}
-            onChange={updateCustom("infra")}
-            prefix="$"
-          />
-          <Field
-            label="Parcel note"
-            value={custom.note}
-            onChange={updateCustom("note")}
-          />
+      <FormError message={error} />
+      {!readOnly && isCurrent && !workflowComplete && (
+        <div className="stage-actions">
+          <button className="secondary-button" type="button" onClick={onEdit}>
+            <Pencil size={15} /> Edit parcel
+          </button>
+          <button
+            className="advance-button"
+            type="button"
+            onClick={onAdvance}
+            disabled={advancing}
+          >
+            {advancing && <Loader2 className="spinner" size={16} />}
+            Continue to Analyze with AI <ChevronRight size={16} />
+          </button>
         </div>
+      )}
+      {!isCurrent && <CompletedStageNotice />}
+    </div>
+  );
+}
+
+function PhasePlaceholder({
+  stageIndex: index,
+  opportunity,
+  readOnly,
+  isCurrent,
+  workflowComplete,
+  advancing,
+  error,
+  onAdvance,
+}) {
+  const stage = STAGES[index];
+  const Icon = stage.Icon;
+  const next = STAGES[index + 1];
+  return (
+    <div className="stage-page">
+      <p className="stage-intro">
+        This opportunity has reached {stage.label}. Its stage status is saved
+        and can be reopened by every authorized team member.
+      </p>
+      <section className="phase-placeholder-card">
+        <span className="placeholder-icon">
+          <Icon size={25} />
+        </span>
+        <div className="phase-tag mono">PHASE 1 FOUNDATION</div>
+        <h1 className="disp">{stage.label}</h1>
+        <p>
+          Detailed {stage.label.toLowerCase()} tools are intentionally outside
+          Phase 1. This screen establishes authenticated, persistent workflow
+          navigation without presenting mock production functionality.
+        </p>
+        <div className="placeholder-context">
+          <span className="mono">ACTIVE OPPORTUNITY</span>
+          <strong>{opportunity.name}</strong>
+          <small>{opportunity.market || "Market not entered"}</small>
+        </div>
+      </section>
+      <FormError message={error} />
+      {!readOnly && isCurrent && !workflowComplete && (
         <button
-          className="primary-button"
-          style={{ marginTop: 18 }}
+          className="advance-button"
           type="button"
-          onClick={() => startDeal(custom)}
+          onClick={onAdvance}
+          disabled={advancing}
         >
-          Analyze this parcel
+          {advancing && <Loader2 className="spinner" size={16} />}
+          {next
+            ? `Save progress and continue to ${next.label}`
+            : "Complete the nine-stage workflow"}
           <ChevronRight size={16} />
         </button>
-      </Card>
-
-      <p className="rail-note" style={{ maxWidth: 610 }}>
-        These opportunities reflect the active South Carolina pipeline shown in
-        the recovered source. In production, the Land Acquisition Analyst could
-        surface off-market parcels from approved GIS, tax, and comparable-sale
-        data sources.
-      </p>
-    </div>
-  );
-}
-
-function Analyze({
-  deal,
-  analysis,
-  loading,
-  error,
-  runAnalysis,
-  advance,
-}) {
-  if (!deal) {
-    return <Empty message="Choose a parcel before running feasibility." />;
-  }
-
-  const verdictColor = (verdict) => {
-    if (verdict === "Proceed") return C.sage;
-    if (verdict === "Pass") return C.clay;
-    return C.brassLt;
-  };
-
-  return (
-    <div className="stage-page">
-      <p className="stage-intro">
-        BuildSight AI reads zoning posture, developable yield, market support,
-        and risk—a feasibility study in seconds instead of weeks.
-      </p>
-
-      {!analysis && !loading && (
-        <>
-          <button
-            className="primary-button rise"
-            type="button"
-            onClick={runAnalysis}
-          >
-            <Sparkles size={17} />
-            Generate feasibility study
-          </button>
-          <div className="mock-note">
-            <ShieldCheck size={14} />
-            Local demo response · no API key or external request
-          </div>
-        </>
       )}
-
-      {loading && (
-        <div className="loading-panel rise" role="status" aria-live="polite">
-          <Loader2 className="spinner" size={22} />
-          <span>Zoning Specialist analyzing {deal.name}…</span>
-        </div>
-      )}
-
-      {error && (
-        <div className="error-panel rise" role="alert">
-          {error}
-          <button className="retry-button" type="button" onClick={runAnalysis}>
-            Retry
-          </button>
-        </div>
-      )}
-
-      {analysis && (
-        <div className="analysis-results">
-          <section className="verdict-card rise">
-            <div className="verdict-header">
-              <div>
-                <div className="verdict-label mono">BUILDSIGHT VERDICT</div>
-                <div
-                  className="verdict-title disp"
-                  style={{ color: verdictColor(analysis.verdict) }}
-                >
-                  {analysis.verdict}
-                </div>
-              </div>
-              <div>
-                <div className="confidence disp">
-                  {analysis.confidence}
-                  <span>%</span>
-                </div>
-                <div className="confidence-label mono">CONFIDENCE</div>
-              </div>
-            </div>
-            <p className="verdict-headline">{analysis.headline}</p>
-          </section>
-
-          <div className="read-grid">
-            <ReadCard
-              icon={<ShieldCheck size={15} />}
-              title="Zoning & entitlement"
-              body={analysis.zoning}
-            />
-            <ReadCard
-              icon={<Building2 size={15} />}
-              title="Developable yield"
-              body={analysis.yield}
-            />
-          </div>
-
-          <ReadCard
-            icon={<TrendingUp size={15} />}
-            title="Market read"
-            body={analysis.market}
-          />
-
-          <Card
-            eyebrow="RISK REGISTER"
-            title="Key risks & mitigations"
-            style={{ padding: "18px 20px" }}
-          >
-            <div className="risk-list">
-              {(analysis.risks || []).map((item) => (
-                <div className="risk-item" key={item.risk}>
-                  <AlertTriangle size={15} />
-                  <div>
-                    <div className="risk-title">{item.risk}</div>
-                    <div className="risk-mitigation">
-                      Mitigation — {item.mitigation}
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </Card>
-
-          <div className="recommendation">
-            <FileText size={16} />
-            <span>
-              <strong>Recommended next action —</strong> {analysis.next}
-            </span>
-          </div>
-
-          <AdvanceButton onClick={advance}>
-            Package for acquisition
-          </AdvanceButton>
+      {!isCurrent && <CompletedStageNotice />}
+      {!next && workflowComplete && (
+        <div className="workflow-end">
+          <Check size={18} />
+          <span>
+            All nine workflow stages are reached. Reinvestment actions arrive
+            in a later implementation phase.
+          </span>
         </div>
       )}
     </div>
   );
 }
 
-function ReadCard({ icon, title, body }) {
+function CompletedStageNotice() {
   return (
-    <section className="read-card rise">
-      <div className="read-card-header mono">
-        {icon}
-        {title.toUpperCase()}
-      </div>
-      <p className="read-card-body">{body}</p>
-    </section>
-  );
-}
-
-function Acquire({ deal, pf, advance }) {
-  if (!deal || !pf) {
-    return <Empty message="Choose and analyze a parcel first." />;
-  }
-
-  const offer = Math.round(deal.price * 0.93);
-  const earnestMoney = Math.round(offer * 0.02);
-
-  return (
-    <div className="stage-page" style={{ maxWidth: 720 }}>
-      <p className="stage-intro">
-        With a favorable read, Development assembles the acquisition
-        package—the investor-ready output that moves a parcel from sourced to
-        under control.
-      </p>
-
-      <Card
-        eyebrow="LETTER OF INTENT · DRAFT"
-        title={deal.name}
-        style={{ marginTop: 8 }}
-      >
-        <Row
-          label="Recommended offer"
-          value={money(offer)}
-          note="7% below ask, subject to seller response"
-        />
-        <Row label="Earnest money deposit" value={money(earnestMoney)} />
-        <Row label="Due diligence" value="60 days" />
-        <Row label="Closing period" value="30 days after diligence" />
-        <Row
-          label="Basis per target unit"
-          value={money(offer / deal.units)}
-          last
-        />
-      </Card>
-
-      <div className="mini-grid">
-        <Mini
-          label="All-in basis / unit"
-          value={money(pf.totalCost / deal.units)}
-        />
-        <Mini
-          label="Land as % of cost"
-          value={pct(deal.price / pf.totalCost)}
-        />
-        <Mini label="Target units" value={deal.units.toLocaleString()} />
-      </div>
-
-      <AdvanceButton onClick={advance}>
-        Route to SmithLink Capital
-      </AdvanceButton>
-    </div>
-  );
-}
-
-function Finance({ deal, setDeal, pf, advance }) {
-  if (!deal || !pf) {
-    return <Empty message="Choose a parcel before building the capital stack." />;
-  }
-
-  const updateNumber = (key) => (value) => {
-    setDeal({ ...deal, [key]: Math.max(0, finiteNumber(value)) });
-  };
-  const stack = [
-    {
-      label: "LP / owner equity (30%)",
-      amount: pf.equity,
-      color: C.brass,
-      width: "30%",
-    },
-    {
-      label: "Senior construction debt (60%)",
-      amount: pf.senior,
-      color: C.pine,
-      width: "60%",
-    },
-    {
-      label: "Opportunity Zone / gap (10%)",
-      amount: pf.oz,
-      color: C.sage,
-      width: "10%",
-    },
-  ];
-
-  return (
-    <div className="stage-page">
-      <p className="stage-intro">
-        SmithLink Capital assembles the financing package straight from project
-        data. Adjust the drivers—the full pro forma, DSCR, and stack recompute
-        immediately.
-      </p>
-
-      <Card eyebrow="UNDERWRITING DRIVERS" title="Tune the project">
-        <div className="form-grid">
-          <Field
-            label="Exit strategy"
-            value={deal.strategy}
-            onChange={(value) => setDeal({ ...deal, strategy: value })}
-            options={[
-              { value: "rent", label: "Hold & rent (BTR)" },
-              { value: "sell", label: "Sell (for-sale)" },
-            ]}
-          />
-          <Field
-            label="Hard cost per unit"
-            type="number"
-            min="0"
-            step="1000"
-            value={deal.costPerUnit}
-            onChange={updateNumber("costPerUnit")}
-            prefix="$"
-          />
-          <Field
-            label="Infrastructure"
-            type="number"
-            min="0"
-            step="1000"
-            value={deal.infra}
-            onChange={updateNumber("infra")}
-            prefix="$"
-          />
-          {deal.strategy === "rent" ? (
-            <Field
-              label="Monthly rent per unit"
-              type="number"
-              min="0"
-              step="25"
-              value={deal.rent}
-              onChange={updateNumber("rent")}
-              prefix="$"
-            />
-          ) : (
-            <Field
-              label="Sale price per unit"
-              type="number"
-              min="0"
-              step="1000"
-              value={deal.arv}
-              onChange={updateNumber("arv")}
-              prefix="$"
-            />
-          )}
-        </div>
-      </Card>
-
-      <div className="mini-grid">
-        <Mini label="Total project cost" value={money(pf.totalCost)} />
-        <Mini
-          label={deal.strategy === "rent" ? "Stabilized value" : "Sell-out"}
-          value={money(pf.exitValue)}
-        />
-        <Mini
-          label={deal.strategy === "rent" ? "DSCR" : "Profit margin"}
-          value={
-            deal.strategy === "rent" ? pf.dscr.toFixed(2) : pct(pf.margin)
-          }
-          accent={
-            deal.strategy === "rent"
-              ? pf.dscr >= 1.25
-                ? C.sage
-                : C.clay
-              : pf.margin >= 0
-                ? C.sage
-                : C.clay
-          }
-        />
-      </div>
-
-      <Card
-        eyebrow="CAPITAL STACK"
-        title={money(pf.totalCost)}
-        style={{ marginTop: 14 }}
-      >
-        <div
-          className="stack-bar"
-          aria-label="30 percent equity, 60 percent debt, 10 percent gap capital"
-        >
-          {stack.map((item) => (
-            <span
-              className="stack-segment"
-              key={item.label}
-              style={{ width: item.width, background: item.color }}
-            />
-          ))}
-        </div>
-        <div className="stack-list">
-          {stack.map((item) => (
-            <div className="stack-item" key={item.label}>
-              <span className="stack-key">
-                <span
-                  className="stack-dot"
-                  style={{ background: item.color }}
-                />
-                {item.label}
-              </span>
-              <strong className="mono">{money(item.amount)}</strong>
-            </div>
-          ))}
-        </div>
-      </Card>
-
-      <AdvanceButton onClick={advance}>Fund & break ground</AdvanceButton>
-    </div>
-  );
-}
-
-function Infrastructure({ deal, advance }) {
-  if (!deal) {
-    return <Empty message="Choose a parcel before planning site work." />;
-  }
-
-  const scope = [
-    ["Survey & staking", "Complete"],
-    ["Grading & earthwork", "In progress"],
-    ["Storm & sanitary sewer", "In progress"],
-    ["Water & utility taps", "Scheduled"],
-    ["Road base & curb", "Scheduled"],
-    ["Erosion control / NPDES", "Permitted"],
-  ];
-  const statusColor = (status) => {
-    if (status === "Complete") return C.sage;
-    if (status === "In progress") return C.brass;
-    if (status === "Permitted") return C.pine;
-    return C.taupe;
-  };
-
-  return (
-    <div className="stage-page" style={{ maxWidth: 720 }}>
-      <p className="stage-intro">
-        The Civil Engineering Assistant coordinates horizontal
-        development—turning raw acreage into buildable, served lots before
-        Cannon Mills goes vertical.
-      </p>
-
-      <Card
-        eyebrow="SITE WORK · HORIZONTAL"
-        title={`${deal.acres} acres → ${deal.units} lots`}
-        style={{ marginTop: 8 }}
-      >
-        <div className="scope-list">
-          {scope.map(([task, status]) => (
-            <div className="scope-item" key={task}>
-              <span className="scope-task">
-                <span
-                  className="status-dot"
-                  style={{ background: statusColor(status) }}
-                />
-                {task}
-              </span>
-              <span className="status-label mono">
-                {status.toUpperCase()}
-              </span>
-            </div>
-          ))}
-        </div>
-      </Card>
-
-      <div className="mini-grid">
-        <Mini
-          label="Infrastructure budget"
-          value={money(deal.infra)}
-        />
-        <Mini
-          label="Cost per lot"
-          value={money(deal.infra / deal.units)}
-        />
-        <Mini label="Target lots" value={deal.units.toLocaleString()} />
-      </div>
-
-      <AdvanceButton onClick={advance}>
-        Release lots to Cannon Mills
-      </AdvanceButton>
-    </div>
-  );
-}
-
-function Build({ deal, pf, advance }) {
-  if (!deal || !pf) {
-    return <Empty message="Choose a parcel before planning construction." />;
-  }
-
-  const phases = [
-    ["Foundations", "Weeks 1–3"],
-    ["Framing & dry-in", "Weeks 3–8"],
-    ["MEP rough", "Weeks 6–10"],
-    ["Finishes", "Weeks 10–16"],
-    ["CO & punch", "Weeks 16–18"],
-  ];
-
-  return (
-    <div className="stage-page" style={{ maxWidth: 720 }}>
-      <p className="stage-intro">
-        Cannon Mills Homes builds standardized, repeatable product. The
-        Construction Superintendent and Cost Estimator drive schedule and
-        takeoffs to shorten build time without sacrificing quality.
-      </p>
-
-      <Card
-        eyebrow="VERTICAL CONSTRUCTION"
-        title={`${deal.units} ${deal.product}`}
-      >
-        <div className="timeline">
-          {phases.map(([phase, weeks], index) => (
-            <div className="timeline-item" key={phase}>
-              <span className="timeline-number mono">
-                {String(index + 1).padStart(2, "0")}
-              </span>
-              <span className="timeline-phase">{phase}</span>
-              <span className="timeline-week mono">{weeks}</span>
-            </div>
-          ))}
-        </div>
-      </Card>
-
-      <div className="mini-grid">
-        <Mini label="Hard cost" value={money(pf.hard)} />
-        <Mini label="Hard cost / unit" value={money(deal.costPerUnit)} />
-        <Mini label="Build duration" value="18 weeks" />
-      </div>
-
-      <AdvanceButton onClick={advance}>
-        Deliver units to market
-      </AdvanceButton>
-    </div>
-  );
-}
-
-function SellOrRent({ deal, pf, advance }) {
-  if (!deal || !pf) {
-    return <Empty message="Choose a parcel before planning disposition." />;
-  }
-
-  const isRental = deal.strategy === "rent";
-
-  return (
-    <div className="stage-page" style={{ maxWidth: 720 }}>
-      <p className="stage-intro">
-        The Marketing Manager runs disposition—
-        {isRental
-          ? "lease-up of the build-to-rent community"
-          : "the for-sale absorption plan"}
-        .
-      </p>
-
-      <Card
-        eyebrow={isRental ? "LEASE-UP" : "SELL-OUT"}
-        title={
-          isRental
-            ? "Build-to-rent stabilization"
-            : "For-sale absorption"
-        }
-        style={{ marginTop: 8 }}
-      >
-        {isRental ? (
-          <>
-            <Row
-              label="Asking rent / unit"
-              value={`${money(deal.rent)} / mo`}
-            />
-            <Row
-              label="Gross annual rent"
-              value={money(pf.annualRent)}
-            />
-            <Row label="Net operating income" value={money(pf.noi)} />
-            <Row
-              label="Stabilized value"
-              value={money(pf.stabilizedValue)}
-              last
-            />
-          </>
-        ) : (
-          <>
-            <Row
-              label="Target sale price / unit"
-              value={money(deal.arv)}
-            />
-            <Row label="Projected sell-out" value={money(pf.sellRevenue)} />
-            <Row label="Projected profit" value={money(pf.profit)} />
-            <Row label="Margin on value" value={pct(pf.margin)} last />
-          </>
-        )}
-      </Card>
-
-      <div className="mini-grid">
-        <Mini
-          label={isRental ? "Target occupancy" : "Monthly absorption"}
-          value={isRental ? "95%" : "2–3 units"}
-        />
-        <Mini
-          label={isRental ? "Lease-up period" : "Sell-out period"}
-          value={isRental ? "6 months" : `${Math.max(2, Math.ceil(deal.units / 2.5))} months`}
-        />
-        <Mini
-          label={isRental ? "Stabilized DSCR" : "Return on cost"}
-          value={isRental ? pf.dscr.toFixed(2) : pct(pf.roi)}
-          accent={
-            isRental
-              ? pf.dscr >= 1.25
-                ? C.sage
-                : C.clay
-              : pf.roi >= 0
-                ? C.sage
-                : C.clay
-          }
-        />
-      </div>
-
-      <AdvanceButton onClick={advance}>
-        Transfer to Property Management
-      </AdvanceButton>
-    </div>
-  );
-}
-
-function Manage({ deal, pf, advance }) {
-  if (!deal || !pf) {
-    return <Empty message="Choose a parcel before reviewing operations." />;
-  }
-
-  const isRental = deal.strategy === "rent";
-  const learnings = [
-    `Realized ${isRental ? "rents" : "sale prices"} in ${deal.market} tracked the AI estimate within tolerance.`,
-    `Hard cost per unit calibrated to ${money(deal.costPerUnit)} for ${deal.product.toLowerCase()}.`,
-    "Entitlement timeline logged to sharpen the next feasibility study.",
-  ];
-
-  return (
-    <div className="stage-page" style={{ maxWidth: 760 }}>
-      <p className="stage-intro">
-        SmithLink Property Management runs operations and feeds real performance
-        data back into BuildSight AI—closing the loop that makes the next deal
-        smarter.
-      </p>
-
-      <Card eyebrow="OPERATING FEEDBACK" title="What the system learned">
-        <div className="learning-list">
-          {learnings.map((learning) => (
-            <div className="learning-item" key={learning}>
-              <Check size={16} strokeWidth={2.5} />
-              <span>{learning}</span>
-            </div>
-          ))}
-        </div>
-      </Card>
-
-      <div className="mini-grid">
-        <Mini
-          label={isRental ? "Annual NOI" : "Gross sell-out"}
-          value={money(isRental ? pf.noi : pf.sellRevenue)}
-        />
-        <Mini label="Projected profit" value={money(pf.profit)} />
-        <Mini label="Return on cost" value={pct(pf.roi)} />
-      </div>
-
-      <AdvanceButton onClick={advance}>
-        Roll profits up to Holdings
-      </AdvanceButton>
-    </div>
-  );
-}
-
-function Reinvest({ deal, pf, reinvest, cycle }) {
-  if (!deal || !pf) {
-    return <Empty message="Complete a project before reinvesting." />;
-  }
-
-  const redeploy = Math.max(0, Math.round(pf.equity + pf.profit * 0.6));
-
-  return (
-    <div className="stage-page" style={{ maxWidth: 760 }}>
-      <section className="completion-card rise">
-        <div className="completion-main">
-          <div className="completion-eyebrow mono">
-            FLYWHEEL TURN {String(cycle).padStart(2, "0")} · COMPLETE
-          </div>
-          <h2 className="completion-title disp">
-            Profits return to SmithLink Holdings
-          </h2>
-          <p className="completion-copy">
-            {deal.name} generated {money(pf.profit)} in projected profit. Freed
-            equity plus retained earnings can redeploy into the next
-            acquisition—the same engine, one turn larger.
-          </p>
-        </div>
-        <div className="completion-stats">
-          <DarkStat label="Project cost" value={money(pf.totalCost)} />
-          <DarkStat label="Exit value" value={money(pf.exitValue)} />
-          <DarkStat
-            label="Projected profit"
-            value={money(pf.profit)}
-            accent={pf.profit >= 0 ? C.brassLt : "#E38A73"}
-          />
-        </div>
-      </section>
-
-      <section className="reinvest-panel rise">
-        <div className="section-label" style={{ marginBottom: 10 }}>
-          ACQUIRE MORE LAND
-        </div>
-        <button className="reinvest-button" type="button" onClick={reinvest}>
-          <RefreshCcw size={17} />
-          Deploy {money(redeploy)} into the next deal
-        </button>
-        <p className="reinvest-note">
-          This restarts the engine at Find Land and advances the flywheel
-          counter—a continuous growth cycle, not a series of disconnected
-          projects.
-        </p>
-      </section>
-    </div>
-  );
-}
-
-function Empty({ message }) {
-  return <div className="empty-state">{message}</div>;
-}
-
-function Row({ label, value, note, last = false }) {
-  return (
-    <div className={`row ${last ? "last" : ""}`}>
-      <span className="row-label">
-        {label}
-        {note && <span className="row-note">{note}</span>}
+    <div className="workflow-end">
+      <Check size={18} />
+      <span>
+        This stage is complete. You can review it, while progress continues
+        from the current stage.
       </span>
-      <span className="row-value mono">{value}</span>
     </div>
   );
 }
 
-function Mini({ label, value, accent }) {
+function SummaryFact({ label, value }) {
   return (
-    <div className="mini rise">
-      <div className="mini-label mono">{label.toUpperCase()}</div>
-      <div className="mini-value disp" style={{ color: accent || C.ink }}>
-        {value}
-      </div>
+    <div className="summary-fact">
+      <span className="mono">{label.toUpperCase()}</span>
+      <strong>{value}</strong>
     </div>
   );
 }
 
-function DarkStat({ label, value, accent }) {
+function WorkspaceRail({ opportunity, selectedStage, role }) {
+  const progress = ((opportunity.reachedStage + 1) / STAGES.length) * 100;
   return (
-    <div className="dark-stat">
-      <div className="dark-stat-label mono">{label.toUpperCase()}</div>
-      <div
-        className="dark-stat-value disp"
-        style={{ color: accent || "#F4EFE4" }}
-      >
-        {value}
+    <aside className="right-rail bs-scroll" aria-label="Opportunity summary">
+      <div className="rail-label mono">WORKFLOW PROGRESS</div>
+      <div className="progress-card">
+        <div className="progress-value disp">
+          {opportunity.reachedStage + 1}
+          <span>/9</span>
+        </div>
+        <div className="progress-track">
+          <span style={{ width: `${progress}%` }} />
+        </div>
+        <p>
+          {STAGES[opportunity.reachedStage].label} is the furthest reached
+          stage.
+        </p>
       </div>
-    </div>
+
+      <div className="rail-label mono rail-space">CURRENT VIEW</div>
+      <div className="rail-stage-card">
+        {(() => {
+          const Icon = STAGES[selectedStage].Icon;
+          return <Icon size={17} />;
+        })()}
+        <div>
+          <strong>{STAGES[selectedStage].label}</strong>
+          <span className="mono">STAGE {selectedStage + 1}</span>
+        </div>
+      </div>
+
+      <div className="rail-label mono rail-space">YOUR ACCESS</div>
+      <div className="access-card">
+        {isViewerRole(role) ? <Eye size={16} /> : <ShieldCheck size={16} />}
+        <div>
+          <strong>{roleLabel(role)}</strong>
+          <span>
+            {isViewerRole(role)
+              ? "View opportunities and reached stages"
+              : "Actions follow your organization role"}
+          </span>
+        </div>
+      </div>
+
+      <div className="phase-one-note">
+        <FileText size={16} />
+        <p>
+          Phase 1 includes secure accounts, company workspaces, saved parcels,
+          and persistent stage progress. AI, billing, documents, and
+          collaboration are intentionally not active.
+        </p>
+      </div>
+    </aside>
   );
 }
