@@ -679,6 +679,9 @@ def execute_document_scan_job(job):
                 "version": document.version,
             },
         )
+        from .collaboration_services import schedule_document_scan_notification
+
+        schedule_document_scan_notification(document)
         return document
 
 
@@ -726,6 +729,9 @@ def fail_document_scan_for_job(
                 "version": document.version,
             },
         )
+        from .collaboration_services import schedule_document_scan_notification
+
+        schedule_document_scan_notification(document)
         return document
 
 

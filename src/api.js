@@ -299,6 +299,82 @@ export function archiveDocument(documentId) {
   );
 }
 
+function queryPath(path, filters = {}) {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters)) {
+    if (value !== undefined && value !== null && value !== "") {
+      query.set(key, String(value));
+    }
+  }
+  const suffix = query.toString();
+  return `${path}${suffix ? `?${suffix}` : ""}`;
+}
+
+export function listMemberships() {
+  return api("/api/memberships/");
+}
+
+export function listTasks(filters = {}) {
+  return api(queryPath("/api/tasks/", filters));
+}
+
+export function createTask(values) {
+  return api("/api/tasks/", {
+    method: "POST",
+    body: values,
+  });
+}
+
+export function updateTask(taskId, values) {
+  return api(`/api/tasks/${encodeURIComponent(taskId)}/`, {
+    method: "PATCH",
+    body: values,
+  });
+}
+
+export function listComments(filters = {}) {
+  return api(queryPath("/api/comments/", filters));
+}
+
+export function createComment(values) {
+  return api("/api/comments/", {
+    method: "POST",
+    body: values,
+  });
+}
+
+export function updateComment(commentId, body) {
+  return api(`/api/comments/${encodeURIComponent(commentId)}/`, {
+    method: "PATCH",
+    body: { body },
+  });
+}
+
+export function listNotifications(filters = {}) {
+  return api(queryPath("/api/notifications/", filters));
+}
+
+export function getUnreadNotificationCount() {
+  return api("/api/notifications/unread-count/");
+}
+
+export function markNotificationRead(notificationId) {
+  return api(
+    `/api/notifications/${encodeURIComponent(notificationId)}/read/`,
+    {
+      method: "POST",
+      body: {},
+    },
+  );
+}
+
+export function markAllNotificationsRead() {
+  return api("/api/notifications/mark-all-read/", {
+    method: "POST",
+    body: {},
+  });
+}
+
 function downloadFilename(response, fallback) {
   const disposition =
     response.headers.get("content-disposition") || "";

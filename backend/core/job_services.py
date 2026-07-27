@@ -176,6 +176,18 @@ def create_job(
                 )
             }
         )
+    if (
+        job_type == Job.Type.TRANSACTIONAL_EMAIL
+        and normalized_resource_type == "notification"
+    ):
+        raise ValidationError(
+            {
+                "related_resource_type": (
+                    "Notification email jobs are created only by the "
+                    "notification service."
+                )
+            }
+        )
     fingerprint = _job_request_fingerprint(
         job_type=job_type,
         related_resource_type=normalized_resource_type,
@@ -209,6 +221,78 @@ def create_job(
                     "status": job.status,
                     "related_resource_type": job.related_resource_type,
                     "related_resource_id": job.related_resource_id,
+                },
+            )
+            if enqueue:
+                enqueue_job(job)
+    job.refresh_from_db()
+    return job, created
+
+
+def create_system_transactional_email_job(
+    *,
+    organization,
+    recipient,
+    idempotency_key,
+    notification_id,
+    enqueue=True,
+):
+    if (
+        not recipient
+        or not recipient.is_active
+        or not Membership.objects.filter(
+            organization=organization,
+            user=recipient,
+        ).exists()
+    ):
+        raise ValidationError(
+            "A system email job requires an active workspace recipient."
+        )
+    normalized_key = _normalized_text(
+        idempotency_key,
+        field="idempotency_key",
+        max_length=255,
+        required=True,
+    )
+    normalized_notification_id = _normalized_text(
+        notification_id,
+        field="notification_id",
+        max_length=100,
+        required=True,
+    )
+    fingerprint = _job_request_fingerprint(
+        job_type=Job.Type.TRANSACTIONAL_EMAIL,
+        related_resource_type="notification",
+        related_resource_id=normalized_notification_id,
+    )
+    with transaction.atomic():
+        job, created = Job.objects.get_or_create(
+            organization=organization,
+            idempotency_key=normalized_key,
+            defaults={
+                "job_type": Job.Type.TRANSACTIONAL_EMAIL,
+                "status": Job.Status.QUEUED,
+                "created_by": recipient,
+                "request_fingerprint": fingerprint,
+                "related_resource_type": "notification",
+                "related_resource_id": normalized_notification_id,
+            },
+        )
+        if not created and job.request_fingerprint != fingerprint:
+            raise IdempotencyConflict()
+        if created:
+            record_audit(
+                organization=organization,
+                actor=None,
+                event_type="job.created",
+                target=job,
+                description="Transactional email job created.",
+                metadata={
+                    "job_type": job.job_type,
+                    "status": job.status,
+                    "related_resource_type": "notification",
+                    "related_resource_id": normalized_notification_id,
+                    "system_created": True,
                 },
             )
             if enqueue:
@@ -350,6 +434,21 @@ def _sync_document_job_failure(job):
     )
 
 
+def _sync_notification_email_failure(job):
+    if (
+        job.job_type != Job.Type.TRANSACTIONAL_EMAIL
+        or job.related_resource_type != "notification"
+    ):
+        return
+    from .collaboration_services import fail_notification_email_for_job
+
+    fail_notification_email_for_job(
+        job=job,
+        code=job.safe_error_code,
+        message=job.safe_error_message,
+    )
+
+
 def _sync_ai_job_retry(job):
     if job.job_type != Job.Type.AI_ANALYSIS:
         return
@@ -378,6 +477,21 @@ def _sync_document_job_retry(job):
     )
 
 
+def _sync_notification_email_retry(job):
+    if (
+        job.job_type != Job.Type.TRANSACTIONAL_EMAIL
+        or job.related_resource_type != "notification"
+    ):
+        return
+    from .collaboration_services import sync_notification_email_retry
+
+    sync_notification_email_retry(
+        job=job,
+        code=job.safe_error_code,
+        message=job.safe_error_message,
+    )
+
+
 def _sync_ai_job_cancellation(job, actor):
     if job.job_type != Job.Type.AI_ANALYSIS:
         return
@@ -395,6 +509,17 @@ def _sync_document_job_cancellation(job, actor):
     from .document_services import cancel_document_scan_for_job
 
     cancel_document_scan_for_job(job=job, actor=actor)
+
+
+def _sync_notification_email_cancellation(job, actor):
+    if (
+        job.job_type != Job.Type.TRANSACTIONAL_EMAIL
+        or job.related_resource_type != "notification"
+    ):
+        return
+    from .collaboration_services import cancel_notification_email_for_job
+
+    cancel_notification_email_for_job(job=job, actor=actor)
 
 
 def _fail_locked_job(job, *, code, message, actor):
@@ -432,6 +557,7 @@ def _fail_locked_job(job, *, code, message, actor):
     )
     _sync_ai_job_failure(job)
     _sync_document_job_failure(job)
+    _sync_notification_email_failure(job)
     return job
 
 
@@ -494,6 +620,7 @@ def retry_job(job_id, *, code, message):
         )
         _sync_ai_job_retry(job)
         _sync_document_job_retry(job)
+        _sync_notification_email_retry(job)
         return job, True
 
 
@@ -548,6 +675,7 @@ def cancel_job(*, job, actor):
         )
         _sync_ai_job_cancellation(locked_job, actor)
         _sync_document_job_cancellation(locked_job, actor)
+        _sync_notification_email_cancellation(locked_job, actor)
         transaction.on_commit(
             lambda: _revoke_job(str(locked_job.task_id))
         )

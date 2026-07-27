@@ -776,6 +776,9 @@ def execute_ai_analysis_job(job):
                 "selected": input_is_current,
             },
         )
+        from .collaboration_services import schedule_ai_result_notification
+
+        schedule_ai_result_notification(analysis)
         update_job_progress(job.pk, 95)
         complete_job(job.pk)
     return analysis
@@ -835,6 +838,10 @@ def sync_ai_analysis_retry(*, job, code, message, will_retry):
                 "job_id": str(job.pk),
             },
         )
+        if not will_retry:
+            from .collaboration_services import schedule_ai_result_notification
+
+            schedule_ai_result_notification(analysis)
         return analysis
 
 

@@ -5,6 +5,7 @@ from .views import (
     AcceptInvitationView,
     AIAnalysisViewSet,
     AuditEventViewSet,
+    CommentViewSet,
     CsrfView,
     DocumentViewSet,
     FinancialScenarioViewSet,
@@ -14,18 +15,21 @@ from .views import (
     LoginView,
     LogoutView,
     MembershipViewSet,
+    NotificationViewSet,
     OpportunityViewSet,
     OrganizationView,
     RegisterView,
     ResendVerificationView,
     ResetPasswordView,
     SessionView,
+    TaskViewSet,
     VerifyEmailView,
     WorkerHealthView,
 )
 
 router = DefaultRouter()
 router.register("ai-analyses", AIAnalysisViewSet, basename="ai-analysis")
+router.register("comments", CommentViewSet, basename="comment")
 router.register("documents", DocumentViewSet, basename="document")
 router.register("memberships", MembershipViewSet, basename="membership")
 router.register("invitations", InvitationViewSet, basename="invitation")
@@ -37,6 +41,8 @@ router.register(
 )
 router.register("audit-events", AuditEventViewSet, basename="audit-event")
 router.register("jobs", JobViewSet, basename="job")
+router.register("notifications", NotificationViewSet, basename="notification")
+router.register("tasks", TaskViewSet, basename="task")
 
 urlpatterns = [
     path("auth/csrf/", CsrfView.as_view(), name="csrf"),

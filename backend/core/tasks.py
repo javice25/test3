@@ -3,6 +3,10 @@ from django.conf import settings
 from django.utils import timezone
 
 from .ai_services import execute_ai_analysis_job
+from .collaboration_services import (
+    execute_notification_email_job,
+    process_due_task_reminders,
+)
 from .document_services import execute_document_scan_job
 from .job_services import (
     NonRetryableJobError,
@@ -19,6 +23,15 @@ from .models import Job
 
 def placeholder_transactional_email(job):
     update_job_progress(job.pk, 100)
+
+
+def execute_transactional_email(job):
+    if (
+        job.related_resource_type == "notification"
+        and job.related_resource_id
+    ):
+        return execute_notification_email_job(job)
+    return placeholder_transactional_email(job)
 
 
 def placeholder_malware_scanning(job):
@@ -40,7 +53,7 @@ def placeholder_pdf_generation(job):
 
 JOB_HANDLERS = {
     Job.Type.AI_ANALYSIS: execute_ai_analysis_job,
-    Job.Type.TRANSACTIONAL_EMAIL: placeholder_transactional_email,
+    Job.Type.TRANSACTIONAL_EMAIL: execute_transactional_email,
     Job.Type.MALWARE_SCANNING: execute_malware_scanning,
     Job.Type.PDF_GENERATION: placeholder_pdf_generation,
 }
@@ -134,3 +147,8 @@ def cleanup_expired_jobs():
         "status": "completed",
         "expired_jobs_deleted": len(expired_ids),
     }
+
+
+@shared_task(name="core.process_task_reminders")
+def process_task_reminders():
+    return process_due_task_reminders()

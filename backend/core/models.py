@@ -1,5 +1,6 @@
 import uuid
 from decimal import Decimal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
 from django.contrib.auth.models import PermissionsMixin
@@ -7,7 +8,15 @@ from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.utils import timezone
+from django.utils.html import strip_tags
 from django.utils.text import slugify
+
+
+def validate_iana_timezone(value):
+    try:
+        ZoneInfo(value)
+    except (TypeError, ValueError, ZoneInfoNotFoundError) as exc:
+        raise ValidationError("Enter a valid IANA time zone.") from exc
 
 
 class UserManager(BaseUserManager):
@@ -72,6 +81,11 @@ class Organization(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     name = models.CharField(max_length=200)
     slug = models.SlugField(max_length=220, unique=True, blank=True)
+    timezone_name = models.CharField(
+        max_length=64,
+        default="UTC",
+        validators=[validate_iana_timezone],
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -79,6 +93,7 @@ class Organization(models.Model):
         ordering = ["name", "id"]
 
     def save(self, *args, **kwargs):
+        validate_iana_timezone(self.timezone_name)
         if not self.slug:
             stem = slugify(self.name)[:180] or "workspace"
             candidate = stem
@@ -1742,6 +1757,507 @@ class Document(models.Model):
 
     def __str__(self):
         return f"{self.original_filename} v{self.version}"
+
+
+class ProtectedCollaborationQuerySet(models.QuerySet):
+    def delete(self):
+        raise ValidationError(
+            "Collaboration records cannot be deleted through customer controls."
+        )
+
+
+class Task(models.Model):
+    class Status(models.TextChoices):
+        OPEN = "open", "Open"
+        IN_PROGRESS = "in_progress", "In progress"
+        BLOCKED = "blocked", "Blocked"
+        COMPLETED = "completed", "Completed"
+        CANCELLED = "cancelled", "Cancelled"
+
+    class Priority(models.TextChoices):
+        LOW = "low", "Low"
+        NORMAL = "normal", "Normal"
+        HIGH = "high", "High"
+        URGENT = "urgent", "Urgent"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.PROTECT,
+        related_name="tasks",
+    )
+    opportunity = models.ForeignKey(
+        Opportunity,
+        on_delete=models.PROTECT,
+        related_name="tasks",
+    )
+    stage_record = models.ForeignKey(
+        StageRecord,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="tasks",
+    )
+    title = models.CharField(max_length=200)
+    description = models.TextField(blank=True, max_length=5000)
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.OPEN,
+    )
+    priority = models.CharField(
+        max_length=20,
+        choices=Priority.choices,
+        default=Priority.NORMAL,
+    )
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="created_tasks",
+    )
+    assignee = models.ForeignKey(
+        Membership,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="assigned_tasks",
+    )
+    due_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    assignment_version = models.PositiveIntegerField(default=0)
+    due_version = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    objects = ProtectedCollaborationQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["status", "due_at", "-created_at"]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(status="completed", completed_at__isnull=False)
+                    | ~models.Q(status="completed")
+                    & models.Q(completed_at__isnull=True)
+                ),
+                name="task_completed_timestamp_matches_status",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["organization", "opportunity", "status", "due_at"],
+                name="task_tenant_opp_status_idx",
+            ),
+            models.Index(
+                fields=["organization", "assignee", "status", "due_at"],
+                name="task_tenant_assignee_idx",
+            ),
+        ]
+
+    @property
+    def is_overdue(self):
+        return bool(
+            self.due_at
+            and self.due_at < timezone.now()
+            and self.status
+            not in {
+                self.Status.COMPLETED,
+                self.Status.CANCELLED,
+            }
+        )
+
+    def _validate_relationships(self):
+        if self.opportunity.organization_id != self.organization_id:
+            raise ValidationError(
+                "Task organization must match its opportunity."
+            )
+        if (
+            self.stage_record_id
+            and self.stage_record.opportunity_id != self.opportunity_id
+        ):
+            raise ValidationError(
+                "Task stage must belong to its opportunity."
+            )
+        if self.assignee_id:
+            is_active_member = (
+                self.assignee.organization_id == self.organization_id
+                and self.assignee.user.is_active
+            )
+            if not is_active_member:
+                raise ValidationError(
+                    {"assignee": "Assignee must be an active workspace member."}
+                )
+        if self.due_at and timezone.is_naive(self.due_at):
+            raise ValidationError(
+                {"due_at": "Due date and time must include a time zone."}
+            )
+        if self.status == self.Status.COMPLETED and not self.completed_at:
+            raise ValidationError(
+                {"completed_at": "Completed tasks require a completion time."}
+            )
+        if self.status != self.Status.COMPLETED and self.completed_at:
+            raise ValidationError(
+                {
+                    "completed_at": (
+                        "Only completed tasks may have a completion time."
+                    )
+                }
+            )
+        if not self.title.strip():
+            raise ValidationError({"title": "Task title is required."})
+        if "\x00" in self.title or strip_tags(self.title) != self.title:
+            raise ValidationError(
+                {"title": "Task titles must contain plain text only."}
+            )
+        if len(self.description) > 5000:
+            raise ValidationError(
+                {"description": "Description cannot exceed 5,000 characters."}
+            )
+        if "\x00" in self.description or strip_tags(self.description) != self.description:
+            raise ValidationError(
+                {"description": "Task descriptions must contain plain text only."}
+            )
+
+    def save(self, *args, **kwargs):
+        self.title = self.title.strip()
+        if self._state.adding:
+            is_active_creator = (
+                self.created_by.is_active
+                and Membership.objects.filter(
+                    organization_id=self.organization_id,
+                    user_id=self.created_by_id,
+                ).exists()
+            )
+            if not is_active_creator:
+                raise ValidationError(
+                    "Task creator must be an active workspace member."
+                )
+        else:
+            original = Task.objects.get(pk=self.pk)
+            immutable_fields = (
+                "organization_id",
+                "opportunity_id",
+                "created_by_id",
+                "created_at",
+            )
+            if any(
+                getattr(self, field) != getattr(original, field)
+                for field in immutable_fields
+            ):
+                raise ValidationError(
+                    "Task workspace, opportunity, and creator are immutable."
+                )
+        self._validate_relationships()
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError(
+            "Tasks cannot be deleted through customer controls."
+        )
+
+    def __str__(self):
+        return self.title
+
+
+class Comment(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.PROTECT,
+        related_name="comments",
+    )
+    opportunity = models.ForeignKey(
+        Opportunity,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="comments",
+    )
+    task = models.ForeignKey(
+        Task,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="comments",
+    )
+    body = models.TextField(max_length=10000)
+    author = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="comments",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    edited_at = models.DateTimeField(null=True, blank=True)
+
+    objects = ProtectedCollaborationQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["created_at"]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(opportunity__isnull=False, task__isnull=True)
+                    | models.Q(opportunity__isnull=True, task__isnull=False)
+                ),
+                name="comment_has_exactly_one_target",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["organization", "opportunity", "created_at"],
+                name="comment_tenant_opp_idx",
+            ),
+            models.Index(
+                fields=["organization", "task", "created_at"],
+                name="comment_tenant_task_idx",
+            ),
+        ]
+
+    @property
+    def is_edited(self):
+        return self.edited_at is not None
+
+    @property
+    def target_opportunity(self):
+        return self.opportunity if self.opportunity_id else self.task.opportunity
+
+    def _validate_relationships(self):
+        if bool(self.opportunity_id) == bool(self.task_id):
+            raise ValidationError(
+                "A comment must belong to exactly one opportunity or task."
+            )
+        if (
+            self.opportunity_id
+            and self.opportunity.organization_id != self.organization_id
+        ):
+            raise ValidationError(
+                "Comment organization must match its opportunity."
+            )
+        if self.task_id and self.task.organization_id != self.organization_id:
+            raise ValidationError(
+                "Comment organization must match its task."
+            )
+        if not self.body.strip():
+            raise ValidationError({"body": "Comment cannot be empty."})
+        if len(self.body) > 10000:
+            raise ValidationError(
+                {"body": "Comment cannot exceed 10,000 characters."}
+            )
+        if "\x00" in self.body or strip_tags(self.body) != self.body:
+            raise ValidationError(
+                {"body": "Comments must contain plain text only."}
+            )
+
+    def save(self, *args, **kwargs):
+        if self._state.adding:
+            is_active_author = (
+                self.author.is_active
+                and Membership.objects.filter(
+                    organization_id=self.organization_id,
+                    user_id=self.author_id,
+                ).exists()
+            )
+            if not is_active_author:
+                raise ValidationError(
+                    "Comment author must be an active workspace member."
+                )
+            if self.edited_at:
+                raise ValidationError(
+                    "A new comment cannot already be marked edited."
+                )
+        else:
+            original = Comment.objects.get(pk=self.pk)
+            immutable_fields = (
+                "organization_id",
+                "opportunity_id",
+                "task_id",
+                "author_id",
+                "created_at",
+            )
+            if any(
+                getattr(self, field) != getattr(original, field)
+                for field in immutable_fields
+            ):
+                raise ValidationError(
+                    "Comment workspace, target, and author are immutable."
+                )
+            if self.body != original.body and not self.edited_at:
+                raise ValidationError(
+                    "Edited comments require an edited timestamp."
+                )
+        self._validate_relationships()
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError(
+            "Comments cannot be deleted through customer controls."
+        )
+
+    def __str__(self):
+        return f"Comment by {self.author.email}"
+
+
+class Notification(models.Model):
+    class Type(models.TextChoices):
+        TASK_ASSIGNMENT = "task_assignment", "Task assignment"
+        TASK_DUE_SOON = "task_due_soon", "Task due soon"
+        TASK_DUE = "task_due", "Task due"
+        TASK_OVERDUE = "task_overdue", "Overdue task"
+        COMMENT_MENTION = "comment_mention", "Comment mention"
+        APPROVAL_REQUEST = "approval_request", "Approval request"
+        APPROVAL_RESULT = "approval_result", "Approval result"
+        AI_COMPLETION = "ai_completion", "AI completion"
+        AI_FAILURE = "ai_failure", "AI failure"
+        DOCUMENT_SCAN_RESULT = (
+            "document_scan_result",
+            "Document scan result",
+        )
+
+    class EmailStatus(models.TextChoices):
+        NOT_QUEUED = "not_queued", "Not queued"
+        QUEUED = "queued", "Queued"
+        SIMULATED = "simulated", "Simulated"
+        DELIVERED = "delivered", "Delivered"
+        FAILED = "failed", "Failed"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.PROTECT,
+        related_name="notifications",
+    )
+    recipient = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="notifications",
+    )
+    notification_type = models.CharField(max_length=40, choices=Type.choices)
+    title = models.CharField(max_length=200)
+    message = models.CharField(max_length=500)
+    related_resource_type = models.CharField(max_length=100, blank=True)
+    related_resource_id = models.CharField(max_length=100, blank=True)
+    dedupe_key = models.CharField(max_length=255)
+    read_at = models.DateTimeField(null=True, blank=True)
+    email_status = models.CharField(
+        max_length=20,
+        choices=EmailStatus.choices,
+        default=EmailStatus.NOT_QUEUED,
+    )
+    email_job = models.OneToOneField(
+        Job,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="notification_email",
+    )
+    email_attempted_at = models.DateTimeField(null=True, blank=True)
+    email_safe_error_code = models.CharField(max_length=100, blank=True)
+    email_safe_error_message = models.CharField(max_length=500, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    objects = ProtectedCollaborationQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["organization", "recipient", "dedupe_key"],
+                name="unique_notification_event_recipient",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["organization", "recipient", "read_at", "-created_at"],
+                name="notification_tenant_read_idx",
+            ),
+            models.Index(
+                fields=[
+                    "organization",
+                    "notification_type",
+                    "-created_at",
+                ],
+                name="notification_tenant_type_idx",
+            ),
+        ]
+
+    @property
+    def is_read(self):
+        return self.read_at is not None
+
+    def save(self, *args, **kwargs):
+        if self._state.adding:
+            is_active_recipient = (
+                self.recipient.is_active
+                and Membership.objects.filter(
+                    organization_id=self.organization_id,
+                    user_id=self.recipient_id,
+                ).exists()
+            )
+            if not is_active_recipient:
+                raise ValidationError(
+                    "Notification recipient must be an active workspace member."
+                )
+            if not self.dedupe_key.strip():
+                raise ValidationError(
+                    {"dedupe_key": "Notification event key is required."}
+                )
+            if bool(self.related_resource_type) != bool(
+                self.related_resource_id
+            ):
+                raise ValidationError(
+                    "Notification resource type and ID must be supplied together."
+                )
+            if self.email_job_id:
+                raise ValidationError(
+                    "A new notification cannot already have an email job."
+                )
+        else:
+            original = Notification.objects.get(pk=self.pk)
+            immutable_fields = (
+                "organization_id",
+                "recipient_id",
+                "notification_type",
+                "title",
+                "message",
+                "related_resource_type",
+                "related_resource_id",
+                "dedupe_key",
+                "created_at",
+            )
+            if any(
+                getattr(self, field) != getattr(original, field)
+                for field in immutable_fields
+            ):
+                raise ValidationError(
+                    "Notification event details are immutable."
+                )
+        if self.email_job_id:
+            if self.email_job.organization_id != self.organization_id:
+                raise ValidationError(
+                    "Notification email job must belong to the same workspace."
+                )
+            if self.email_job.job_type != Job.Type.TRANSACTIONAL_EMAIL:
+                raise ValidationError(
+                    "Notification email job must be a transactional email job."
+                )
+            if (
+                self.email_job.related_resource_type != "notification"
+                or self.email_job.related_resource_id != str(self.pk)
+            ):
+                raise ValidationError(
+                    "Notification email job must reference this notification."
+                )
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError(
+            "Notifications cannot be deleted through customer controls."
+        )
+
+    def __str__(self):
+        return f"{self.get_notification_type_display()} for {self.recipient.email}"
 
 
 class StageTransition(models.Model):

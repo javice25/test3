@@ -1,4 +1,7 @@
+import re
+from datetime import timezone as datetime_timezone
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from django.contrib.auth import password_validation
 from django.db import transaction
@@ -8,15 +11,18 @@ from .models import (
     AIAnalysis,
     Approval,
     AuditEvent,
+    Comment,
     Document,
     FinancialScenario,
     Invitation,
     Job,
     Membership,
+    Notification,
     Opportunity,
     Organization,
     Parcel,
     StageRecord,
+    Task,
     User,
 )
 from .financial_services import (
@@ -146,21 +152,38 @@ class RegisterSerializer(serializers.Serializer):
 class OrganizationSerializer(serializers.ModelSerializer):
     class Meta:
         model = Organization
-        fields = ["id", "name", "slug", "created_at", "updated_at"]
+        fields = [
+            "id",
+            "name",
+            "slug",
+            "timezone_name",
+            "created_at",
+            "updated_at",
+        ]
         read_only_fields = ["id", "slug", "created_at", "updated_at"]
 
 
 class MembershipSerializer(serializers.ModelSerializer):
     user = UserSerializer(read_only=True)
     role_label = serializers.CharField(source="get_role_display", read_only=True)
+    is_active = serializers.BooleanField(source="user.is_active", read_only=True)
 
     class Meta:
         model = Membership
-        fields = ["id", "user", "role", "role_label", "created_at", "updated_at"]
+        fields = [
+            "id",
+            "user",
+            "role",
+            "role_label",
+            "is_active",
+            "created_at",
+            "updated_at",
+        ]
         read_only_fields = [
             "id",
             "user",
             "role_label",
+            "is_active",
             "created_at",
             "updated_at",
         ]
@@ -1191,6 +1214,315 @@ class DocumentSerializer(serializers.ModelSerializer):
         return actions
 
 
+class AwareDateTimeField(serializers.DateTimeField):
+    _OFFSET_PATTERN = re.compile(r"(?:Z|[+-]\d{2}:\d{2})$", re.IGNORECASE)
+
+    def to_internal_value(self, value):
+        if (
+            isinstance(value, str)
+            and value.strip()
+            and not self._OFFSET_PATTERN.search(value.strip())
+        ):
+            raise serializers.ValidationError(
+                "Include an explicit UTC offset, such as Z or -05:00.",
+                code="timezone_required",
+            )
+        parsed = super().to_internal_value(value)
+        if parsed is not None:
+            if parsed.tzinfo is None or parsed.utcoffset() is None:
+                raise serializers.ValidationError(
+                    "Include an explicit UTC offset.",
+                    code="timezone_required",
+                )
+            return parsed.astimezone(datetime_timezone.utc)
+        return parsed
+
+
+class TaskWriteSerializer(serializers.Serializer):
+    ALLOWED_FIELDS = {
+        "opportunity",
+        "stage_record",
+        "title",
+        "description",
+        "status",
+        "priority",
+        "assignee",
+        "due_at",
+    }
+
+    opportunity = serializers.UUIDField(required=False)
+    stage_record = serializers.UUIDField(required=False, allow_null=True)
+    title = serializers.CharField(max_length=200, required=False)
+    description = serializers.CharField(
+        max_length=5000,
+        required=False,
+        allow_blank=True,
+        trim_whitespace=False,
+    )
+    status = serializers.ChoiceField(choices=Task.Status.choices, required=False)
+    priority = serializers.ChoiceField(choices=Task.Priority.choices, required=False)
+    assignee = serializers.UUIDField(required=False, allow_null=True)
+    due_at = AwareDateTimeField(required=False, allow_null=True)
+
+    def to_internal_value(self, data):
+        unexpected = sorted(set(data) - self.ALLOWED_FIELDS)
+        if unexpected:
+            raise serializers.ValidationError(
+                {
+                    field: "This field is not accepted for tasks."
+                    for field in unexpected
+                }
+            )
+        return super().to_internal_value(data)
+
+
+class TaskSerializer(serializers.ModelSerializer):
+    status_label = serializers.CharField(
+        source="get_status_display",
+        read_only=True,
+    )
+    priority_label = serializers.CharField(
+        source="get_priority_display",
+        read_only=True,
+    )
+    created_by = serializers.UUIDField(source="created_by_id", read_only=True)
+    created_by_email = serializers.EmailField(
+        source="created_by.email",
+        read_only=True,
+    )
+    created_by_name = serializers.SerializerMethodField()
+    assignee = serializers.UUIDField(
+        source="assignee_id",
+        read_only=True,
+        allow_null=True,
+    )
+    assignee_user_id = serializers.SerializerMethodField()
+    assignee_email = serializers.SerializerMethodField()
+    assignee_name = serializers.SerializerMethodField()
+    workspace_timezone = serializers.CharField(
+        source="organization.timezone_name",
+        read_only=True,
+    )
+    due_at_local = serializers.SerializerMethodField()
+    is_overdue = serializers.BooleanField(read_only=True)
+    allowed_actions = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Task
+        fields = [
+            "id",
+            "opportunity",
+            "stage_record",
+            "title",
+            "description",
+            "status",
+            "status_label",
+            "priority",
+            "priority_label",
+            "created_by",
+            "created_by_email",
+            "created_by_name",
+            "assignee",
+            "assignee_user_id",
+            "assignee_email",
+            "assignee_name",
+            "due_at",
+            "due_at_local",
+            "workspace_timezone",
+            "completed_at",
+            "is_overdue",
+            "created_at",
+            "updated_at",
+            "allowed_actions",
+        ]
+        read_only_fields = fields
+
+    @staticmethod
+    def _display_name(user):
+        if not user:
+            return None
+        name = f"{user.first_name} {user.last_name}".strip()
+        return name or user.email
+
+    def get_created_by_name(self, instance):
+        return self._display_name(instance.created_by)
+
+    def get_assignee_user_id(self, instance):
+        if not instance.assignee_id:
+            return None
+        return str(instance.assignee.user_id)
+
+    def get_assignee_email(self, instance):
+        if not instance.assignee_id:
+            return None
+        return instance.assignee.user.email
+
+    def get_assignee_name(self, instance):
+        if not instance.assignee_id:
+            return None
+        return self._display_name(instance.assignee.user)
+
+    def get_due_at_local(self, instance):
+        if not instance.due_at:
+            return None
+        return instance.due_at.astimezone(
+            ZoneInfo(instance.organization.timezone_name)
+        ).isoformat()
+
+    def get_allowed_actions(self, instance):
+        request = self.context.get("request")
+        if not request or not request.user.is_authenticated:
+            return []
+        try:
+            membership = request.user.membership
+        except Membership.DoesNotExist:
+            return []
+        if (
+            membership.organization_id != instance.organization_id
+            or membership.role == Membership.Role.VIEWER
+        ):
+            return []
+        return ["edit"]
+
+
+class CommentCreateSerializer(serializers.Serializer):
+    ALLOWED_FIELDS = {"opportunity", "task", "body"}
+
+    opportunity = serializers.UUIDField(required=False)
+    task = serializers.UUIDField(required=False)
+    body = serializers.CharField(
+        max_length=10000,
+        trim_whitespace=False,
+    )
+
+    def to_internal_value(self, data):
+        unexpected = sorted(set(data) - self.ALLOWED_FIELDS)
+        if unexpected:
+            raise serializers.ValidationError(
+                {
+                    field: "This field is not accepted for comments."
+                    for field in unexpected
+                }
+            )
+        return super().to_internal_value(data)
+
+    def validate(self, attrs):
+        if ("opportunity" in attrs) == ("task" in attrs):
+            raise serializers.ValidationError(
+                "Provide exactly one opportunity or task."
+            )
+        return attrs
+
+
+class CommentEditSerializer(serializers.Serializer):
+    ALLOWED_FIELDS = {"body"}
+
+    body = serializers.CharField(
+        max_length=10000,
+        trim_whitespace=False,
+    )
+
+    def to_internal_value(self, data):
+        unexpected = sorted(set(data) - self.ALLOWED_FIELDS)
+        if unexpected:
+            raise serializers.ValidationError(
+                {
+                    field: "Only the comment body can be edited."
+                    for field in unexpected
+                }
+            )
+        return super().to_internal_value(data)
+
+
+class CommentSerializer(serializers.ModelSerializer):
+    author = serializers.UUIDField(source="author_id", read_only=True)
+    author_email = serializers.EmailField(source="author.email", read_only=True)
+    author_name = serializers.SerializerMethodField()
+    is_edited = serializers.BooleanField(read_only=True)
+    target_opportunity = serializers.SerializerMethodField()
+    allowed_actions = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Comment
+        fields = [
+            "id",
+            "opportunity",
+            "task",
+            "target_opportunity",
+            "body",
+            "author",
+            "author_email",
+            "author_name",
+            "created_at",
+            "updated_at",
+            "edited_at",
+            "is_edited",
+            "allowed_actions",
+        ]
+        read_only_fields = fields
+
+    def get_author_name(self, instance):
+        name = f"{instance.author.first_name} {instance.author.last_name}".strip()
+        return name or instance.author.email
+
+    def get_target_opportunity(self, instance):
+        return str(instance.target_opportunity.pk)
+
+    def get_allowed_actions(self, instance):
+        request = self.context.get("request")
+        if not request or not request.user.is_authenticated:
+            return []
+        try:
+            membership = request.user.membership
+        except Membership.DoesNotExist:
+            return []
+        if (
+            membership.organization_id != instance.organization_id
+            or membership.role == Membership.Role.VIEWER
+            or instance.author_id != request.user.pk
+        ):
+            return []
+        return ["edit"]
+
+
+class NotificationSerializer(serializers.ModelSerializer):
+    notification_type_label = serializers.CharField(
+        source="get_notification_type_display",
+        read_only=True,
+    )
+    is_read = serializers.BooleanField(read_only=True)
+    allowed_actions = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Notification
+        fields = [
+            "id",
+            "notification_type",
+            "notification_type_label",
+            "title",
+            "message",
+            "related_resource_type",
+            "related_resource_id",
+            "read_at",
+            "is_read",
+            "created_at",
+            "updated_at",
+            "allowed_actions",
+        ]
+        read_only_fields = fields
+
+    def get_allowed_actions(self, instance):
+        request = self.context.get("request")
+        if (
+            not request
+            or not request.user.is_authenticated
+            or request.user.pk != instance.recipient_id
+            or instance.is_read
+        ):
+            return []
+        return ["mark_read"]
+
+
 class JobCreateSerializer(serializers.Serializer):
     ALLOWED_FIELDS = {
         "job_type",
@@ -1257,6 +1589,18 @@ class JobCreateSerializer(serializers.Serializer):
                 {
                     "related_resource": (
                         "Provide both related resource type and ID, or omit both."
+                    )
+                }
+            )
+        if (
+            attrs["job_type"] == Job.Type.TRANSACTIONAL_EMAIL
+            and resource_type == "notification"
+        ):
+            raise serializers.ValidationError(
+                {
+                    "related_resource_type": (
+                        "Notification email jobs are created only by the "
+                        "notification service."
                     )
                 }
             )

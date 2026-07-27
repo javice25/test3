@@ -201,6 +201,19 @@ EMAIL_VERIFICATION_MAX_AGE_SECONDS = int(
 PASSWORD_RESET_MAX_AGE_SECONDS = int(
     os.getenv("PASSWORD_RESET_MAX_AGE_SECONDS", "3600")
 )
+NOTIFICATION_EMAIL_ENABLED = env_bool(
+    "NOTIFICATION_EMAIL_ENABLED",
+    True,
+)
+NOTIFICATION_EMAIL_ADAPTER_CLASS = os.getenv(
+    "NOTIFICATION_EMAIL_ADAPTER_CLASS",
+    "core.notifications.email.DeterministicFakeEmailAdapter",
+)
+TASK_REMINDER_INTERVAL_SECONDS = env_int(
+    "TASK_REMINDER_INTERVAL_SECONDS",
+    900,
+    minimum=60,
+)
 
 CELERY_BROKER_URL = os.getenv(
     "CELERY_BROKER_URL",
@@ -324,7 +337,11 @@ CELERY_BEAT_SCHEDULE = {
     "cleanup-expired-background-jobs": {
         "task": "core.cleanup_expired_jobs",
         "schedule": 86400,
-    }
+    },
+    "process-task-reminders": {
+        "task": "core.process_task_reminders",
+        "schedule": TASK_REMINDER_INTERVAL_SECONDS,
+    },
 }
 
 AI_ANALYSIS_PROVIDER_CLASS = os.getenv(

@@ -46,7 +46,38 @@ const DEFAULT_ORGANIZATION = {
   id: "org-one",
   name: "Example Development",
   slug: "example-development",
+  timezone_name: "America/New_York",
 };
+
+const MEMBERSHIPS = [
+  {
+    id: "membership-owner",
+    user: { ...USERS.owner, is_active: true },
+    role: "owner",
+    role_label: "Owner",
+    is_active: true,
+    created_at: NOW,
+    updated_at: LATER,
+  },
+  {
+    id: "membership-team",
+    user: { ...USERS.team_member, is_active: true },
+    role: "team_member",
+    role_label: "Team Member",
+    is_active: true,
+    created_at: NOW,
+    updated_at: LATER,
+  },
+  {
+    id: "membership-viewer",
+    user: { ...USERS.viewer, is_active: true },
+    role: "viewer",
+    role_label: "Viewer",
+    is_active: true,
+    created_at: NOW,
+    updated_at: LATER,
+  },
+];
 
 function approvalSummary(state, overrides = {}) {
   if (state === "editing" || state === "not_required") return null;
@@ -632,6 +663,131 @@ function serializeDocument(state, document) {
   };
 }
 
+function makeTask(overrides = {}) {
+  const status = overrides.status ?? "open";
+  const priority = overrides.priority ?? "normal";
+  const dueAt =
+    overrides.due_at === undefined
+      ? "2026-08-15T16:00:00Z"
+      : overrides.due_at;
+  return {
+    id: overrides.id ?? "task-one",
+    opportunity: overrides.opportunity ?? "opportunity-one",
+    stage_record: overrides.stage_record ?? "stage-1",
+    title: overrides.title ?? "Confirm utility capacity",
+    description:
+      overrides.description ?? "Request a written utility will-serve letter.",
+    status,
+    status_label:
+      overrides.status_label ??
+      status.replaceAll("_", " ").replace(/\b\w/g, (letter) =>
+        letter.toUpperCase()),
+    priority,
+    priority_label:
+      overrides.priority_label ??
+      priority[0].toUpperCase() + priority.slice(1),
+    created_by: overrides.created_by ?? USERS.owner.id,
+    created_by_email:
+      overrides.created_by_email ?? USERS.owner.email,
+    created_by_name: overrides.created_by_name ?? "Avery Owner",
+    assignee: overrides.assignee ?? "membership-team",
+    assignee_email:
+      overrides.assignee_email ?? USERS.team_member.email,
+    assignee_name: overrides.assignee_name ?? "Taylor Analyst",
+    due_at: dueAt,
+    due_at_local: overrides.due_at_local ?? dueAt,
+    workspace_timezone:
+      overrides.workspace_timezone ?? "America/New_York",
+    completed_at:
+      overrides.completed_at ??
+      (status === "completed" ? LATER : null),
+    is_overdue: overrides.is_overdue ?? false,
+    created_at: overrides.created_at ?? NOW,
+    updated_at: overrides.updated_at ?? LATER,
+    allowed_actions: overrides.allowed_actions ?? [],
+  };
+}
+
+function taskAllowedActions(state) {
+  return state.role === "viewer" ? [] : ["edit"];
+}
+
+function serializeTask(state, task) {
+  const assignee = state.memberships.find(
+    (membership) => membership.id === task.assignee,
+  );
+  const name = assignee
+    ? [assignee.user.first_name, assignee.user.last_name]
+        .filter(Boolean)
+        .join(" ")
+    : "";
+  return {
+    ...task,
+    assignee_email: assignee?.user.email || "",
+    assignee_name: name || assignee?.user.email || "Unassigned",
+    allowed_actions: taskAllowedActions(state, task),
+  };
+}
+
+function makeComment(overrides = {}) {
+  const author = overrides.author ?? USERS.owner.id;
+  const authorUser =
+    Object.values(USERS).find((user) => user.id === author) ?? USERS.owner;
+  return {
+    id: overrides.id ?? "comment-one",
+    opportunity:
+      overrides.task || overrides.task_id
+        ? null
+        : (overrides.opportunity ?? "opportunity-one"),
+    task: overrides.task ?? overrides.task_id ?? null,
+    body: overrides.body ?? "Utility request sent to the provider.",
+    author,
+    author_email: overrides.author_email ?? authorUser.email,
+    author_name:
+      overrides.author_name ??
+      [authorUser.first_name, authorUser.last_name].join(" "),
+    created_at: overrides.created_at ?? NOW,
+    updated_at: overrides.updated_at ?? LATER,
+    edited_at: overrides.edited_at ?? null,
+    is_edited: overrides.is_edited ?? false,
+    allowed_actions: overrides.allowed_actions ?? [],
+  };
+}
+
+function serializeComment(state, comment) {
+  return {
+    ...comment,
+    allowed_actions:
+      state.role !== "viewer" && comment.author === state.user.id
+        ? ["edit"]
+        : [],
+  };
+}
+
+function makeNotification(overrides = {}) {
+  const isRead = overrides.is_read ?? false;
+  const type = overrides.notification_type ?? "task_assignment";
+  return {
+    id: overrides.id ?? "notification-one",
+    notification_type: type,
+    notification_type_label:
+      overrides.notification_type_label ??
+      type.replaceAll("_", " ").replace(/\b\w/g, (letter) =>
+        letter.toUpperCase()),
+    title: overrides.title ?? "Task assigned",
+    message:
+      overrides.message ?? "Confirm utility capacity was assigned to you.",
+    related_resource_type:
+      overrides.related_resource_type ?? "task",
+    related_resource_id:
+      overrides.related_resource_id ?? "task-one",
+    is_read: isRead,
+    read_at: overrides.read_at ?? (isRead ? LATER : null),
+    created_at: overrides.created_at ?? NOW,
+    allowed_actions: isRead ? [] : ["mark_read"],
+  };
+}
+
 function allowedActions(state, opportunity, stage) {
   if (
     state.role === "viewer" ||
@@ -757,6 +913,19 @@ async function installApiMock(page, options = {}) {
     documents: (options.documents ?? []).map((item) =>
       makeDocument(item),
     ),
+    memberships: (options.memberships ?? MEMBERSHIPS).map(
+      (membership) => ({
+        ...membership,
+        user: { ...membership.user },
+      }),
+    ),
+    tasks: (options.tasks ?? []).map((item) => makeTask(item)),
+    comments: (options.comments ?? []).map((item) =>
+      makeComment(item),
+    ),
+    notifications: (options.notifications ?? []).map((item) =>
+      makeNotification(item),
+    ),
     aiUsage: {
       period_start: "2026-07-01",
       period_end: "2026-07-31",
@@ -846,10 +1015,14 @@ async function installApiMock(page, options = {}) {
         id: "org-created",
         name: body.name,
         slug: "created-workspace",
+        timezone_name: body.timezone_name || "UTC",
       };
       state.role = "owner";
       state.user = USERS.owner;
       return fulfillJson(route, state.organization, 201);
+    }
+    if (path === "/api/memberships/" && method === "GET") {
+      return fulfillJson(route, state.memberships);
     }
     if (path === "/api/opportunities/" && method === "GET") {
       return fulfillJson(
@@ -872,6 +1045,356 @@ async function installApiMock(page, options = {}) {
         serializeOpportunity(state, opportunity),
         201,
       );
+    }
+
+    if (path === "/api/tasks/" && method === "GET") {
+      const opportunityId = url.searchParams.get("opportunity");
+      const stageRecordId = url.searchParams.get("stage_record");
+      const status = url.searchParams.get("status");
+      const priority = url.searchParams.get("priority");
+      const assignee = url.searchParams.get("assignee");
+      const overdue = url.searchParams.get("overdue");
+      const due = url.searchParams.get("due");
+      const now = Date.now();
+      const matching = state.tasks
+        .filter(
+          (task) =>
+            (!opportunityId || task.opportunity === opportunityId) &&
+            (!stageRecordId || task.stage_record === stageRecordId) &&
+            (!status || task.status === status) &&
+            (!priority || task.priority === priority) &&
+            (!assignee || task.assignee === assignee) &&
+            (overdue === null ||
+              task.is_overdue === (overdue === "true")) &&
+            (due !== "upcoming" ||
+              Boolean(
+                task.due_at &&
+                  !task.is_overdue &&
+                  !["completed", "cancelled"].includes(task.status) &&
+                  Date.parse(task.due_at) >= now,
+              )),
+        )
+        .sort((left, right) =>
+          right.updated_at.localeCompare(left.updated_at),
+        );
+      return fulfillJson(
+        route,
+        matching.map((task) => serializeTask(state, task)),
+      );
+    }
+
+    if (path === "/api/tasks/" && method === "POST") {
+      if (state.role === "viewer") {
+        return fulfillJson(
+          route,
+          { detail: "Viewer accounts have read-only access." },
+          403,
+        );
+      }
+      const opportunity = state.opportunities.find(
+        (item) => item.id === body.opportunity,
+      );
+      const assignee = body.assignee
+        ? state.memberships.find(
+            (membership) =>
+              membership.id === body.assignee &&
+              membership.is_active !== false,
+          )
+        : null;
+      if (!opportunity) {
+        return fulfillJson(
+          route,
+          { opportunity: ["Select a valid opportunity."] },
+          400,
+        );
+      }
+      if (body.assignee && !assignee) {
+        return fulfillJson(
+          route,
+          { assignee: ["Select an active workspace member."] },
+          400,
+        );
+      }
+      const created = makeTask({
+        id: `task-${state.tasks.length + 1}`,
+        ...body,
+        stage_record: body.stage_record || null,
+        assignee: body.assignee || null,
+        due_at: body.due_at || null,
+        created_by: state.user.id,
+        created_by_email: state.user.email,
+        created_by_name: [
+          state.user.first_name,
+          state.user.last_name,
+        ]
+          .filter(Boolean)
+          .join(" "),
+        is_overdue: Boolean(
+          body.due_at &&
+            Date.parse(body.due_at) < Date.now() &&
+            !["completed", "cancelled"].includes(body.status || "open"),
+        ),
+        created_at: LATER,
+        updated_at: LATER,
+      });
+      state.tasks.push(created);
+      return fulfillJson(route, serializeTask(state, created), 201);
+    }
+
+    const taskDetailMatch = path.match(/^\/api\/tasks\/([^/]+)\/$/);
+    if (taskDetailMatch) {
+      const task = state.tasks.find(
+        (item) => item.id === taskDetailMatch[1],
+      );
+      if (!task) {
+        return fulfillJson(route, { detail: "Not found." }, 404);
+      }
+      if (method === "GET") {
+        return fulfillJson(route, serializeTask(state, task));
+      }
+      if (method === "DELETE") {
+        return fulfillJson(
+          route,
+          {
+            detail:
+              "Tasks are permanent workspace records and cannot be deleted.",
+            code: "task_delete_not_allowed",
+          },
+          409,
+        );
+      }
+      if (method === "PATCH" || method === "PUT") {
+        if (state.role === "viewer") {
+          return fulfillJson(
+            route,
+            { detail: "Viewer accounts have read-only access." },
+            403,
+          );
+        }
+        if (body.assignee) {
+          const assignee = state.memberships.find(
+            (membership) =>
+              membership.id === body.assignee &&
+              membership.is_active !== false,
+          );
+          if (!assignee) {
+            return fulfillJson(
+              route,
+              { assignee: ["Select an active workspace member."] },
+              400,
+            );
+          }
+        }
+        Object.assign(task, body, {
+          stage_record:
+            body.stage_record === undefined
+              ? task.stage_record
+              : body.stage_record || null,
+          assignee:
+            body.assignee === undefined
+              ? task.assignee
+              : body.assignee || null,
+          due_at:
+            body.due_at === undefined
+              ? task.due_at
+              : body.due_at || null,
+          status_label: (body.status || task.status)
+            .replaceAll("_", " ")
+            .replace(/\b\w/g, (letter) => letter.toUpperCase()),
+          priority_label: (body.priority || task.priority)
+            .replaceAll("_", " ")
+            .replace(/\b\w/g, (letter) => letter.toUpperCase()),
+          completed_at:
+            (body.status || task.status) === "completed"
+              ? LATER
+              : null,
+          updated_at: LATER,
+        });
+        task.is_overdue = Boolean(
+          task.due_at &&
+            Date.parse(task.due_at) < Date.now() &&
+            !["completed", "cancelled"].includes(task.status),
+        );
+        return fulfillJson(route, serializeTask(state, task));
+      }
+    }
+
+    if (path === "/api/comments/" && method === "GET") {
+      const opportunityId = url.searchParams.get("opportunity");
+      const taskId = url.searchParams.get("task");
+      return fulfillJson(
+        route,
+        state.comments
+          .filter(
+            (comment) =>
+              (!opportunityId ||
+                comment.opportunity === opportunityId) &&
+              (!taskId || comment.task === taskId),
+          )
+          .sort((left, right) =>
+            left.created_at.localeCompare(right.created_at),
+          )
+          .map((comment) => serializeComment(state, comment)),
+      );
+    }
+
+    if (path === "/api/comments/" && method === "POST") {
+      if (state.role === "viewer") {
+        return fulfillJson(
+          route,
+          { detail: "Viewer accounts have read-only access." },
+          403,
+        );
+      }
+      if (
+        Boolean(body.opportunity) === Boolean(body.task) ||
+        !String(body.body || "").trim()
+      ) {
+        return fulfillJson(
+          route,
+          {
+            detail:
+              "Choose exactly one opportunity or task and enter a comment.",
+          },
+          400,
+        );
+      }
+      const created = makeComment({
+        id: `comment-${state.comments.length + 1}`,
+        opportunity: body.opportunity || null,
+        task: body.task || null,
+        body: String(body.body).trim(),
+        author: state.user.id,
+        author_email: state.user.email,
+        author_name: [
+          state.user.first_name,
+          state.user.last_name,
+        ]
+          .filter(Boolean)
+          .join(" "),
+        created_at: LATER,
+        updated_at: LATER,
+      });
+      state.comments.push(created);
+      return fulfillJson(
+        route,
+        serializeComment(state, created),
+        201,
+      );
+    }
+
+    const commentDetailMatch = path.match(
+      /^\/api\/comments\/([^/]+)\/$/,
+    );
+    if (commentDetailMatch) {
+      const comment = state.comments.find(
+        (item) => item.id === commentDetailMatch[1],
+      );
+      if (!comment) {
+        return fulfillJson(route, { detail: "Not found." }, 404);
+      }
+      if (method === "GET") {
+        return fulfillJson(route, serializeComment(state, comment));
+      }
+      if (method === "DELETE") {
+        return fulfillJson(
+          route,
+          {
+            detail:
+              "Comments are permanent workspace records and cannot be deleted.",
+            code: "comment_delete_not_allowed",
+          },
+          409,
+        );
+      }
+      if (method === "PATCH") {
+        if (
+          state.role === "viewer" ||
+          comment.author !== state.user.id
+        ) {
+          return fulfillJson(
+            route,
+            { detail: "Only the comment author may edit it." },
+            403,
+          );
+        }
+        comment.body = String(body.body || "").trim();
+        comment.updated_at = LATER;
+        comment.edited_at = LATER;
+        comment.is_edited = true;
+        return fulfillJson(route, serializeComment(state, comment));
+      }
+    }
+
+    if (
+      path === "/api/notifications/unread-count/" &&
+      method === "GET"
+    ) {
+      return fulfillJson(route, {
+        unread_count: state.notifications.filter(
+          (notification) => !notification.is_read,
+        ).length,
+      });
+    }
+
+    if (
+      path === "/api/notifications/mark-all-read/" &&
+      method === "POST"
+    ) {
+      let markedRead = 0;
+      state.notifications.forEach((notification) => {
+        if (!notification.is_read) {
+          notification.is_read = true;
+          notification.read_at = LATER;
+          notification.allowed_actions = [];
+          markedRead += 1;
+        }
+      });
+      return fulfillJson(route, { marked_read: markedRead });
+    }
+
+    const notificationReadMatch = path.match(
+      /^\/api\/notifications\/([^/]+)\/read\/$/,
+    );
+    if (notificationReadMatch && method === "POST") {
+      const notification = state.notifications.find(
+        (item) => item.id === notificationReadMatch[1],
+      );
+      if (!notification) {
+        return fulfillJson(route, { detail: "Not found." }, 404);
+      }
+      notification.is_read = true;
+      notification.read_at = LATER;
+      notification.allowed_actions = [];
+      return fulfillJson(route, notification);
+    }
+
+    if (path === "/api/notifications/" && method === "GET") {
+      const unread = url.searchParams.get("unread");
+      return fulfillJson(
+        route,
+        state.notifications
+          .filter(
+            (notification) =>
+              unread === null ||
+              notification.is_read !== (unread === "true"),
+          )
+          .sort((left, right) =>
+            right.created_at.localeCompare(left.created_at),
+          ),
+      );
+    }
+
+    const notificationDetailMatch = path.match(
+      /^\/api\/notifications\/([^/]+)\/$/,
+    );
+    if (notificationDetailMatch && method === "GET") {
+      const notification = state.notifications.find(
+        (item) => item.id === notificationDetailMatch[1],
+      );
+      return notification
+        ? fulfillJson(route, notification)
+        : fulfillJson(route, { detail: "Not found." }, 404);
     }
 
     if (path === "/api/documents/" && method === "GET") {
@@ -1818,6 +2341,15 @@ async function openDocuments(page) {
     .click();
   await expect(
     page.getByRole("dialog", { name: "Documents" }),
+  ).toBeVisible();
+}
+
+async function openCollaboration(page) {
+  await page
+    .getByRole("button", { name: "Open opportunity collaboration" })
+    .click();
+  await expect(
+    page.getByRole("dialog", { name: "Collaboration" }),
   ).toBeVisible();
 }
 
@@ -4104,6 +4636,554 @@ test("approval controls remain usable on mobile and tablet without browser error
   }));
   expect(dimensions.documentWidth).toBeLessThanOrEqual(dimensions.viewport + 1);
 
+  await expectNoBrokenValues(page);
+  expect(browserErrors).toEqual([]);
+});
+
+test("owner creates, edits, completes, reopens, and reloads a persistent task", async ({
+  page,
+}) => {
+  const browserErrors = watchBrowserErrors(page);
+  const state = await installApiMock(page, {
+    opportunities: [{ current_stage: 3 }],
+  });
+  await openOnlyOpportunity(page);
+  await openCollaboration(page);
+
+  await expect(
+    page.getByText("There are no open tasks for this opportunity."),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "New task" }).click();
+  await page.getByLabel("Task title").fill("Coordinate boundary survey");
+  await page
+    .getByLabel("Description")
+    .fill("Confirm the legal description before acquisition approval.");
+  await page.getByLabel("Priority").selectOption("high");
+  await page.getByLabel("Assignee").selectOption("membership-team");
+  await page.getByLabel("Workflow stage").selectOption("stage-3");
+  await page
+    .getByLabel(/due date/i)
+    .fill("2026-08-15T09:30");
+  await page.getByRole("button", { name: "Create task" }).click();
+
+  let card = page.getByTestId("task-task-1");
+  await expect(card).toBeVisible();
+  await expect(card.getByText("Coordinate boundary survey")).toBeVisible();
+  await expect(card.getByText("Taylor Analyst")).toBeVisible();
+  await expect(card.getByText("Stage 3 · Acquire Land")).toBeVisible();
+  expect(state.tasks[0]).toMatchObject({
+    opportunity: "opportunity-one",
+    stage_record: "stage-3",
+    assignee: "membership-team",
+    priority: "high",
+    due_at: "2026-08-15T13:30:00.000Z",
+  });
+
+  await card
+    .getByRole("button", { name: "Edit Coordinate boundary survey" })
+    .click();
+  await page
+    .getByLabel("Task title")
+    .fill("Coordinate final boundary survey");
+  await page
+    .getByRole("combobox", { name: "STATUS", exact: true })
+    .selectOption("in_progress");
+  await page
+    .getByRole("combobox", { name: "PRIORITY", exact: true })
+    .selectOption("urgent");
+  await page.getByRole("button", { name: "Save task" }).click();
+
+  card = page.getByTestId("task-task-1");
+  await expect(card.getByText("Coordinate final boundary survey")).toBeVisible();
+  await expect(card.getByText("In Progress")).toBeVisible();
+  await expect(card.getByText("Urgent")).toBeVisible();
+  await card.getByRole("button", { name: "Complete" }).click();
+  await expect(card).toHaveCount(0);
+
+  await page
+    .getByRole("group", { name: "Filter tasks" })
+    .getByRole("button", { name: "All" })
+    .click();
+  card = page.getByTestId("task-task-1");
+  await expect(card.getByText("Completed")).toBeVisible();
+  await card.getByRole("button", { name: "Reopen" }).click();
+  await expect(card.getByText("Open", { exact: true })).toBeVisible();
+
+  await page
+    .getByRole("button", { name: "Close collaboration" })
+    .click();
+  await reloadOnlyOpportunity(page);
+  await openCollaboration(page);
+  card = page.getByTestId("task-task-1");
+  await expect(card.getByText("Coordinate final boundary survey")).toBeVisible();
+  await expect(card.getByText("Open", { exact: true })).toBeVisible();
+  expect(
+    state.calls.filter(
+      (call) =>
+        call.method === "POST" && call.path === "/api/tasks/",
+    ),
+  ).toHaveLength(1);
+  expect(
+    state.calls.filter(
+      (call) =>
+        call.method === "PATCH" &&
+        call.path === "/api/tasks/task-1/",
+    ),
+  ).toHaveLength(3);
+  await expectNoBrokenValues(page);
+  expect(browserErrors).toEqual([]);
+});
+
+test("task filters distinguish upcoming, overdue, completed, and assigned work", async ({
+  page,
+}) => {
+  await installApiMock(page, {
+    role: "team_member",
+    opportunities: [{ current_stage: 5 }],
+    tasks: [
+      {
+        id: "future-task",
+        title: "Upcoming utility meeting",
+        assignee: "membership-team",
+        due_at: "2035-08-15T16:00:00Z",
+        is_overdue: false,
+      },
+      {
+        id: "late-task",
+        title: "Overdue title commitment",
+        assignee: "membership-owner",
+        due_at: "2020-08-15T16:00:00Z",
+        is_overdue: true,
+      },
+      {
+        id: "finished-task",
+        title: "Completed survey order",
+        status: "completed",
+        due_at: "2026-07-20T16:00:00Z",
+        is_overdue: false,
+      },
+    ],
+  });
+  await openOnlyOpportunity(page);
+  await openCollaboration(page);
+
+  const filters = page.getByRole("group", { name: "Filter tasks" });
+  await filters.getByRole("button", { name: "Upcoming" }).click();
+  await expect(page.getByTestId("task-future-task")).toBeVisible();
+  await expect(page.getByTestId("task-late-task")).toHaveCount(0);
+  await expect(page.getByTestId("task-finished-task")).toHaveCount(0);
+
+  await filters.getByRole("button", { name: "Overdue" }).click();
+  await expect(page.getByTestId("task-late-task")).toBeVisible();
+  await expect(page.getByText("Overdue", { exact: true })).toBeVisible();
+  await expect(page.getByTestId("task-future-task")).toHaveCount(0);
+
+  await filters.getByRole("button", { name: "Mine" }).click();
+  await expect(page.getByTestId("task-future-task")).toBeVisible();
+  await expect(page.getByTestId("task-late-task")).toHaveCount(0);
+
+  await filters.getByRole("button", { name: "All" }).click();
+  await expect(page.locator(".task-card")).toHaveCount(3);
+  await expect(page.getByTestId("task-finished-task")).toContainText(
+    "Completed",
+  );
+});
+
+test("opportunity and task discussions persist and only authors can edit comments", async ({
+  page,
+}) => {
+  const browserErrors = watchBrowserErrors(page);
+  const state = await installApiMock(page, {
+    opportunities: [{ current_stage: 3 }],
+    tasks: [
+      {
+        id: "discussion-task",
+        title: "Resolve title exception",
+      },
+    ],
+    comments: [
+      {
+        id: "owner-comment",
+        body: "Owner diligence note.",
+        author: USERS.owner.id,
+      },
+      {
+        id: "team-comment",
+        body: "Analyst diligence note.",
+        author: USERS.team_member.id,
+      },
+      {
+        id: "task-comment",
+        task: "discussion-task",
+        body: "The title company is reviewing the exception.",
+        author: USERS.team_member.id,
+      },
+    ],
+  });
+  await openOnlyOpportunity(page);
+  await openCollaboration(page);
+
+  await page.getByRole("tab", { name: /Discussion/ }).click();
+  await expect(page.getByText("Owner diligence note.")).toBeVisible();
+  await expect(page.getByText("Analyst diligence note.")).toBeVisible();
+  await expect(
+    page.getByText("The title company is reviewing the exception."),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", {
+      name: "Edit comment by Avery Owner",
+    }),
+  ).toHaveCount(1);
+  await expect(
+    page.getByRole("button", {
+      name: "Edit comment by Taylor Analyst",
+    }),
+  ).toHaveCount(0);
+
+  await page
+    .getByRole("button", { name: "Edit comment by Avery Owner" })
+    .click();
+  await page
+    .getByLabel("Edit comment")
+    .fill("Owner diligence note updated.");
+  await page.getByRole("button", { name: "Save edit" }).click();
+  await expect(page.getByText("Owner diligence note updated.")).toBeVisible();
+  await expect(page.getByText("Edited", { exact: false })).toBeVisible();
+
+  await page
+    .getByRole("textbox", { name: "Comment", exact: true })
+    .fill("Acquisition review is scheduled.");
+  await page.getByRole("button", { name: "Post comment" }).click();
+  await expect(
+    page.getByText("Acquisition review is scheduled."),
+  ).toBeVisible();
+
+  await page.getByRole("tab", { name: /Tasks/ }).click();
+  await page
+    .getByTestId("task-discussion-task")
+    .getByRole("button", { name: "Discussion" })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Resolve title exception" }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("The title company is reviewing the exception."),
+  ).toBeVisible();
+  await expect(page.getByText("Owner diligence note updated.")).toHaveCount(0);
+  await page
+    .getByRole("textbox", { name: "Comment", exact: true })
+    .fill("Exception cleared for closing.");
+  await page.getByRole("button", { name: "Post comment" }).click();
+  await expect(page.getByText("Exception cleared for closing.")).toBeVisible();
+
+  expect(
+    state.calls.filter(
+      (call) =>
+        call.method === "PATCH" &&
+        call.path === "/api/comments/owner-comment/",
+    ),
+  ).toHaveLength(1);
+  expect(
+    state.calls.filter(
+      (call) =>
+        call.method === "POST" && call.path === "/api/comments/",
+    ),
+  ).toHaveLength(2);
+  expect(state.comments).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        id: "owner-comment",
+        body: "Owner diligence note updated.",
+        is_edited: true,
+      }),
+      expect.objectContaining({
+        task: "discussion-task",
+        body: "Exception cleared for closing.",
+      }),
+    ]),
+  );
+  await expectNoBrokenValues(page);
+  expect(browserErrors).toEqual([]);
+});
+
+test("Viewer collaboration is read-only while personal notifications can be marked read", async ({
+  page,
+}) => {
+  const state = await installApiMock(page, {
+    role: "viewer",
+    opportunities: [{ current_stage: 3 }],
+    tasks: [
+      {
+        id: "viewer-task",
+        title: "Review utility report",
+        assignee: "membership-viewer",
+      },
+    ],
+    comments: [
+      {
+        id: "viewer-thread-comment",
+        task: "viewer-task",
+        body: "The utility report is ready for review.",
+        author: USERS.team_member.id,
+      },
+    ],
+    notifications: [
+      {
+        id: "viewer-notification",
+        title: "Review assigned",
+        message: "A utility report needs your review.",
+      },
+    ],
+  });
+  await openOnlyOpportunity(page);
+  await openCollaboration(page);
+
+  const card = page.getByTestId("task-viewer-task");
+  await expect(card).toBeVisible();
+  await expect(page.getByRole("button", { name: "New task" })).toHaveCount(0);
+  await expect(
+    card.getByRole("button", { name: "Edit Review utility report" }),
+  ).toHaveCount(0);
+  await expect(card.getByRole("button", { name: "Complete" })).toHaveCount(0);
+  await card.getByRole("button", { name: "Discussion" }).click();
+  await expect(
+    page.getByText("The utility report is ready for review."),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("textbox", { name: "Comment", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Post comment" }),
+  ).toHaveCount(0);
+
+  await page
+    .getByRole("button", { name: "Close collaboration" })
+    .click();
+  const notificationTrigger = page.getByRole("button", {
+    name: "Notifications, 1 unread",
+  });
+  await expect(notificationTrigger).toBeVisible();
+  await notificationTrigger.click();
+  await page
+    .getByRole("button", { name: "Mark Review assigned as read" })
+    .click();
+  await expect(
+    page.getByRole("button", {
+      name: "Notifications",
+      exact: true,
+    }),
+  ).toBeVisible();
+
+  const nonReadMutations = state.calls.filter(
+    (call) =>
+      call.method !== "GET" &&
+      call.path !==
+        "/api/notifications/viewer-notification/read/",
+  );
+  expect(nonReadMutations).toHaveLength(0);
+});
+
+test("notification unread state survives refresh and mark-all-read clears the badge", async ({
+  page,
+}) => {
+  const browserErrors = watchBrowserErrors(page);
+  const state = await installApiMock(page, {
+    opportunities: [{ current_stage: 2 }],
+    notifications: [
+      {
+        id: "notification-assignment",
+        title: "Task assigned",
+        message: "A due-diligence task was assigned to you.",
+      },
+      {
+        id: "notification-mention",
+        notification_type: "comment_mention",
+        title: "Mentioned in discussion",
+        message: "A teammate mentioned you in an opportunity comment.",
+      },
+      {
+        id: "notification-read",
+        title: "Analysis complete",
+        notification_type: "ai_completion",
+        is_read: true,
+      },
+    ],
+  });
+  await openOnlyOpportunity(page);
+
+  let trigger = page.getByRole("button", {
+    name: "Notifications, 2 unread",
+  });
+  await expect(trigger).toBeVisible();
+  await trigger.focus();
+  await page.keyboard.press("Enter");
+  const panel = page.getByRole("dialog", { name: "Notifications" });
+  const closeNotifications = panel.getByRole("button", {
+    name: "Close notifications",
+  });
+  await expect(closeNotifications).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(
+    panel.getByRole("button", { name: "Mark all read" }),
+  ).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(
+    panel.getByRole("button", {
+      name: "Mark Mentioned in discussion as read",
+    }),
+  ).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(
+    panel.getByRole("button", { name: "Mark all read" }),
+  ).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(closeNotifications).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(closeNotifications).toBeFocused();
+  await expect(panel.getByText("Task assigned", { exact: true })).toBeVisible();
+  await expect(
+    panel.getByText("Mentioned in discussion", { exact: true }),
+  ).toBeVisible();
+  await panel
+    .getByRole("button", { name: "Mark Task assigned as read" })
+    .click();
+  await expect(closeNotifications).toBeFocused();
+  trigger = page.getByRole("button", {
+    name: "Notifications, 1 unread",
+  });
+  await expect(trigger).toBeVisible();
+  await panel.getByRole("button", { name: "Mark all read" }).click();
+  await expect(closeNotifications).toBeFocused();
+  await expect(
+    page.getByRole("button", {
+      name: "Notifications",
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(
+    panel.getByRole("button", { name: /Mark .* as read/ }),
+  ).toHaveCount(0);
+
+  await page.keyboard.press("Escape");
+  await expect(
+    page.getByRole("button", {
+      name: "Notifications",
+      exact: true,
+    }),
+  ).toBeFocused();
+  await page.reload();
+  await expect(
+    page.getByRole("heading", { name: "Saved opportunities" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", {
+      name: "Notifications",
+      exact: true,
+    }),
+  ).toBeVisible();
+  expect(state.notifications.every((notification) => notification.is_read)).toBe(
+    true,
+  );
+  expect(
+    state.calls.filter(
+      (call) =>
+        call.path ===
+        "/api/notifications/notification-assignment/read/",
+    ),
+  ).toHaveLength(1);
+  expect(
+    state.calls.filter(
+      (call) =>
+        call.path === "/api/notifications/mark-all-read/",
+    ),
+  ).toHaveLength(1);
+  await expectNoBrokenValues(page);
+  expect(browserErrors).toEqual([]);
+});
+
+test("collaboration drawer and notifications fit mobile and tablet layouts", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const browserErrors = watchBrowserErrors(page);
+  await installApiMock(page, {
+    opportunities: [{ current_stage: 6 }],
+    tasks: [
+      {
+        id: "mobile-collaboration-task",
+        title: "Confirm construction draw inspection schedule",
+        description:
+          "Coordinate the lender, inspector, superintendent, and finance team before the next draw.",
+        priority: "urgent",
+        due_at: "2035-08-15T16:00:00Z",
+      },
+    ],
+    notifications: [
+      {
+        id: "mobile-notification",
+        title: "Construction task assigned",
+      },
+    ],
+  });
+  await openOnlyOpportunity(page);
+  await openCollaboration(page);
+  await expect(
+    page.getByTestId("task-mobile-collaboration-task"),
+  ).toBeVisible();
+
+  let dimensions = await page.evaluate(() => {
+    const drawer = document.querySelector(".collaboration-drawer");
+    const bounds = drawer?.getBoundingClientRect();
+    return {
+      viewport: window.innerWidth,
+      documentWidth: document.documentElement.scrollWidth,
+      left: bounds?.left ?? -1,
+      right: bounds?.right ?? window.innerWidth + 1,
+    };
+  });
+  expect(dimensions.documentWidth).toBeLessThanOrEqual(
+    dimensions.viewport + 1,
+  );
+  expect(dimensions.left).toBeGreaterThanOrEqual(0);
+  expect(dimensions.right).toBeLessThanOrEqual(dimensions.viewport + 1);
+
+  await page
+    .getByRole("button", { name: "Close collaboration" })
+    .click();
+  await page
+    .getByRole("button", { name: "Notifications, 1 unread" })
+    .click();
+  await expect(
+    page.getByRole("dialog", { name: "Notifications" }),
+  ).toBeVisible();
+  dimensions = await page.evaluate(() => {
+    const panel = document.querySelector(".notification-popover");
+    const bounds = panel?.getBoundingClientRect();
+    return {
+      viewport: window.innerWidth,
+      documentWidth: document.documentElement.scrollWidth,
+      left: bounds?.left ?? -1,
+      right: bounds?.right ?? window.innerWidth + 1,
+    };
+  });
+  expect(dimensions.documentWidth).toBeLessThanOrEqual(
+    dimensions.viewport + 1,
+  );
+  expect(dimensions.left).toBeGreaterThanOrEqual(0);
+  expect(dimensions.right).toBeLessThanOrEqual(dimensions.viewport + 1);
+
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await openCollaboration(page);
+  dimensions = await page.evaluate(() => ({
+    viewport: window.innerWidth,
+    documentWidth: document.documentElement.scrollWidth,
+  }));
+  expect(dimensions.documentWidth).toBeLessThanOrEqual(
+    dimensions.viewport + 1,
+  );
   await expectNoBrokenValues(page);
   expect(browserErrors).toEqual([]);
 });

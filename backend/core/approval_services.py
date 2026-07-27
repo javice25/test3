@@ -508,6 +508,9 @@ def submit_stage_approval(
             ai_analysis,
             review_status=AIAnalysis.ReviewStatus.PENDING_APPROVAL,
         )
+    from .collaboration_services import schedule_approval_request_notification
+
+    schedule_approval_request_notification(approval)
     return approval
 
 
@@ -602,6 +605,9 @@ def approve_stage(approval, *, actor, comment, confirm_self_approval):
             ),
         },
     )
+    from .collaboration_services import schedule_approval_result_notification
+
+    schedule_approval_result_notification(approval)
     return approval
 
 
@@ -651,6 +657,9 @@ def reject_stage(approval, *, actor, comment):
             ),
         },
     )
+    from .collaboration_services import schedule_approval_result_notification
+
+    schedule_approval_result_notification(approval)
     return approval
 
 

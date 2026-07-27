@@ -13,10 +13,11 @@ React interface demonstrates a deal moving through nine stages:
 8. Manage Assets
 9. Reinvest Profits
 
-This branch contains Paid Beta foundation work through Step 6. It combines the
+This branch contains Paid Beta foundation work through Step 7. It combines the
 existing React/Vite interface with Django REST Framework, PostgreSQL,
 approval-gated financial scenarios, a persistent Celery job queue, and
-versioned server-side parcel analysis and private opportunity documents.
+versioned server-side parcel analysis, private opportunity documents, and
+organization-scoped collaboration.
 
 ## Paid Beta foundation status
 
@@ -43,6 +44,11 @@ Included:
   preservation of the last selected valid analysis
 - Private opportunity document uploads with immutable replacements, malware
   scan states, clean-only downloads, lineage archive, and Viewer read access
+- Organization-timezone task due dates, assignees, priorities, statuses, and
+  persistent Upcoming and Overdue views
+- Opportunity and task discussion threads with author-only comment editing
+- Persistent recipient-only in-app notifications, unread counts, and read
+  state
 - Append-only organization audit events
 - PostgreSQL configuration for normal development settings
 - Isolated in-memory SQLite settings for automated backend tests
@@ -60,6 +66,7 @@ Not included or production-ready:
   lifecycle rules, or managed encryption-key integration
 - Production implementations for email, malware-scan, and PDF job types
 - Production email delivery
+- Real-time WebSocket, browser-push, SMS, or mobile-app notifications
 - GIS/PostGIS behavior
 - External parcel, zoning, market, CRM, accounting, construction, or property
   management integrations
@@ -153,6 +160,43 @@ scanner. The fake scanner has no external side effects and is not an antivirus
 product. A client-selected production scanner and production object-storage
 adapter are still required before launch.
 
+## Paid Beta Step 7 status
+
+Step 7 adds persistent, organization-isolated collaboration to saved
+opportunities. Owners and Team Members can create and update tasks, assign an
+active workspace membership, select a priority and status, associate a task
+with one of the opportunity's nine stages, and enter a due date in the
+organization's saved IANA timezone. Django stores due dates in UTC and returns
+both the workspace timezone and localized representation. The React drawer
+provides Open, Mine, Upcoming, Overdue, and All views. Viewers can inspect
+tasks but cannot change them.
+
+Owners and Team Members can add plain-text comments to either an opportunity
+or one task. Only the original author can edit a comment. Tasks and comments
+cannot be deleted through customer controls; blocked deletion attempts return
+a conflict response and are audited so the collaboration history remains
+durable.
+
+Recipient-only in-app notifications cover task assignment and due reminders,
+comment email-address mentions, approval requests/results, AI completion or
+failure, and document-scan results. Each notification has persistent read
+state and a dedupe key. Users can read and mark only their own notifications,
+including Viewers. The header bell polls the unread count; Step 7 does not add
+WebSockets, browser push, SMS, or a mobile application.
+
+Celery Beat periodically evaluates open task due dates for due-soon, due, and
+limited overdue reminders. Local notification-email jobs use the deterministic
+fake adapter and record a simulated result without contacting an email
+provider. No real notification email is sent. A production email provider,
+credentials, delivery adapter, suppression/bounce handling, and operating
+policy still require client selection and staging validation.
+
+New workspaces save the browser-detected IANA timezone during onboarding.
+Organizations migrated from earlier steps default to `UTC`. Until a dedicated
+workspace-settings screen is added, an Owner can change the timezone with
+`PATCH /api/organizations/` and a body such as
+`{"timezone_name": "America/New_York"}`.
+
 ## Development architecture
 
 ```text
@@ -234,6 +278,15 @@ unsafe requests must first obtain a CSRF token and send it as `X-CSRFToken`.
 | `POST` | `/api/ai-analyses/{id}/retry/` | Create an idempotent retry version |
 | `POST` | `/api/ai-analyses/{id}/cancel/` | Safely cancel active analysis work |
 | `GET` | `/api/ai-analyses/usage/` | Read organization monthly run and estimated-cost usage |
+| `GET`, `POST` | `/api/tasks/` | Filter workspace tasks or create an opportunity task |
+| `GET`, `PUT`, `PATCH`, `DELETE` | `/api/tasks/{id}/` | Read or update one task; customer deletion is always blocked and audited |
+| `GET`, `POST` | `/api/comments/` | List one opportunity/task thread or add a plain-text comment |
+| `GET`, `PUT`, `PATCH`, `DELETE` | `/api/comments/{id}/` | Read or author-edit one comment; customer deletion is always blocked and audited |
+| `GET` | `/api/notifications/` | List only the caller's persistent notifications |
+| `GET` | `/api/notifications/{id}/` | Read one caller-owned notification |
+| `POST` | `/api/notifications/{id}/read/` | Mark one caller-owned notification read |
+| `POST` | `/api/notifications/mark-all-read/` | Mark all of the caller's notifications read |
+| `GET` | `/api/notifications/unread-count/` | Return the caller's unread notification count |
 | `GET`, `POST` | `/api/documents/` | List document versions or upload an opportunity/stage file |
 | `GET` | `/api/documents/{id}/` | Read one persistent document and scan-job state |
 | `POST` | `/api/documents/{id}/replace/` | Add an immutable replacement version using a file-only multipart body |
@@ -248,7 +301,10 @@ cancel analysis runs; Viewers have read-only analysis access. These rules are
 enforced by the API, and organization-scoped querysets prevent callers from
 selecting another workspace's records by ID. Owners and Team Members can
 upload, replace, and archive documents. Viewers have read-only document
-history and can download only versions the server has marked clean.
+history and can download only versions the server has marked clean. Owners and
+Team Members can create and update tasks and comments; Viewers can inspect
+them. A comment can be edited only by its original author. Every role can read
+and mark only notifications addressed to its own user account.
 
 ## Prerequisites
 
@@ -397,7 +453,7 @@ python backend/manage.py runserver 127.0.0.1:8000
 
 Django's development server is not suitable for production hosting.
 
-## Celery worker and cleanup scheduler
+## Celery worker and scheduler
 
 Start these only after PostgreSQL and Redis are healthy and Django migrations
 have been applied. Keep Django, the worker, the scheduler, and React in
@@ -411,9 +467,9 @@ Set-Location backend
 ..\.venv\Scripts\celery.exe -A config worker --loglevel=INFO --pool=solo
 ```
 
-In another PowerShell terminal, start the scheduler that periodically removes
-expired terminal job records in bounded batches and cleans expired Celery
-result payloads:
+In another PowerShell terminal, start the scheduler that processes task due
+reminders, removes expired terminal job records in bounded batches, and cleans
+expired Celery result payloads:
 
 ```powershell
 Set-Location backend
@@ -539,6 +595,32 @@ Document staging limitations and release gates:
   content headers, tenant isolation, audit completeness, and backup/restore
   before customer files are accepted.
 
+## Manual Step 7 collaboration review
+
+1. Start PostgreSQL, Redis, Django, the Celery worker, Celery Beat, and React
+   using the commands above.
+2. Sign in as an Owner, open an opportunity, select **Collaboration**, and
+   create a task with an active assignee, stage, priority, and local due time.
+   Confirm the drawer names the workspace timezone and the saved time displays
+   correctly.
+3. Edit, complete, reopen, and filter the task. Refresh the browser and sign
+   out/in; confirm the task and its state remain.
+4. Create one opportunity comment and one task-thread comment. Confirm the
+   author can edit each, another Team Member cannot edit them, and neither a
+   task nor comment offers a customer delete control.
+5. Sign in as a Viewer. Confirm tasks and comments are visible while create,
+   edit, assignment, completion, and comment-composer controls are absent.
+6. Assign a task to another active member, then sign in as that member.
+   Confirm the bell shows a persistent assignment notification and that
+   marking one or all notifications read survives refresh.
+7. Create a nonterminal task due within 24 hours. For a shorter local review,
+   set `TASK_REMINDER_INTERVAL_SECONDS=60` in the private `.env` and restart
+   Celery Beat. Confirm the worker creates one deduplicated due-soon
+   notification and does not duplicate it on the next scheduler pass.
+8. With `NOTIFICATION_EMAIL_ENABLED=true`, inspect the related transactional
+   email job in Django admin. Confirm it reaches a simulated terminal state
+   through `DeterministicFakeEmailAdapter` and that no real email is delivered.
+
 ## Frontend setup and run
 
 In a second terminal at the repository root:
@@ -572,8 +654,11 @@ They do not read or modify the development PostgreSQL database. They also use
 Celery's in-memory broker and result backend with eager execution, so automated
 tests do not require Redis or a running worker. AI-analysis tests use the
 deterministic fake provider, and document tests use temporary private storage
-with the deterministic fake scanner. They never require external provider or
-object-storage credentials and do not modify the normal local storage root.
+with the deterministic fake scanner. Collaboration tests exercise timezone
+validation, tenant isolation, roles, task/comment immutability, notification
+deduplication, due reminders, and simulated email jobs. They never require
+external provider, email, or object-storage credentials and do not modify the
+normal local storage root.
 
 PostgreSQL integration validation is a required release gate before production
 launch. The approval migrations, legacy-opportunity reset, row-lock behavior,
@@ -603,7 +688,10 @@ separately verify the real API, CSRF enforcement, permissions, persistence
 rules, and two-workspace isolation.
 The browser document scenarios mock Django's multipart, scan-state, version,
 archive, and protected-download contract; they do not run a real malware
-engine.
+engine. Collaboration scenarios mock persistent tasks, opportunity/task
+comments, recipient-only notifications, refresh behavior, keyboard focus, and
+mobile/tablet layouts; backend tests independently enforce the real
+organization and recipient boundaries.
 
 Windows:
 
@@ -658,6 +746,9 @@ web server.
 | `DEFAULT_FROM_EMAIL` | Sender displayed on generated application email |
 | `EMAIL_VERIFICATION_MAX_AGE_SECONDS` | Email-verification token lifetime |
 | `PASSWORD_RESET_MAX_AGE_SECONDS` | Password-reset token lifetime |
+| `NOTIFICATION_EMAIL_ENABLED` | Enables server-side notification-email jobs; the local adapter only simulates delivery |
+| `NOTIFICATION_EMAIL_ADAPTER_CLASS` | Dotted path to the reviewed server-side notification-email adapter |
+| `TASK_REMINDER_INTERVAL_SECONDS` | Celery Beat interval for evaluating due-soon, due, and overdue task reminders |
 | `REDIS_PORT` | Host port mapped to the local Redis container |
 | `CELERY_BROKER_URL` | Redis-compatible broker URL used to enqueue jobs |
 | `CELERY_RESULT_BACKEND` | Redis-compatible backend for short-lived Celery task results |
@@ -702,6 +793,8 @@ approved email provider.
 
 Development uses Django's console email backend. Verification and password
 reset messages are printed to the Django terminal; no external email is sent.
+Step 7 notification-email jobs use a separate deterministic adapter that marks
+delivery simulated and sends nothing.
 SMTP or transactional-email credentials are intentionally absent from the
 template. Provider-specific variables will be introduced only after the client
 selects and provisions an email service.
@@ -741,6 +834,19 @@ not verify PostgreSQL connectivity.
 - On Windows, confirm the worker uses `--pool=solo`.
 - Review `docker compose logs redis` and the Celery worker output.
 - Restart Django, the worker, and the scheduler after changing queue settings.
+
+### Task reminders or notification-email jobs do not run
+
+- Confirm both the Celery worker and exactly one Celery Beat scheduler are
+  running with the same database and broker settings as Django.
+- Confirm the task has a timezone-aware due date, is not completed/cancelled,
+  and has an active assignee or active creator membership.
+- Confirm `TASK_REMINDER_INTERVAL_SECONDS` is a positive integer and restart
+  Celery Beat after changing it.
+- Confirm `NOTIFICATION_EMAIL_ENABLED` is true when testing email jobs. The
+  committed adapter records simulated delivery only and never sends email.
+- Review the recipient's notification and related safe job state in Django
+  admin; never expose raw worker exceptions or email-provider responses.
 
 ### Analysis remains queued or does not show a result
 

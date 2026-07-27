@@ -3,8 +3,12 @@ import {
   AlertTriangle,
   Archive,
   ArrowLeft,
+  Bell,
   Building2,
+  CalendarClock,
   Check,
+  CheckCircle2,
+  CircleDot,
   ChevronRight,
   Download,
   Eye,
@@ -14,10 +18,12 @@ import {
   HardHat,
   Home,
   Landmark,
+  ListTodo,
   Loader2,
   LogOut,
   Mail,
   MapPin,
+  MessageSquare,
   Pencil,
   Plus,
   RefreshCcw,
@@ -27,6 +33,7 @@ import {
   Store,
   TrendingUp,
   Upload,
+  UserRound,
   X,
 } from "lucide-react";
 import {
@@ -34,22 +41,33 @@ import {
   api,
   approveStageApproval,
   archiveDocument,
+  createComment,
   createAiAnalysis,
   createFinancialScenario,
+  createTask,
   downloadDocument,
   fieldErrors,
   financialScenarioAction,
   getAiAnalysis,
   getAiAnalysisUsage,
   getDocument,
+  getUnreadNotificationCount,
   listAiAnalyses,
   listDocuments,
   listFinancialScenarios,
+  listComments,
+  listMemberships,
+  listNotifications,
+  listTasks,
+  markAllNotificationsRead,
+  markNotificationRead,
   rejectStageApproval,
   replaceDocument,
   submitStageApproval,
   uploadDocument,
+  updateComment,
   updateFinancialScenario,
+  updateTask,
 } from "./api.js";
 
 const AI_VERIFICATION_NOTICE =
@@ -963,6 +981,259 @@ function fileSize(bytes) {
   return `${(value / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+const TASK_STATUSES = [
+  ["open", "Open"],
+  ["in_progress", "In progress"],
+  ["blocked", "Blocked"],
+  ["completed", "Completed"],
+  ["cancelled", "Cancelled"],
+];
+
+const TASK_PRIORITIES = [
+  ["low", "Low"],
+  ["normal", "Normal"],
+  ["high", "High"],
+  ["urgent", "Urgent"],
+];
+
+function normalizeMembership(payload) {
+  const source = unwrap(payload, "membership") || {};
+  const user = source.user || {};
+  const name = [user.first_name, user.last_name].filter(Boolean).join(" ");
+  return {
+    id: source.id ?? source.uuid,
+    userId: user.id ?? user.uuid ?? null,
+    email: user.email || source.user_email || "",
+    name: name || user.email || "Workspace member",
+    role: source.role || "",
+    roleLabel: source.role_label || roleLabel(source.role),
+    isActive:
+      source.is_active !== false &&
+      source.active !== false &&
+      user.is_active !== false,
+  };
+}
+
+function membershipList(payload) {
+  const source = Array.isArray(payload)
+    ? payload
+    : payload?.results ||
+      payload?.memberships ||
+      payload?.data?.results ||
+      payload?.data ||
+      [];
+  return Array.isArray(source)
+    ? source.map(normalizeMembership).filter((membership) => membership.id)
+    : [];
+}
+
+function normalizeTask(payload) {
+  const source = unwrap(payload, "task") || {};
+  const statusValue = String(source.status || "open").toLowerCase();
+  const priorityValue = String(source.priority || "normal").toLowerCase();
+  return {
+    id: source.id ?? source.uuid,
+    opportunity: source.opportunity ?? source.opportunity_id,
+    stageRecord: source.stage_record ?? source.stage_record_id ?? null,
+    title: source.title || "Untitled task",
+    description: source.description || "",
+    status: statusValue,
+    statusLabel:
+      source.status_label ||
+      TASK_STATUSES.find(([value]) => value === statusValue)?.[1] ||
+      statusValue,
+    priority: priorityValue,
+    priorityLabel:
+      source.priority_label ||
+      TASK_PRIORITIES.find(([value]) => value === priorityValue)?.[1] ||
+      priorityValue,
+    createdBy: source.created_by ?? source.created_by_id ?? null,
+    createdByEmail: source.created_by_email || "",
+    createdByName:
+      source.created_by_name || source.created_by_email || "Workspace member",
+    assignee: source.assignee ?? source.assignee_id ?? null,
+    assigneeEmail: source.assignee_email || "",
+    assigneeName:
+      source.assignee_name || source.assignee_email || "Unassigned",
+    dueAt: source.due_at ?? null,
+    dueAtLocal: source.due_at_local ?? null,
+    workspaceTimezone:
+      source.workspace_timezone || source.timezone_name || "UTC",
+    completedAt: source.completed_at ?? null,
+    isOverdue: Boolean(source.is_overdue),
+    createdAt: source.created_at ?? null,
+    updatedAt: source.updated_at ?? null,
+    allowedActions: Array.isArray(source.allowed_actions)
+      ? source.allowed_actions.map((action) => String(action).toLowerCase())
+      : [],
+  };
+}
+
+function taskList(payload) {
+  const source = Array.isArray(payload)
+    ? payload
+    : payload?.results ||
+      payload?.tasks ||
+      payload?.data?.results ||
+      payload?.data ||
+      [];
+  return Array.isArray(source)
+    ? source.map(normalizeTask).filter((task) => task.id)
+    : [];
+}
+
+function normalizeComment(payload) {
+  const source = unwrap(payload, "comment") || {};
+  return {
+    id: source.id ?? source.uuid,
+    opportunity: source.opportunity ?? source.opportunity_id ?? null,
+    task: source.task ?? source.task_id ?? null,
+    body: source.body || "",
+    author: source.author ?? source.author_id ?? null,
+    authorEmail: source.author_email || "",
+    authorName:
+      source.author_name || source.author_email || "Workspace member",
+    createdAt: source.created_at ?? null,
+    updatedAt: source.updated_at ?? null,
+    editedAt: source.edited_at ?? null,
+    isEdited: Boolean(source.is_edited),
+    allowedActions: Array.isArray(source.allowed_actions)
+      ? source.allowed_actions.map((action) => String(action).toLowerCase())
+      : [],
+  };
+}
+
+function commentList(payload) {
+  const source = Array.isArray(payload)
+    ? payload
+    : payload?.results ||
+      payload?.comments ||
+      payload?.data?.results ||
+      payload?.data ||
+      [];
+  return Array.isArray(source)
+    ? source.map(normalizeComment).filter((comment) => comment.id)
+    : [];
+}
+
+function normalizeNotification(payload) {
+  const source = unwrap(payload, "notification") || {};
+  return {
+    id: source.id ?? source.uuid,
+    type: String(source.notification_type || "").toLowerCase(),
+    typeLabel:
+      source.notification_type_label ||
+      source.type_label ||
+      "Workspace update",
+    title: source.title || "Workspace update",
+    message: source.message || "",
+    relatedResourceType: source.related_resource_type || "",
+    relatedResourceId: source.related_resource_id || "",
+    isRead: Boolean(source.is_read || source.read_at),
+    readAt: source.read_at ?? null,
+    createdAt: source.created_at ?? null,
+    allowedActions: Array.isArray(source.allowed_actions)
+      ? source.allowed_actions.map((action) => String(action).toLowerCase())
+      : [],
+  };
+}
+
+function notificationList(payload) {
+  const source = Array.isArray(payload)
+    ? payload
+    : payload?.results ||
+      payload?.notifications ||
+      payload?.data?.results ||
+      payload?.data ||
+      [];
+  return Array.isArray(source)
+    ? source.map(normalizeNotification).filter((item) => item.id)
+    : [];
+}
+
+function timezoneName(organization, fallback = "UTC") {
+  return (
+    organization?.timezone_name ||
+    organization?.timezone ||
+    fallback ||
+    "UTC"
+  );
+}
+
+function datePartsInTimezone(value, timezone) {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: timezone || "UTC",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(date);
+    return Object.fromEntries(
+      parts
+        .filter((part) => part.type !== "literal")
+        .map((part) => [part.type, part.value]),
+    );
+  } catch {
+    return datePartsInTimezone(date, "UTC");
+  }
+}
+
+function dueInputValue(value, timezone) {
+  if (!value) return "";
+  const parts = datePartsInTimezone(value, timezone);
+  if (!parts) return "";
+  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
+}
+
+function dueInputToUtc(value, timezone) {
+  const match = String(value || "").match(
+    /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/,
+  );
+  if (!match) return value ? null : "";
+  const target = Date.UTC(
+    Number(match[1]),
+    Number(match[2]) - 1,
+    Number(match[3]),
+    Number(match[4]),
+    Number(match[5]),
+  );
+  let candidate = target;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const parts = datePartsInTimezone(new Date(candidate), timezone);
+    if (!parts) return null;
+    const represented = Date.UTC(
+      Number(parts.year),
+      Number(parts.month) - 1,
+      Number(parts.day),
+      Number(parts.hour),
+      Number(parts.minute),
+    );
+    candidate += target - represented;
+  }
+  const roundTrip = dueInputValue(new Date(candidate), timezone);
+  return roundTrip === value ? new Date(candidate).toISOString() : null;
+}
+
+function formatZonedDateTime(value, timezone) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  try {
+    return new Intl.DateTimeFormat("en-US", {
+      timeZone: timezone || "UTC",
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(date);
+  } catch {
+    return formatDateTime(value);
+  }
+}
+
 function aiIdempotencyKey(opportunityId, action) {
   const suffix =
     globalThis.crypto?.randomUUID?.() ||
@@ -1699,7 +1970,11 @@ function OrganizationOnboarding({ session, onComplete }) {
     try {
       await api("/api/organizations/", {
         method: "POST",
-        body: { name: name.trim() },
+        body: {
+          name: name.trim(),
+          timezone_name:
+            Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+        },
       });
       await onComplete();
     } catch (requestError) {
@@ -2056,7 +2331,10 @@ function DashboardHeader({ session, onLogout }) {
         </div>
       </div>
       <div className="account-summary">
-        <div>
+        <NotificationCenter
+          timezone={timezoneName(session.organization)}
+        />
+        <div className="account-identity">
           <strong>
             {session.user?.first_name ||
               session.user?.name ||
@@ -2070,6 +2348,288 @@ function DashboardHeader({ session, onLogout }) {
         </button>
       </div>
     </header>
+  );
+}
+
+function NotificationCenter({ timezone = "UTC" }) {
+  const [open, setOpen] = useState(false);
+  const [notifications, setNotifications] = useState([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [status, setStatus] = useState("idle");
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState("");
+  const containerRef = useRef(null);
+  const triggerRef = useRef(null);
+  const panelRef = useRef(null);
+  const closeButtonRef = useRef(null);
+
+  const closeNotifications = () => {
+    setOpen(false);
+    window.requestAnimationFrame(() => triggerRef.current?.focus());
+  };
+
+  const loadUnreadCount = async () => {
+    try {
+      const payload = await getUnreadNotificationCount();
+      setUnreadCount(
+        Math.max(
+          0,
+          finiteValue(
+            payload?.unread_count ??
+              payload?.count ??
+              payload?.data?.unread_count,
+            0,
+          ),
+        ),
+      );
+    } catch {
+      // The full notification panel exposes retry feedback when opened.
+    }
+  };
+
+  const loadNotifications = async () => {
+    setStatus("loading");
+    setError("");
+    try {
+      const payload = await listNotifications();
+      const saved = notificationList(payload);
+      setNotifications(saved);
+      setUnreadCount(saved.filter((item) => !item.isRead).length);
+      setStatus("ready");
+    } catch (requestError) {
+      setError(requestError.message);
+      setStatus("error");
+    }
+  };
+
+  useEffect(() => {
+    loadUnreadCount();
+    const refresh = () => loadUnreadCount();
+    const timer = window.setInterval(refresh, 60000);
+    window.addEventListener("buildsight:notifications-changed", refresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener(
+        "buildsight:notifications-changed",
+        refresh,
+      );
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    loadNotifications();
+    window.requestAnimationFrame(() => closeButtonRef.current?.focus());
+    const closeFromOutside = (event) => {
+      if (!containerRef.current?.contains(event.target)) {
+        closeNotifications();
+      }
+    };
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeNotifications();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const focusable = [
+        ...(panelRef.current?.querySelectorAll(
+          'button:not([disabled]), [href]:not([aria-disabled="true"]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ) || []),
+      ];
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("mousedown", closeFromOutside);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", closeFromOutside);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [open]);
+
+  const markRead = async (notification) => {
+    if (
+      notification.isRead ||
+      pending ||
+      !notification.allowedActions.includes("mark_read")
+    )
+      return;
+    setPending(notification.id);
+    setError("");
+    try {
+      const payload = await markNotificationRead(notification.id);
+      const updated = normalizeNotification(payload);
+      setNotifications((current) =>
+        current.map((item) =>
+          item.id === updated.id ? updated : item,
+        ),
+      );
+      setUnreadCount((current) => Math.max(0, current - 1));
+      window.requestAnimationFrame(() => closeButtonRef.current?.focus());
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setPending("");
+    }
+  };
+
+  const markAllRead = async () => {
+    if (!unreadCount || pending) return;
+    setPending("all");
+    setError("");
+    try {
+      await markAllNotificationsRead();
+      setNotifications((current) =>
+        current.map((item) => ({
+          ...item,
+          isRead: true,
+          allowedActions: item.allowedActions.filter(
+            (action) => action !== "mark_read",
+          ),
+        })),
+      );
+      setUnreadCount(0);
+      window.requestAnimationFrame(() => closeButtonRef.current?.focus());
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setPending("");
+    }
+  };
+
+  return (
+    <div className="notification-center" ref={containerRef}>
+      <button
+        ref={triggerRef}
+        className="icon-button notification-trigger"
+        type="button"
+        onClick={() => {
+          if (open) closeNotifications();
+          else setOpen(true);
+        }}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-label={`Notifications${unreadCount ? `, ${unreadCount} unread` : ""}`}
+      >
+        <Bell size={16} />
+        {unreadCount > 0 && (
+          <span className="notification-count mono" aria-hidden="true">
+            {unreadCount > 99 ? "99+" : unreadCount}
+          </span>
+        )}
+      </button>
+      {open && (
+        <section
+          ref={panelRef}
+          className="notification-popover ui"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Notifications"
+        >
+          <header>
+            <div>
+              <div className="card-eyebrow mono">WORKSPACE UPDATES</div>
+              <h2 className="disp">Notifications</h2>
+            </div>
+            <div className="notification-header-actions">
+              <button
+                className="text-button"
+                type="button"
+                onClick={markAllRead}
+                disabled={!unreadCount || Boolean(pending)}
+              >
+                {pending === "all" && (
+                  <Loader2 className="spinner" size={14} />
+                )}
+                Mark all read
+              </button>
+              <button
+                ref={closeButtonRef}
+                className="dialog-close"
+                type="button"
+                onClick={closeNotifications}
+                aria-label="Close notifications"
+              >
+                <X size={15} />
+              </button>
+            </div>
+          </header>
+          <FormError message={error} />
+          <div className="notification-list bs-scroll">
+            {status === "loading" ? (
+              <div className="notification-empty">
+                <Loader2 className="spinner" size={18} />
+                Loading notifications
+              </div>
+            ) : status === "error" ? (
+              <button
+                className="secondary-button"
+                type="button"
+                onClick={loadNotifications}
+              >
+                Try again
+              </button>
+            ) : notifications.length === 0 ? (
+              <div className="notification-empty">
+                <Bell size={20} />
+                <span>No notifications yet.</span>
+              </div>
+            ) : (
+              notifications.map((notification) => (
+                <article
+                  key={notification.id}
+                  className={`notification-item ${
+                    notification.isRead ? "read" : "unread"
+                  }`}
+                >
+                  <span className="notification-dot" aria-hidden="true" />
+                  <div>
+                    <span className="mono">
+                      {notification.typeLabel.toUpperCase()}
+                    </span>
+                    <strong>{notification.title}</strong>
+                    {notification.message && (
+                      <p>{notification.message}</p>
+                    )}
+                    <time dateTime={notification.createdAt || undefined}>
+                      {formatZonedDateTime(
+                        notification.createdAt,
+                        timezone,
+                      ) || "Time unavailable"}
+                    </time>
+                  </div>
+                  {!notification.isRead &&
+                    notification.allowedActions.includes("mark_read") && (
+                      <button
+                        className="notification-read-button"
+                        type="button"
+                        onClick={() => markRead(notification)}
+                        disabled={Boolean(pending)}
+                        aria-label={`Mark ${notification.title} as read`}
+                      >
+                        {pending === notification.id ? (
+                          <Loader2 className="spinner" size={14} />
+                        ) : (
+                          <Check size={14} />
+                        )}
+                      </button>
+                    )}
+                </article>
+              ))
+            )}
+          </div>
+        </section>
+      )}
+    </div>
   );
 }
 
@@ -2423,6 +2983,7 @@ function OpportunityWorkspace({
   const [pendingAction, setPendingAction] = useState("");
   const [decisionDialog, setDecisionDialog] = useState(null);
   const [documentsOpen, setDocumentsOpen] = useState(false);
+  const [collaborationOpen, setCollaborationOpen] = useState(false);
   const [error, setError] = useState("");
   const mainRef = useRef(null);
 
@@ -2643,6 +3204,7 @@ function OpportunityWorkspace({
             <div className="topbar-title">{active.label}</div>
           </div>
           <div className="topbar-actions">
+            <NotificationCenter timezone={timezoneName(organization)} />
             <div className="deal-chip" aria-label="Active opportunity">
               <div className="deal-chip-name">{record.name}</div>
               <div className="deal-chip-detail">
@@ -2650,6 +3212,15 @@ function OpportunityWorkspace({
                 {record.parcelNumber || "No parcel number"}
               </div>
             </div>
+            <button
+              className="icon-button opportunity-collaboration-button"
+              type="button"
+              onClick={() => setCollaborationOpen(true)}
+              aria-label="Open opportunity collaboration"
+            >
+              <ListTodo size={15} />
+              <span>Collaboration</span>
+            </button>
             <button
               className="icon-button opportunity-documents-button"
               type="button"
@@ -2758,6 +3329,16 @@ function OpportunityWorkspace({
           stageRecord={selectedStageRecord}
           readOnly={readOnly}
           onClose={() => setDocumentsOpen(false)}
+        />
+      )}
+      {collaborationOpen && (
+        <CollaborationDrawer
+          opportunity={record}
+          stageRecord={selectedStageRecord}
+          organization={organization}
+          user={user}
+          readOnly={readOnly}
+          onClose={() => setCollaborationOpen(false)}
         />
       )}
       {decisionDialog && (
@@ -5018,6 +5599,935 @@ function ApprovalDecisionDialog({
   );
 }
 
+function emptyTaskValues(stageRecord = null) {
+  return {
+    title: "",
+    description: "",
+    status: "open",
+    priority: "normal",
+    assignee: "",
+    dueAt: "",
+    stageRecord: stageRecord?.id || "",
+  };
+}
+
+function CollaborationDrawer({
+  opportunity,
+  stageRecord,
+  organization,
+  user,
+  readOnly,
+  onClose,
+}) {
+  const [tab, setTab] = useState("tasks");
+  const [tasks, setTasks] = useState([]);
+  const [memberships, setMemberships] = useState([]);
+  const [comments, setComments] = useState([]);
+  const [loadState, setLoadState] = useState("loading");
+  const [commentState, setCommentState] = useState("idle");
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState("");
+  const [taskFilter, setTaskFilter] = useState("open");
+  const [taskForm, setTaskForm] = useState(null);
+  const [taskValues, setTaskValues] = useState(() =>
+    emptyTaskValues(stageRecord),
+  );
+  const [selectedTask, setSelectedTask] = useState(null);
+  const [commentBody, setCommentBody] = useState("");
+  const [editingComment, setEditingComment] = useState(null);
+  const [editCommentBody, setEditCommentBody] = useState("");
+  const closeButtonRef = useRef(null);
+  const drawerRef = useRef(null);
+  const timezone = timezoneName(organization);
+  const currentMembership = memberships.find(
+    (membership) => membership.userId === user?.id,
+  );
+
+  const mergeTask = (next) => {
+    setTasks((current) => {
+      const without = current.filter((task) => task.id !== next.id);
+      return [next, ...without].sort((left, right) => {
+        const leftTime = Date.parse(left.updatedAt || left.createdAt || "") || 0;
+        const rightTime =
+          Date.parse(right.updatedAt || right.createdAt || "") || 0;
+        return rightTime - leftTime;
+      });
+    });
+    setSelectedTask((current) =>
+      current?.id === next.id ? next : current,
+    );
+  };
+
+  const loadCollaboration = async ({ quiet = false } = {}) => {
+    if (!quiet) setLoadState("loading");
+    setError("");
+    try {
+      const [taskPayload, membershipPayload] = await Promise.all([
+        listTasks({ opportunity: opportunity.id }),
+        listMemberships(),
+      ]);
+      setTasks(taskList(taskPayload));
+      setMemberships(membershipList(membershipPayload));
+      setLoadState("ready");
+    } catch (requestError) {
+      setError(requestError.message);
+      if (!quiet) setLoadState("error");
+    }
+  };
+
+  const loadDiscussion = async () => {
+    setCommentState("loading");
+    setError("");
+    try {
+      const payload = await listComments(
+        selectedTask
+          ? { task: selectedTask.id }
+          : { opportunity: opportunity.id },
+      );
+      setComments(commentList(payload));
+      setCommentState("ready");
+    } catch (requestError) {
+      setError(requestError.message);
+      setCommentState("error");
+    }
+  };
+
+  useEffect(() => {
+    loadCollaboration();
+  }, [opportunity.id]);
+
+  useEffect(() => {
+    if (tab === "discussion") loadDiscussion();
+  }, [tab, selectedTask?.id, opportunity.id]);
+
+  useEffect(() => {
+    const previouslyFocused = document.activeElement;
+    closeButtonRef.current?.focus();
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const focusable = [
+        ...drawerRef.current.querySelectorAll(
+          'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href]:not([aria-disabled="true"])',
+        ),
+      ];
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      previouslyFocused?.focus?.();
+    };
+  }, [onClose]);
+
+  const openNewTask = () => {
+    setTaskValues(emptyTaskValues(stageRecord));
+    setTaskForm("new");
+    setError("");
+  };
+
+  const openTaskEdit = (task) => {
+    setTaskValues({
+      title: task.title,
+      description: task.description,
+      status: task.status,
+      priority: task.priority,
+      assignee: task.assignee || "",
+      dueAt: dueInputValue(task.dueAt, task.workspaceTimezone || timezone),
+      stageRecord: task.stageRecord || "",
+    });
+    setTaskForm(task.id);
+    setError("");
+  };
+
+  const saveTask = async (event) => {
+    event.preventDefault();
+    if (readOnly || pending) return;
+    const title = taskValues.title.trim();
+    if (!title) {
+      setError("Enter a task title.");
+      return;
+    }
+    const dueAt = dueInputToUtc(taskValues.dueAt, timezone);
+    if (taskValues.dueAt && !dueAt) {
+      setError(
+        `Choose a valid local due time in ${timezone}.`,
+      );
+      return;
+    }
+    const values = {
+      title,
+      description: taskValues.description.trim(),
+      status: taskValues.status,
+      priority: taskValues.priority,
+      assignee: taskValues.assignee || null,
+      due_at: dueAt || null,
+      stage_record: taskValues.stageRecord || null,
+    };
+    setPending(taskForm === "new" ? "create-task" : `edit:${taskForm}`);
+    setError("");
+    try {
+      const payload =
+        taskForm === "new"
+          ? await createTask({
+              ...values,
+              opportunity: opportunity.id,
+            })
+          : await updateTask(taskForm, values);
+      mergeTask(normalizeTask(payload));
+      setTaskForm(null);
+      setTaskValues(emptyTaskValues(stageRecord));
+      window.dispatchEvent(
+        new Event("buildsight:notifications-changed"),
+      );
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setPending("");
+    }
+  };
+
+  const changeTaskStatus = async (task, nextStatus) => {
+    if (
+      readOnly ||
+      pending ||
+      !task.allowedActions.includes("edit")
+    )
+      return;
+    setPending(`status:${task.id}`);
+    setError("");
+    try {
+      const payload = await updateTask(task.id, { status: nextStatus });
+      mergeTask(normalizeTask(payload));
+      window.dispatchEvent(
+        new Event("buildsight:notifications-changed"),
+      );
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setPending("");
+    }
+  };
+
+  const openTaskDiscussion = (task) => {
+    setSelectedTask(task);
+    setComments([]);
+    setCommentBody("");
+    setEditingComment(null);
+    setTab("discussion");
+  };
+
+  const submitComment = async (event) => {
+    event.preventDefault();
+    if (readOnly || pending || !commentBody.trim()) return;
+    setPending("comment");
+    setError("");
+    try {
+      const payload = await createComment({
+        ...(selectedTask
+          ? { task: selectedTask.id }
+          : { opportunity: opportunity.id }),
+        body: commentBody.trim(),
+      });
+      const created = normalizeComment(payload);
+      setComments((current) => [...current, created]);
+      setCommentBody("");
+      window.dispatchEvent(
+        new Event("buildsight:notifications-changed"),
+      );
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setPending("");
+    }
+  };
+
+  const saveCommentEdit = async (event) => {
+    event.preventDefault();
+    if (!editingComment || pending || !editCommentBody.trim()) return;
+    setPending(`comment:${editingComment.id}`);
+    setError("");
+    try {
+      const payload = await updateComment(
+        editingComment.id,
+        editCommentBody.trim(),
+      );
+      const updated = normalizeComment(payload);
+      setComments((current) =>
+        current.map((comment) =>
+          comment.id === updated.id ? updated : comment,
+        ),
+      );
+      setEditingComment(null);
+      setEditCommentBody("");
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setPending("");
+    }
+  };
+
+  const visibleTasks = tasks.filter((task) => {
+    if (taskFilter === "all") return true;
+    if (taskFilter === "mine") {
+      return Boolean(
+        currentMembership && task.assignee === currentMembership.id,
+      );
+    }
+    if (taskFilter === "overdue") return task.isOverdue;
+    if (taskFilter === "upcoming") {
+      return Boolean(
+        task.dueAt &&
+          !task.isOverdue &&
+          !["completed", "cancelled"].includes(task.status) &&
+          Date.parse(task.dueAt) >= Date.now(),
+      );
+    }
+    return !["completed", "cancelled"].includes(task.status);
+  });
+
+  return (
+    <div
+      className="collaboration-drawer-backdrop"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <section
+        ref={drawerRef}
+        className="collaboration-drawer ui"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="collaboration-drawer-title"
+      >
+        <header className="collaboration-drawer-header">
+          <div>
+            <div className="card-eyebrow mono">OPPORTUNITY TEAMWORK</div>
+            <h1 id="collaboration-drawer-title" className="disp">
+              Collaboration
+            </h1>
+            <p>
+              {opportunity.name} · due times shown in {timezone}
+            </p>
+          </div>
+          <button
+            ref={closeButtonRef}
+            className="dialog-close"
+            type="button"
+            onClick={onClose}
+            aria-label="Close collaboration"
+          >
+            <X size={17} />
+          </button>
+        </header>
+
+        <div className="collaboration-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "tasks"}
+            className={tab === "tasks" ? "active" : ""}
+            onClick={() => setTab("tasks")}
+          >
+            <ListTodo size={16} /> Tasks
+            <span>{tasks.length}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "discussion"}
+            className={tab === "discussion" ? "active" : ""}
+            onClick={() => {
+              setSelectedTask(null);
+              setTab("discussion");
+            }}
+          >
+            <MessageSquare size={16} /> Discussion
+          </button>
+        </div>
+
+        <FormError message={error} />
+
+        <div className="collaboration-drawer-content bs-scroll">
+          {tab === "tasks" ? (
+            <>
+              <div className="task-toolbar">
+                <div
+                  className="task-filter-group"
+                  role="group"
+                  aria-label="Filter tasks"
+                >
+                  {[
+                    ["open", "Open"],
+                    ["mine", "Mine"],
+                    ["upcoming", "Upcoming"],
+                    ["overdue", "Overdue"],
+                    ["all", "All"],
+                  ].map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      className={taskFilter === value ? "active" : ""}
+                      aria-pressed={taskFilter === value}
+                      onClick={() => setTaskFilter(value)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {!readOnly && !taskForm && (
+                  <button
+                    className="primary-button"
+                    type="button"
+                    onClick={openNewTask}
+                  >
+                    <Plus size={15} /> New task
+                  </button>
+                )}
+              </div>
+
+              {taskForm && !readOnly && (
+                <TaskEditor
+                  values={taskValues}
+                  setValues={setTaskValues}
+                  memberships={memberships}
+                  stages={opportunity.stages}
+                  timezone={timezone}
+                  editing={taskForm !== "new"}
+                  pending={Boolean(pending)}
+                  onSubmit={saveTask}
+                  onCancel={() => {
+                    setTaskForm(null);
+                    setError("");
+                  }}
+                />
+              )}
+
+              {loadState === "loading" ? (
+                <div className="collaboration-empty">
+                  <Loader2 className="spinner" size={20} />
+                  <span>Loading saved tasks</span>
+                </div>
+              ) : loadState === "error" ? (
+                <div className="collaboration-empty">
+                  <AlertTriangle size={20} />
+                  <button
+                    className="secondary-button"
+                    type="button"
+                    onClick={() => loadCollaboration()}
+                  >
+                    Try again
+                  </button>
+                </div>
+              ) : visibleTasks.length === 0 ? (
+                <div className="collaboration-empty">
+                  <CheckCircle2 size={23} />
+                  <div>
+                    <strong>No matching tasks</strong>
+                    <span>
+                      {taskFilter === "open"
+                        ? "There are no open tasks for this opportunity."
+                        : "Choose another filter or add a task."}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <div className="task-list">
+                  {visibleTasks.map((task) => (
+                    <TaskCard
+                      key={task.id}
+                      task={task}
+                      opportunity={opportunity}
+                      timezone={timezone}
+                      readOnly={readOnly}
+                      pending={pending}
+                      onEdit={openTaskEdit}
+                      onStatus={changeTaskStatus}
+                      onDiscussion={openTaskDiscussion}
+                    />
+                  ))}
+                </div>
+              )}
+            </>
+          ) : (
+            <DiscussionPanel
+              opportunity={opportunity}
+              selectedTask={selectedTask}
+              comments={comments}
+              loadState={commentState}
+              readOnly={readOnly}
+              pending={pending}
+              body={commentBody}
+              setBody={setCommentBody}
+              editingComment={editingComment}
+              editBody={editCommentBody}
+              setEditBody={setEditCommentBody}
+              timezone={timezone}
+              onBack={() => {
+                setSelectedTask(null);
+                setComments([]);
+                setEditingComment(null);
+              }}
+              onRetry={loadDiscussion}
+              onSubmit={submitComment}
+              onStartEdit={(comment) => {
+                setEditingComment(comment);
+                setEditCommentBody(comment.body);
+              }}
+              onCancelEdit={() => {
+                setEditingComment(null);
+                setEditCommentBody("");
+              }}
+              onSaveEdit={saveCommentEdit}
+            />
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function TaskEditor({
+  values,
+  setValues,
+  memberships,
+  stages,
+  timezone,
+  editing,
+  pending,
+  onSubmit,
+  onCancel,
+}) {
+  const update = (field) => (event) =>
+    setValues((current) => ({
+      ...current,
+      [field]: event.target.value,
+    }));
+
+  return (
+    <form className="task-editor" onSubmit={onSubmit}>
+      <header>
+        <div>
+          <div className="card-eyebrow mono">
+            {editing ? "EDIT SAVED TASK" : "NEW TASK"}
+          </div>
+          <h2 className="disp">
+            {editing ? "Update task" : "Coordinate the next action"}
+          </h2>
+        </div>
+        <button
+          className="dialog-close"
+          type="button"
+          onClick={onCancel}
+          aria-label="Close task editor"
+          disabled={pending}
+        >
+          <X size={15} />
+        </button>
+      </header>
+      <label className="text-input full-span">
+        <span className="field-label">TASK TITLE</span>
+        <input
+          value={values.title}
+          onChange={update("title")}
+          maxLength="200"
+          required
+          autoFocus
+        />
+      </label>
+      <label className="text-input full-span">
+        <span className="field-label">DESCRIPTION</span>
+        <textarea
+          rows="3"
+          value={values.description}
+          onChange={update("description")}
+          maxLength="5000"
+          placeholder="Add the result, context, or dependency the team needs."
+        />
+      </label>
+      <div className="task-editor-grid">
+        <label className="text-input">
+          <span className="field-label">STATUS</span>
+          <select value={values.status} onChange={update("status")}>
+            {TASK_STATUSES.map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="text-input">
+          <span className="field-label">PRIORITY</span>
+          <select value={values.priority} onChange={update("priority")}>
+            {TASK_PRIORITIES.map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="text-input">
+          <span className="field-label">ASSIGNEE</span>
+          <select value={values.assignee} onChange={update("assignee")}>
+            <option value="">Unassigned</option>
+            {memberships
+              .filter((membership) => membership.isActive)
+              .map((membership) => (
+              <option key={membership.id} value={membership.id}>
+                {membership.name} · {membership.roleLabel}
+              </option>
+              ))}
+          </select>
+        </label>
+        <label className="text-input">
+          <span className="field-label">WORKFLOW STAGE</span>
+          <select
+            value={values.stageRecord}
+            onChange={update("stageRecord")}
+          >
+            <option value="">Opportunity-wide</option>
+            {stages.map((stage) => (
+              <option key={stage.id} value={stage.id}>
+                {stage.sequence}. {stage.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="text-input full-span">
+          <span className="field-label">
+            DUE DATE · {timezone}
+          </span>
+          <input
+            type="datetime-local"
+            value={values.dueAt}
+            onChange={update("dueAt")}
+          />
+        </label>
+      </div>
+      <div className="task-editor-actions">
+        <button
+          className="secondary-button"
+          type="button"
+          onClick={onCancel}
+          disabled={pending}
+        >
+          Cancel
+        </button>
+        <button
+          className="primary-button"
+          type="submit"
+          disabled={pending || !values.title.trim()}
+        >
+          {pending && <Loader2 className="spinner" size={15} />}
+          {editing ? "Save task" : "Create task"}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function TaskCard({
+  task,
+  opportunity,
+  timezone,
+  readOnly,
+  pending,
+  onEdit,
+  onStatus,
+  onDiscussion,
+}) {
+  const canEdit = !readOnly && task.allowedActions.includes("edit");
+  const completed = task.status === "completed";
+  const stage = opportunity.stages.find(
+    (item) => item.id === task.stageRecord,
+  );
+
+  return (
+    <article
+      className={`task-card priority-${task.priority} ${
+        task.isOverdue ? "overdue" : ""
+      }`}
+      data-testid={`task-${task.id}`}
+    >
+      <header>
+        <span className={`task-status status-${task.status}`}>
+          {completed ? <CheckCircle2 size={14} /> : <CircleDot size={14} />}
+          {task.statusLabel}
+        </span>
+        <span className={`task-priority priority-${task.priority}`}>
+          {task.priorityLabel}
+        </span>
+      </header>
+      <h2>{task.title}</h2>
+      {task.description && <p>{task.description}</p>}
+      <dl className="task-meta">
+        <div>
+          <dt>
+            <UserRound size={13} /> Assignee
+          </dt>
+          <dd>{task.assigneeName}</dd>
+        </div>
+        <div>
+          <dt>
+            <ListTodo size={13} /> Scope
+          </dt>
+          <dd>
+            {stage
+              ? `Stage ${stage.sequence} · ${stage.name}`
+              : "Opportunity-wide"}
+          </dd>
+        </div>
+        <div className={task.isOverdue ? "overdue" : ""}>
+          <dt>
+            <CalendarClock size={13} /> Due
+          </dt>
+          <dd>
+            {task.dueAt
+              ? formatZonedDateTime(
+                  task.dueAt,
+                  task.workspaceTimezone || timezone,
+                )
+              : "No due date"}
+            {task.isOverdue ? " · Overdue" : ""}
+          </dd>
+        </div>
+      </dl>
+      <div className="task-card-actions">
+        <button
+          className="secondary-button"
+          type="button"
+          onClick={() => onDiscussion(task)}
+          disabled={Boolean(pending)}
+        >
+          <MessageSquare size={14} /> Discussion
+        </button>
+        {canEdit && (
+          <>
+            <button
+              className="secondary-button"
+              type="button"
+              onClick={() => onEdit(task)}
+              disabled={Boolean(pending)}
+              aria-label={`Edit ${task.title}`}
+            >
+              <Pencil size={14} /> Edit
+            </button>
+            <button
+              className="primary-button"
+              type="button"
+              onClick={() =>
+                onStatus(task, completed ? "open" : "completed")
+              }
+              disabled={Boolean(pending)}
+            >
+              {pending === `status:${task.id}` ? (
+                <Loader2 className="spinner" size={14} />
+              ) : completed ? (
+                <RefreshCcw size={14} />
+              ) : (
+                <Check size={14} />
+              )}
+              {completed ? "Reopen" : "Complete"}
+            </button>
+          </>
+        )}
+      </div>
+    </article>
+  );
+}
+
+function DiscussionPanel({
+  opportunity,
+  selectedTask,
+  comments,
+  loadState,
+  readOnly,
+  pending,
+  body,
+  setBody,
+  editingComment,
+  editBody,
+  setEditBody,
+  timezone,
+  onBack,
+  onRetry,
+  onSubmit,
+  onStartEdit,
+  onCancelEdit,
+  onSaveEdit,
+}) {
+  return (
+    <section className="discussion-panel" aria-label="Discussion">
+      <header className="discussion-header">
+        <div>
+          <div className="card-eyebrow mono">
+            {selectedTask ? "TASK THREAD" : "OPPORTUNITY THREAD"}
+          </div>
+          <h2 className="disp">
+            {selectedTask ? selectedTask.title : opportunity.name}
+          </h2>
+          <p>
+            Plain-text comments are saved to the workspace audit trail.
+          </p>
+        </div>
+        {selectedTask && (
+          <button
+            className="secondary-button"
+            type="button"
+            onClick={onBack}
+          >
+            <ArrowLeft size={14} /> Opportunity discussion
+          </button>
+        )}
+      </header>
+
+      {loadState === "loading" ? (
+        <div className="collaboration-empty">
+          <Loader2 className="spinner" size={20} />
+          <span>Loading saved comments</span>
+        </div>
+      ) : loadState === "error" ? (
+        <div className="collaboration-empty">
+          <AlertTriangle size={20} />
+          <button
+            className="secondary-button"
+            type="button"
+            onClick={onRetry}
+          >
+            Try again
+          </button>
+        </div>
+      ) : comments.length === 0 ? (
+        <div className="collaboration-empty compact">
+          <MessageSquare size={22} />
+          <div>
+            <strong>No comments yet</strong>
+            <span>Start a durable discussion for this record.</span>
+          </div>
+        </div>
+      ) : (
+        <div className="comment-list">
+          {comments.map((comment) => (
+            <article
+              className="comment-card"
+              key={comment.id}
+              data-testid={`comment-${comment.id}`}
+            >
+              <header>
+                <div className="comment-avatar" aria-hidden="true">
+                  {(comment.authorName || comment.authorEmail || "?")
+                    .charAt(0)
+                    .toUpperCase()}
+                </div>
+                <div>
+                  <strong>{comment.authorName}</strong>
+                  <span>
+                    {formatZonedDateTime(comment.createdAt, timezone) ||
+                      "Time unavailable"}
+                    {comment.isEdited ? " · Edited" : ""}
+                  </span>
+                </div>
+                {comment.allowedActions.includes("edit") &&
+                  editingComment?.id !== comment.id && (
+                    <button
+                      className="text-button"
+                      type="button"
+                      onClick={() => onStartEdit(comment)}
+                      disabled={Boolean(pending)}
+                      aria-label={`Edit comment by ${comment.authorName}`}
+                    >
+                      <Pencil size={13} /> Edit
+                    </button>
+                  )}
+              </header>
+              {editingComment?.id === comment.id ? (
+                <form
+                  className="comment-edit-form"
+                  onSubmit={onSaveEdit}
+                >
+                  <textarea
+                    value={editBody}
+                    onChange={(event) => setEditBody(event.target.value)}
+                    maxLength="10000"
+                    rows="3"
+                    aria-label="Edit comment"
+                    autoFocus
+                  />
+                  <div>
+                    <button
+                      className="text-button"
+                      type="button"
+                      onClick={onCancelEdit}
+                      disabled={Boolean(pending)}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      className="primary-button"
+                      type="submit"
+                      disabled={Boolean(pending || !editBody.trim())}
+                    >
+                      {pending === `comment:${comment.id}` && (
+                        <Loader2 className="spinner" size={14} />
+                      )}
+                      Save edit
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <p>{comment.body}</p>
+              )}
+            </article>
+          ))}
+        </div>
+      )}
+
+      {!readOnly && (
+        <form className="comment-composer" onSubmit={onSubmit}>
+          <label>
+            <span className="field-label">
+              {selectedTask ? "ADD TO TASK THREAD" : "ADD COMMENT"}
+            </span>
+            <textarea
+              rows="3"
+              maxLength="10000"
+              value={body}
+              onChange={(event) => setBody(event.target.value)}
+              placeholder="Share an update, decision, question, or @mention."
+              aria-label="Comment"
+            />
+          </label>
+          <button
+            className="primary-button"
+            type="submit"
+            disabled={Boolean(pending || !body.trim())}
+          >
+            {pending === "comment" ? (
+              <Loader2 className="spinner" size={15} />
+            ) : (
+              <Send size={15} />
+            )}
+            Post comment
+          </button>
+        </form>
+      )}
+    </section>
+  );
+}
+
 function DocumentDrawer({
   opportunity,
   stageRecord,
@@ -5784,8 +7294,9 @@ function WorkspaceRail({ opportunity, selectedStage, stageRecord, role }) {
         <FileText size={16} />
         <p>
           Paid Beta analysis, financial scenarios, and private scanned
-          documents persist on the server. Billing and collaboration remain
-          outside this step.
+          documents persist on the server. Tasks, comments, and in-app
+          notifications keep the opportunity team coordinated. Billing
+          remains outside this step.
         </p>
       </div>
     </aside>

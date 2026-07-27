@@ -73,18 +73,31 @@ from .document_services import (
     open_clean_document,
     replace_document,
 )
+from .collaboration_services import (
+    CollaborationConflict,
+    create_comment,
+    create_task,
+    edit_comment,
+    reject_comment_deletion,
+    reject_task_deletion,
+    set_notification_read_state,
+    update_task,
+)
 from .models import (
     AIAnalysis,
     Approval,
     AuditEvent,
+    Comment,
     Document,
     FinancialScenario,
     Invitation,
     Job,
     Membership,
+    Notification,
     Opportunity,
     StageRecord,
     StageTransition,
+    Task,
     User,
 )
 from .permissions import (
@@ -101,6 +114,9 @@ from .serializers import (
     ApprovalApproveSerializer,
     ApprovalRejectSerializer,
     AuditEventSerializer,
+    CommentCreateSerializer,
+    CommentEditSerializer,
+    CommentSerializer,
     DocumentReplaceSerializer,
     DocumentSerializer,
     DocumentUploadSerializer,
@@ -110,9 +126,12 @@ from .serializers import (
     JobCreateSerializer,
     JobSerializer,
     MembershipSerializer,
+    NotificationSerializer,
     OpportunitySerializer,
     OrganizationSerializer,
     RegisterSerializer,
+    TaskSerializer,
+    TaskWriteSerializer,
     UserSerializer,
 )
 from .services import (
@@ -1844,6 +1863,671 @@ class DocumentViewSet(viewsets.ReadOnlyModelViewSet):
         response["Pragma"] = "no-cache"
         response["X-Content-Type-Options"] = "nosniff"
         return response
+
+
+class CollaborationTenantMixin:
+    resource_name = "collaboration"
+
+    def _membership(self):
+        membership = request_membership(self.request)
+        if not membership:
+            raise NotFound("Workspace not found.")
+        return membership
+
+    def _audit_blocked(
+        self,
+        *,
+        action,
+        object_id="unresolved",
+        reason="access_denied",
+    ):
+        membership = request_membership(self.request)
+        if not membership:
+            return
+        AuditEvent.objects.create(
+            organization=membership.organization,
+            actor=self.request.user,
+            event_type=f"{self.resource_name}.access_blocked",
+            object_type=f"core.{self.resource_name}",
+            object_id=str(object_id or "unresolved")[:100],
+            description=f"Blocked {self.resource_name} {action} request.",
+            metadata={
+                "action": str(action)[:100],
+                "reason": str(reason)[:100],
+            },
+        )
+
+    def _ensure_mutator(self, *, action, object_id="unresolved"):
+        membership = self._membership()
+        if membership.role == Membership.Role.VIEWER:
+            self._audit_blocked(
+                action=action,
+                object_id=object_id,
+                reason="read_only_role",
+            )
+            raise PermissionDenied("Viewer accounts have read-only access.")
+        return membership
+
+    def _tenant_lookup(
+        self,
+        queryset,
+        object_id,
+        *,
+        action,
+        reason="not_found",
+        detail=None,
+    ):
+        try:
+            return queryset.get(pk=object_id)
+        except (
+            queryset.model.DoesNotExist,
+            DjangoValidationError,
+            TypeError,
+            ValueError,
+        ):
+            self._audit_blocked(
+                action=action,
+                object_id=object_id,
+                reason=reason,
+            )
+            raise NotFound(
+                detail or f"{self.resource_name.title()} not found."
+            ) from None
+
+    @staticmethod
+    def _raise_validation(error):
+        if hasattr(error, "message_dict"):
+            raise serializers.ValidationError(error.message_dict) from None
+        raise serializers.ValidationError(error.messages) from None
+
+    @staticmethod
+    def _conflict_response(conflict):
+        return Response(
+            {
+                "code": conflict.code,
+                "detail": conflict.message,
+                "status": status.HTTP_409_CONFLICT,
+            },
+            status=status.HTTP_409_CONFLICT,
+        )
+
+
+class TaskViewSet(CollaborationTenantMixin, viewsets.ReadOnlyModelViewSet):
+    resource_name = "task"
+    serializer_class = TaskSerializer
+    permission_classes = [IsAuthenticated, VerifiedUser, HasWorkspace]
+    http_method_names = [
+        "get",
+        "post",
+        "put",
+        "patch",
+        "delete",
+        "head",
+        "options",
+    ]
+
+    def _base_queryset(self):
+        membership = self._membership()
+        return Task.objects.filter(
+            organization=membership.organization,
+        ).select_related(
+            "organization",
+            "opportunity",
+            "stage_record",
+            "created_by",
+            "assignee",
+            "assignee__user",
+        )
+
+    def _opportunity(self, object_id, *, action):
+        membership = self._membership()
+        return self._tenant_lookup(
+            Opportunity.objects.filter(organization=membership.organization),
+            object_id,
+            action=action,
+            reason="opportunity_not_found",
+            detail="Opportunity not found.",
+        )
+
+    def _stage_record(self, object_id, opportunity, *, action):
+        if object_id is None:
+            return None
+        return self._tenant_lookup(
+            StageRecord.objects.filter(opportunity=opportunity),
+            object_id,
+            action=action,
+            reason="stage_not_found",
+            detail="Workflow stage not found.",
+        )
+
+    def _assignee(self, object_id, *, action):
+        if object_id is None:
+            return None
+        membership = self._membership()
+        return self._tenant_lookup(
+            Membership.objects.filter(
+                organization=membership.organization,
+                user__is_active=True,
+            ).select_related("user"),
+            object_id,
+            action=action,
+            reason="invalid_assignee",
+            detail="Active workspace member not found.",
+        )
+
+    def get_queryset(self):
+        queryset = self._base_queryset()
+        params = self.request.query_params
+
+        opportunity_id = params.get("opportunity")
+        opportunity = None
+        if opportunity_id:
+            opportunity = self._opportunity(opportunity_id, action="list")
+            queryset = queryset.filter(opportunity=opportunity)
+
+        stage_id = params.get("stage_record")
+        if stage_id:
+            membership = self._membership()
+            stage = self._tenant_lookup(
+                StageRecord.objects.filter(
+                    opportunity__organization=membership.organization,
+                ),
+                stage_id,
+                action="list",
+                reason="stage_not_found",
+                detail="Workflow stage not found.",
+            )
+            if opportunity and stage.opportunity_id != opportunity.pk:
+                self._audit_blocked(
+                    action="list",
+                    object_id=stage_id,
+                    reason="stage_opportunity_mismatch",
+                )
+                raise NotFound("Workflow stage not found.")
+            queryset = queryset.filter(stage_record=stage)
+
+        task_status = params.get("status")
+        if task_status:
+            if task_status not in Task.Status.values:
+                self._audit_blocked(action="list", reason="invalid_status")
+                raise serializers.ValidationError(
+                    {"status": "Select a valid task status."}
+                )
+            queryset = queryset.filter(status=task_status)
+
+        priority = params.get("priority")
+        if priority:
+            if priority not in Task.Priority.values:
+                self._audit_blocked(action="list", reason="invalid_priority")
+                raise serializers.ValidationError(
+                    {"priority": "Select a valid task priority."}
+                )
+            queryset = queryset.filter(priority=priority)
+
+        assignee_id = params.get("assignee")
+        if assignee_id:
+            assignee = self._assignee(assignee_id, action="list")
+            queryset = queryset.filter(assignee=assignee)
+
+        overdue = params.get("overdue")
+        if overdue:
+            normalized = overdue.lower()
+            if normalized not in {"true", "false"}:
+                self._audit_blocked(action="list", reason="invalid_overdue_filter")
+                raise serializers.ValidationError(
+                    {"overdue": "Use true or false."}
+                )
+            overdue_queryset = queryset.filter(
+                due_at__lt=timezone.now(),
+            ).exclude(
+                status__in=[Task.Status.COMPLETED, Task.Status.CANCELLED],
+            )
+            if normalized == "true":
+                queryset = overdue_queryset
+            else:
+                queryset = queryset.exclude(pk__in=overdue_queryset.values("pk"))
+
+        due_filter = params.get("due")
+        if due_filter:
+            if due_filter != "upcoming":
+                self._audit_blocked(action="list", reason="invalid_due_filter")
+                raise serializers.ValidationError(
+                    {"due": "Use upcoming or omit this filter."}
+                )
+            queryset = queryset.filter(
+                due_at__gte=timezone.now(),
+            ).exclude(
+                status__in=[Task.Status.COMPLETED, Task.Status.CANCELLED],
+            )
+        return queryset
+
+    def get_object(self):
+        task = self._tenant_lookup(
+            self._base_queryset(),
+            self.kwargs.get(self.lookup_field),
+            action=getattr(self, "action", "retrieve"),
+        )
+        self.check_object_permissions(self.request, task)
+        return task
+
+    def _response(self, task, *, status_code=status.HTTP_200_OK):
+        task = self._base_queryset().get(pk=task.pk)
+        return Response(
+            TaskSerializer(
+                task,
+                context={"request": self.request},
+            ).data,
+            status=status_code,
+        )
+
+    def create(self, request, *args, **kwargs):
+        membership = self._ensure_mutator(action="create")
+        request_serializer = TaskWriteSerializer(data=request.data)
+        request_serializer.is_valid(raise_exception=True)
+        values = dict(request_serializer.validated_data)
+        opportunity_id = values.pop("opportunity", None)
+        if not opportunity_id:
+            raise serializers.ValidationError(
+                {"opportunity": "This field is required."}
+            )
+        opportunity = self._opportunity(opportunity_id, action="create")
+        stage = self._stage_record(
+            values.pop("stage_record", None),
+            opportunity,
+            action="create",
+        )
+        assignee = self._assignee(
+            values.pop("assignee", None),
+            action="assign",
+        )
+        if "title" not in values:
+            raise serializers.ValidationError({"title": "This field is required."})
+        try:
+            task = create_task(
+                organization=membership.organization,
+                opportunity=opportunity,
+                stage_record=stage,
+                assignee=assignee,
+                actor=request.user,
+                **values,
+            )
+        except DjangoPermissionDenied:
+            self._audit_blocked(action="create", reason="access_denied")
+            raise PermissionDenied("Task access was denied.") from None
+        except DjangoValidationError as error:
+            self._raise_validation(error)
+        except CollaborationConflict as conflict:
+            return self._conflict_response(conflict)
+        return self._response(task, status_code=status.HTTP_201_CREATED)
+
+    def update(self, request, *args, **kwargs):
+        task = self.get_object()
+        self._ensure_mutator(action="update", object_id=task.pk)
+        request_serializer = TaskWriteSerializer(
+            data=request.data,
+            partial=kwargs.get("partial", False),
+        )
+        request_serializer.is_valid(raise_exception=True)
+        changes = dict(request_serializer.validated_data)
+        opportunity_id = changes.pop("opportunity", None)
+        if opportunity_id and opportunity_id != task.opportunity_id:
+            self._audit_blocked(
+                action="update",
+                object_id=task.pk,
+                reason="immutable_opportunity",
+            )
+            raise serializers.ValidationError(
+                {"opportunity": "A task cannot be moved to another opportunity."}
+            )
+        if "stage_record" in changes:
+            changes["stage_record"] = self._stage_record(
+                changes["stage_record"],
+                task.opportunity,
+                action="update",
+            )
+        if "assignee" in changes:
+            changes["assignee"] = self._assignee(
+                changes["assignee"],
+                action="assign",
+            )
+        try:
+            updated = update_task(
+                task=task,
+                actor=request.user,
+                changes=changes,
+            )
+        except DjangoPermissionDenied:
+            self._audit_blocked(
+                action="update",
+                object_id=task.pk,
+                reason="access_denied",
+            )
+            raise PermissionDenied("Task access was denied.") from None
+        except DjangoValidationError as error:
+            self._raise_validation(error)
+        except CollaborationConflict as conflict:
+            return self._conflict_response(conflict)
+        return self._response(updated)
+
+    def partial_update(self, request, *args, **kwargs):
+        kwargs["partial"] = True
+        return self.update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        task = self.get_object()
+        self._ensure_mutator(action="delete", object_id=task.pk)
+        try:
+            reject_task_deletion(task=task, actor=request.user)
+        except DjangoPermissionDenied:
+            self._audit_blocked(
+                action="delete",
+                object_id=task.pk,
+                reason="access_denied",
+            )
+            raise PermissionDenied("Task access was denied.") from None
+        except CollaborationConflict as conflict:
+            return self._conflict_response(conflict)
+        return Response(
+            {
+                "code": "task_deletion_not_allowed",
+                "detail": "Tasks cannot be deleted through customer controls.",
+                "status": status.HTTP_409_CONFLICT,
+            },
+            status=status.HTTP_409_CONFLICT,
+        )
+
+
+class CommentViewSet(CollaborationTenantMixin, viewsets.ReadOnlyModelViewSet):
+    resource_name = "comment"
+    serializer_class = CommentSerializer
+    permission_classes = [IsAuthenticated, VerifiedUser, HasWorkspace]
+    http_method_names = [
+        "get",
+        "post",
+        "put",
+        "patch",
+        "delete",
+        "head",
+        "options",
+    ]
+
+    def _base_queryset(self):
+        membership = self._membership()
+        return Comment.objects.filter(
+            organization=membership.organization,
+        ).select_related(
+            "organization",
+            "opportunity",
+            "task",
+            "task__opportunity",
+            "author",
+        )
+
+    def _opportunity(self, object_id, *, action):
+        membership = self._membership()
+        return self._tenant_lookup(
+            Opportunity.objects.filter(organization=membership.organization),
+            object_id,
+            action=action,
+            reason="opportunity_not_found",
+            detail="Opportunity not found.",
+        )
+
+    def _task(self, object_id, *, action):
+        membership = self._membership()
+        return self._tenant_lookup(
+            Task.objects.filter(organization=membership.organization),
+            object_id,
+            action=action,
+            reason="task_not_found",
+            detail="Task not found.",
+        )
+
+    def get_queryset(self):
+        queryset = self._base_queryset()
+        opportunity_id = self.request.query_params.get("opportunity")
+        task_id = self.request.query_params.get("task")
+        if opportunity_id and task_id:
+            self._audit_blocked(action="list", reason="multiple_target_filters")
+            raise serializers.ValidationError(
+                "Filter by an opportunity or a task, not both."
+            )
+        if opportunity_id:
+            opportunity = self._opportunity(opportunity_id, action="list")
+            queryset = queryset.filter(opportunity=opportunity)
+        if task_id:
+            task = self._task(task_id, action="list")
+            queryset = queryset.filter(task=task)
+        return queryset
+
+    def get_object(self):
+        comment = self._tenant_lookup(
+            self._base_queryset(),
+            self.kwargs.get(self.lookup_field),
+            action=getattr(self, "action", "retrieve"),
+        )
+        self.check_object_permissions(self.request, comment)
+        return comment
+
+    def _response(self, comment, *, status_code=status.HTTP_200_OK):
+        comment = self._base_queryset().get(pk=comment.pk)
+        return Response(
+            CommentSerializer(
+                comment,
+                context={"request": self.request},
+            ).data,
+            status=status_code,
+        )
+
+    def create(self, request, *args, **kwargs):
+        membership = self._ensure_mutator(action="create")
+        request_serializer = CommentCreateSerializer(data=request.data)
+        request_serializer.is_valid(raise_exception=True)
+        values = dict(request_serializer.validated_data)
+        opportunity = (
+            self._opportunity(values.pop("opportunity"), action="create")
+            if "opportunity" in values
+            else None
+        )
+        task = (
+            self._task(values.pop("task"), action="create")
+            if "task" in values
+            else None
+        )
+        try:
+            comment = create_comment(
+                organization=membership.organization,
+                actor=request.user,
+                opportunity=opportunity,
+                task=task,
+                **values,
+            )
+        except DjangoPermissionDenied:
+            self._audit_blocked(action="create", reason="access_denied")
+            raise PermissionDenied("Comment access was denied.") from None
+        except DjangoValidationError as error:
+            self._raise_validation(error)
+        except CollaborationConflict as conflict:
+            return self._conflict_response(conflict)
+        return self._response(comment, status_code=status.HTTP_201_CREATED)
+
+    def update(self, request, *args, **kwargs):
+        comment = self.get_object()
+        self._ensure_mutator(action="update", object_id=comment.pk)
+        request_serializer = CommentEditSerializer(data=request.data)
+        request_serializer.is_valid(raise_exception=True)
+        if comment.author_id != request.user.pk:
+            self._audit_blocked(
+                action="update",
+                object_id=comment.pk,
+                reason="not_author",
+            )
+            raise PermissionDenied("Only the comment author may edit it.")
+        try:
+            edited = edit_comment(
+                comment=comment,
+                actor=request.user,
+                body=request_serializer.validated_data["body"],
+            )
+        except DjangoPermissionDenied:
+            self._audit_blocked(
+                action="update",
+                object_id=comment.pk,
+                reason="access_denied",
+            )
+            raise PermissionDenied("Comment access was denied.") from None
+        except DjangoValidationError as error:
+            self._raise_validation(error)
+        except CollaborationConflict as conflict:
+            return self._conflict_response(conflict)
+        return self._response(edited)
+
+    def partial_update(self, request, *args, **kwargs):
+        return self.update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        comment = self.get_object()
+        self._ensure_mutator(action="delete", object_id=comment.pk)
+        try:
+            reject_comment_deletion(comment=comment, actor=request.user)
+        except DjangoPermissionDenied:
+            self._audit_blocked(
+                action="delete",
+                object_id=comment.pk,
+                reason="access_denied",
+            )
+            raise PermissionDenied("Comment access was denied.") from None
+        except CollaborationConflict as conflict:
+            return self._conflict_response(conflict)
+        return Response(
+            {
+                "code": "comment_deletion_not_allowed",
+                "detail": "Comments cannot be deleted through customer controls.",
+                "status": status.HTTP_409_CONFLICT,
+            },
+            status=status.HTTP_409_CONFLICT,
+        )
+
+
+class NotificationViewSet(
+    CollaborationTenantMixin,
+    viewsets.ReadOnlyModelViewSet,
+):
+    resource_name = "notification"
+    serializer_class = NotificationSerializer
+    permission_classes = [IsAuthenticated, VerifiedUser, HasWorkspace]
+    http_method_names = ["get", "post", "head", "options"]
+
+    def _base_queryset(self):
+        membership = self._membership()
+        return Notification.objects.filter(
+            organization=membership.organization,
+            recipient=self.request.user,
+        ).select_related("organization", "recipient")
+
+    def get_queryset(self):
+        queryset = self._base_queryset()
+        unread = self.request.query_params.get("unread")
+        if unread:
+            normalized = unread.lower()
+            if normalized not in {"true", "false"}:
+                self._audit_blocked(action="list", reason="invalid_unread_filter")
+                raise serializers.ValidationError(
+                    {"unread": "Use true or false."}
+                )
+            queryset = queryset.filter(
+                read_at__isnull=normalized == "true",
+            )
+
+        notification_type = self.request.query_params.get("notification_type")
+        if notification_type:
+            if notification_type not in Notification.Type.values:
+                self._audit_blocked(
+                    action="list",
+                    reason="invalid_notification_type",
+                )
+                raise serializers.ValidationError(
+                    {
+                        "notification_type": (
+                            "Select a valid notification type."
+                        )
+                    }
+                )
+            queryset = queryset.filter(notification_type=notification_type)
+        return queryset
+
+    def get_object(self):
+        notification = self._tenant_lookup(
+            self._base_queryset(),
+            self.kwargs.get(self.lookup_field),
+            action=getattr(self, "action", "retrieve"),
+        )
+        self.check_object_permissions(self.request, notification)
+        return notification
+
+    def _response(self, notification):
+        notification = self._base_queryset().get(pk=notification.pk)
+        return Response(
+            NotificationSerializer(
+                notification,
+                context={"request": self.request},
+            ).data
+        )
+
+    @action(detail=True, methods=["post"])
+    def read(self, request, pk=None):
+        notification = self.get_object()
+        try:
+            notification = set_notification_read_state(
+                notification=notification,
+                actor=request.user,
+                is_read=True,
+            )
+        except DjangoPermissionDenied:
+            self._audit_blocked(
+                action="read",
+                object_id=notification.pk,
+                reason="access_denied",
+            )
+            raise PermissionDenied("Notification access was denied.") from None
+        except DjangoValidationError as error:
+            self._raise_validation(error)
+        except CollaborationConflict as conflict:
+            return self._conflict_response(conflict)
+        return self._response(notification)
+
+    @action(detail=False, methods=["post"], url_path="mark-all-read")
+    @transaction.atomic
+    def mark_all_read(self, request):
+        updated = 0
+        for notification in self._base_queryset().filter(read_at__isnull=True):
+            try:
+                set_notification_read_state(
+                    notification=notification,
+                    actor=request.user,
+                    is_read=True,
+                )
+            except DjangoPermissionDenied:
+                self._audit_blocked(
+                    action="mark_all_read",
+                    object_id=notification.pk,
+                    reason="access_denied",
+                )
+                raise PermissionDenied(
+                    "Notification access was denied."
+                ) from None
+            updated += 1
+        return Response({"updated": updated, "unread_count": 0})
+
+    @action(detail=False, methods=["get"], url_path="unread-count")
+    def unread_count(self, request):
+        return Response(
+            {
+                "count": self._base_queryset().filter(
+                    read_at__isnull=True,
+                ).count()
+            }
+        )
 
 
 class JobViewSet(viewsets.ReadOnlyModelViewSet):

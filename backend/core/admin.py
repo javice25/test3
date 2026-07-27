@@ -6,16 +6,19 @@ from .models import (
     AIAnalysis,
     Approval,
     AuditEvent,
+    Comment,
     Document,
     FinancialScenario,
     Invitation,
     Job,
     Membership,
+    Notification,
     Opportunity,
     Organization,
     Parcel,
     StageRecord,
     StageTransition,
+    Task,
     User,
 )
 
@@ -81,6 +84,84 @@ admin.site.register(StageRecord, ReadOnlyLifecycleAdmin)
 admin.site.register(StageTransition, ReadOnlyLifecycleAdmin)
 admin.site.register(AuditEvent, ReadOnlyLifecycleAdmin)
 admin.site.register(FinancialScenario, ReadOnlyLifecycleAdmin)
+
+
+@admin.register(Task)
+class TaskAdmin(ReadOnlyLifecycleAdmin):
+    list_display = [
+        "title",
+        "status",
+        "priority",
+        "organization",
+        "opportunity",
+        "assignee",
+        "due_at",
+        "completed_at",
+    ]
+    list_filter = ["status", "priority", "due_at", "completed_at"]
+    search_fields = [
+        "title",
+        "created_by__email",
+        "assignee__user__email",
+        "organization__name",
+        "opportunity__name",
+    ]
+    list_select_related = [
+        "organization",
+        "opportunity",
+        "assignee",
+        "assignee__user",
+    ]
+
+
+@admin.register(Comment)
+class CommentAdmin(ReadOnlyLifecycleAdmin):
+    list_display = [
+        "author",
+        "organization",
+        "opportunity",
+        "task",
+        "created_at",
+        "edited_at",
+    ]
+    search_fields = [
+        "author__email",
+        "organization__name",
+        "opportunity__name",
+        "task__title",
+    ]
+    list_select_related = [
+        "author",
+        "organization",
+        "opportunity",
+        "task",
+    ]
+
+
+@admin.register(Notification)
+class NotificationAdmin(ReadOnlyLifecycleAdmin):
+    list_display = [
+        "notification_type",
+        "recipient",
+        "organization",
+        "read_at",
+        "email_status",
+        "created_at",
+    ]
+    list_filter = [
+        "notification_type",
+        "email_status",
+        "read_at",
+        "created_at",
+    ]
+    search_fields = [
+        "recipient__email",
+        "organization__name",
+        "dedupe_key",
+        "related_resource_type",
+        "related_resource_id",
+    ]
+    list_select_related = ["recipient", "organization"]
 
 
 @admin.register(Document)
