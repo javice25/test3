@@ -1,5 +1,15 @@
 from django.http import JsonResponse
+from rest_framework import status
+from rest_framework.exceptions import APIException
 from rest_framework.views import exception_handler
+
+
+class ApprovalConflict(APIException):
+    status_code = status.HTTP_409_CONFLICT
+    default_code = "approval_conflict"
+
+    def __init__(self, code, detail):
+        super().__init__({"code": code, "detail": detail}, code=code)
 
 
 def api_exception_handler(exc, context):

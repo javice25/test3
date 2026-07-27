@@ -7,6 +7,7 @@ from django.contrib.auth.tokens import default_token_generator
 from django.core import signing
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
+from django.db.models import Prefetch
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.decorators import method_decorator
@@ -25,7 +26,19 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from .approval_services import (
+    approval_for_advance,
+    approval_material_snapshot,
+    approve_stage,
+    ensure_approval_material_current,
+    latest_requested_approval,
+    material_changed_fields,
+    reject_stage,
+    stale_material_approvals,
+    submit_stage_approval,
+)
 from .models import (
+    Approval,
     AuditEvent,
     Invitation,
     Membership,
@@ -42,6 +55,8 @@ from .permissions import (
     request_membership,
 )
 from .serializers import (
+    ApprovalApproveSerializer,
+    ApprovalRejectSerializer,
     AuditEventSerializer,
     InvitationSerializer,
     MembershipSerializer,
@@ -459,7 +474,9 @@ class AcceptInvitationView(APIView):
         if not raw_token:
             raise serializers.ValidationError({"token": "This field is required."})
         invitation = get_object_or_404(
-            Invitation.objects.select_for_update().select_related("organization"),
+            Invitation.objects.select_for_update(of=("self",)).select_related(
+                "organization"
+            ),
             token_hash=invitation_token_hash(raw_token),
         )
         if invitation.status != "pending":
@@ -506,16 +523,36 @@ class OpportunityViewSet(viewsets.ModelViewSet):
         membership = request_membership(self.request)
         if not membership:
             return Opportunity.objects.none()
+        approval_queryset = Approval.objects.select_related(
+            "requested_by",
+            "decided_by",
+            "staled_by",
+        ).order_by("-attempt", "-requested_at")
+        stage_queryset = StageRecord.objects.prefetch_related(
+            Prefetch(
+                "approvals",
+                queryset=approval_queryset,
+                to_attr="approval_history",
+            )
+        )
         queryset = (
             Opportunity.objects.filter(organization=membership.organization)
             .select_related("parcel", "created_by")
-            .prefetch_related("stages")
+            .prefetch_related(
+                Prefetch("stages", queryset=stage_queryset)
+            )
         )
+        if self.action in {"update", "partial_update"}:
+            queryset = queryset.select_for_update(of=("self",))
         if self.action == "list" and self.request.query_params.get(
             "include_archived"
         ) != "true":
             queryset = queryset.exclude(status=Opportunity.Status.ARCHIVED)
         return queryset
+
+    @transaction.atomic
+    def update(self, request, *args, **kwargs):
+        return super().update(request, *args, **kwargs)
 
     def perform_create(self, serializer):
         opportunity = serializer.save()
@@ -532,7 +569,29 @@ class OpportunityViewSet(viewsets.ModelViewSet):
             raise serializers.ValidationError(
                 {"opportunity": "Archived opportunities are read-only."}
             )
+        current_stage = StageRecord.objects.select_for_update().get(
+            opportunity=serializer.instance,
+            sequence=serializer.instance.current_stage,
+        )
+        before_snapshot = approval_material_snapshot(
+            serializer.instance,
+            current_stage,
+        )
         opportunity = serializer.save()
+        after_snapshot = approval_material_snapshot(
+            opportunity,
+            current_stage,
+        )
+        changed_fields = material_changed_fields(
+            before_snapshot,
+            after_snapshot,
+        )
+        if changed_fields:
+            stale_material_approvals(
+                opportunity,
+                actor=self.request.user,
+                changed_fields=changed_fields,
+            )
         record_audit(
             organization=opportunity.organization,
             actor=self.request.user,
@@ -562,6 +621,139 @@ class OpportunityViewSet(viewsets.ModelViewSet):
             ]
         )
 
+    def _locked_opportunity_and_stage(self, request, pk, sequence):
+        membership = request.user.membership
+        opportunity = get_object_or_404(
+            Opportunity.objects.select_for_update(of=("self",))
+            .filter(organization=membership.organization)
+            .select_related("parcel"),
+            pk=pk,
+        )
+        stage_record = get_object_or_404(
+            StageRecord.objects.select_for_update(),
+            opportunity=opportunity,
+            sequence=int(sequence),
+        )
+        return opportunity, stage_record
+
+    def _refreshed_response(self, request, opportunity):
+        refreshed = self.get_queryset().get(pk=opportunity.pk)
+        return Response(
+            OpportunitySerializer(
+                refreshed,
+                context={"request": request},
+            ).data
+        )
+
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path=r"stages/(?P<sequence>[1-9])/approval/submit",
+        permission_classes=[
+            IsAuthenticated,
+            VerifiedUser,
+            OpportunityAccess,
+        ],
+    )
+    @transaction.atomic
+    def submit_approval(self, request, pk=None, sequence=None):
+        opportunity, stage_record = self._locked_opportunity_and_stage(
+            request,
+            pk,
+            sequence,
+        )
+        submit_stage_approval(
+            opportunity,
+            stage_record,
+            actor=request.user,
+        )
+        return self._refreshed_response(request, opportunity)
+
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path=r"stages/(?P<sequence>[1-9])/approval/approve",
+        permission_classes=[
+            IsAuthenticated,
+            VerifiedUser,
+            OwnerOnly,
+        ],
+    )
+    @transaction.atomic
+    def approve_approval(self, request, pk=None, sequence=None):
+        serializer = ApprovalApproveSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        opportunity, stage_record = self._locked_opportunity_and_stage(
+            request,
+            pk,
+            sequence,
+        )
+        approval = latest_requested_approval(opportunity, stage_record)
+        if not ensure_approval_material_current(
+            approval,
+            actor=request.user,
+        ):
+            return Response(
+                {
+                    "code": "approval_stale",
+                    "detail": (
+                        "Material data changed. Submit a new approval request."
+                    ),
+                    "status": status.HTTP_409_CONFLICT,
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        approve_stage(
+            approval,
+            actor=request.user,
+            comment=serializer.validated_data["comment"],
+            confirm_self_approval=serializer.validated_data[
+                "confirm_self_approval"
+            ],
+        )
+        return self._refreshed_response(request, opportunity)
+
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path=r"stages/(?P<sequence>[1-9])/approval/reject",
+        permission_classes=[
+            IsAuthenticated,
+            VerifiedUser,
+            OwnerOnly,
+        ],
+    )
+    @transaction.atomic
+    def reject_approval(self, request, pk=None, sequence=None):
+        serializer = ApprovalRejectSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        opportunity, stage_record = self._locked_opportunity_and_stage(
+            request,
+            pk,
+            sequence,
+        )
+        approval = latest_requested_approval(opportunity, stage_record)
+        if not ensure_approval_material_current(
+            approval,
+            actor=request.user,
+        ):
+            return Response(
+                {
+                    "code": "approval_stale",
+                    "detail": (
+                        "Material data changed. Submit a new approval request."
+                    ),
+                    "status": status.HTTP_409_CONFLICT,
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        reject_stage(
+            approval,
+            actor=request.user,
+            comment=serializer.validated_data["comment"],
+        )
+        return self._refreshed_response(request, opportunity)
+
     @action(detail=True, methods=["post"])
     @transaction.atomic
     def advance(self, request, pk=None):
@@ -586,8 +778,8 @@ class OpportunityViewSet(viewsets.ModelViewSet):
             raise serializers.ValidationError(
                 {
                     "from_stage": (
-                        f"Stage {opportunity.current_stage} is the only stage "
-                        "that can advance."
+                    f"Stage {opportunity.current_stage} is the only stage "
+                    "that can advance."
                     )
                 }
             )
@@ -597,6 +789,19 @@ class OpportunityViewSet(viewsets.ModelViewSet):
         if current.status != StageRecord.Status.CURRENT:
             raise serializers.ValidationError(
                 {"from_stage": "The selected stage is not currently active."}
+            )
+        approval, approval_conflict = approval_for_advance(
+            opportunity,
+            current,
+            actor=request.user,
+        )
+        if approval_conflict:
+            return Response(
+                {
+                    **approval_conflict,
+                    "status": status.HTTP_409_CONFLICT,
+                },
+                status=status.HTTP_409_CONFLICT,
             )
         now = timezone.now()
         current.status = StageRecord.Status.COMPLETED
@@ -627,6 +832,7 @@ class OpportunityViewSet(viewsets.ModelViewSet):
             from_stage=current,
             to_stage=next_stage,
             performed_by=request.user,
+            approval=approval,
         )
         record_audit(
             organization=opportunity.organization,
@@ -640,17 +846,11 @@ class OpportunityViewSet(viewsets.ModelViewSet):
             metadata={
                 "from_stage": from_sequence,
                 "to_stage": next_stage.sequence if next_stage else None,
+                "approval_id": str(approval.pk) if approval else None,
+                "stage_key": current.key,
             },
         )
-        refreshed = (
-            Opportunity.objects.filter(pk=opportunity.pk)
-            .select_related("parcel", "created_by")
-            .prefetch_related("stages")
-            .get()
-        )
-        return Response(
-            OpportunitySerializer(refreshed, context={"request": request}).data
-        )
+        return self._refreshed_response(request, opportunity)
 
 
 class AuditEventViewSet(viewsets.ReadOnlyModelViewSet):

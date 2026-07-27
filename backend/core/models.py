@@ -330,6 +330,212 @@ class StageRecord(models.Model):
         )
 
 
+class ImmutableApprovalQuerySet(models.QuerySet):
+    def update(self, **kwargs):
+        raise ValidationError("Approval records cannot be updated in bulk.")
+
+    def delete(self):
+        raise ValidationError("Approval records cannot be deleted.")
+
+
+class Approval(models.Model):
+    class Status(models.TextChoices):
+        REQUESTED = "requested", "Requested"
+        APPROVED = "approved", "Approved"
+        REJECTED = "rejected", "Rejected"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.PROTECT,
+        related_name="approvals",
+    )
+    opportunity = models.ForeignKey(
+        Opportunity,
+        on_delete=models.PROTECT,
+        related_name="approvals",
+    )
+    stage_record = models.ForeignKey(
+        StageRecord,
+        on_delete=models.PROTECT,
+        related_name="approvals",
+    )
+    attempt = models.PositiveSmallIntegerField()
+    material_digest = models.CharField(max_length=64)
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.REQUESTED,
+    )
+    requested_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="requested_approvals",
+    )
+    requested_at = models.DateTimeField(auto_now_add=True)
+    decided_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="decided_approvals",
+    )
+    decided_at = models.DateTimeField(null=True, blank=True)
+    comment = models.TextField(blank=True)
+    self_approval_confirmed = models.BooleanField(default=False)
+    stale_at = models.DateTimeField(null=True, blank=True)
+    staled_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="staled_approvals",
+    )
+    stale_reason = models.CharField(max_length=500, blank=True)
+
+    objects = ImmutableApprovalQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["-attempt", "-requested_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["stage_record", "attempt"],
+                name="unique_stage_approval_attempt",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(attempt__gte=1),
+                name="approval_attempt_at_least_one",
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(
+                    status="rejected",
+                    comment="",
+                ),
+                name="rejected_approval_has_comment",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["organization", "opportunity", "stage_record", "-attempt"],
+                name="approval_tenant_stage_idx",
+            )
+        ]
+
+    @property
+    def effective_state(self):
+        return "stale" if self.stale_at else self.status
+
+    def save(self, *args, **kwargs):
+        if self._state.adding:
+            if self.status != self.Status.REQUESTED:
+                raise ValidationError("New approvals must begin as requested.")
+            if self.opportunity.organization_id != self.organization_id:
+                raise ValidationError(
+                    "Approval organization must match the opportunity organization."
+                )
+            if self.stage_record.opportunity_id != self.opportunity_id:
+                raise ValidationError(
+                    "Approval stage must belong to the approval opportunity."
+                )
+            if any(
+                [
+                    self.decided_at,
+                    self.decided_by_id,
+                    self.comment,
+                    self.self_approval_confirmed,
+                    self.stale_at,
+                    self.staled_by_id,
+                    self.stale_reason,
+                ]
+            ):
+                raise ValidationError(
+                    "New approvals cannot contain decision or stale metadata."
+                )
+            return super().save(*args, **kwargs)
+
+        original = type(self).objects.get(pk=self.pk)
+        immutable_submission_fields = (
+            "organization_id",
+            "opportunity_id",
+            "stage_record_id",
+            "attempt",
+            "material_digest",
+            "requested_by_id",
+            "requested_at",
+        )
+        if any(
+            getattr(self, field) != getattr(original, field)
+            for field in immutable_submission_fields
+        ):
+            raise ValidationError("Approval submission data is immutable.")
+
+        decision_fields = (
+            "status",
+            "decided_by_id",
+            "decided_at",
+            "comment",
+            "self_approval_confirmed",
+        )
+        decision_changed = any(
+            getattr(self, field) != getattr(original, field)
+            for field in decision_fields
+        )
+        stale_fields = ("stale_at", "staled_by_id", "stale_reason")
+        stale_changed = any(
+            getattr(self, field) != getattr(original, field)
+            for field in stale_fields
+        )
+
+        if decision_changed:
+            if stale_changed:
+                raise ValidationError(
+                    "An approval decision and stale metadata must be recorded "
+                    "separately."
+                )
+            if original.status != self.Status.REQUESTED or original.stale_at:
+                raise ValidationError("Approval decisions are immutable.")
+            if self.status not in {self.Status.APPROVED, self.Status.REJECTED}:
+                raise ValidationError("Approval decisions must approve or reject.")
+            if not self.decided_by_id or not self.decided_at:
+                raise ValidationError("Approval decisions require an owner and time.")
+            if self.status == self.Status.REJECTED and not self.comment.strip():
+                raise ValidationError("A rejection comment is required.")
+            if (
+                self.status == self.Status.APPROVED
+                and self.decided_by_id == self.requested_by_id
+                and not self.self_approval_confirmed
+            ):
+                raise ValidationError(
+                    "Owners must explicitly confirm approval of their own request."
+                )
+            return super().save(*args, **kwargs)
+
+        if stale_changed:
+            if original.stale_at:
+                raise ValidationError("Stale approval metadata is immutable.")
+            if original.status not in {
+                self.Status.REQUESTED,
+                self.Status.APPROVED,
+            }:
+                raise ValidationError(
+                    "Only requested or approved approvals can become stale."
+                )
+            if not self.stale_at or not self.stale_reason.strip():
+                raise ValidationError("Stale approvals require a time and reason.")
+            return super().save(*args, **kwargs)
+
+        raise ValidationError("Approval records cannot be changed.")
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Approval records cannot be deleted.")
+
+    def __str__(self):
+        return (
+            f"{self.opportunity.name}: {self.stage_record.name} "
+            f"attempt {self.attempt}"
+        )
+
+
 class StageTransition(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     organization = models.ForeignKey(
@@ -354,18 +560,19 @@ class StageTransition(models.Model):
         null=True,
         related_name="stage_transitions",
     )
+    approval = models.ForeignKey(
+        Approval,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="stage_transitions",
+    )
     reason = models.CharField(max_length=500, blank=True)
     metadata = models.JSONField(default=dict, blank=True)
     occurred_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         ordering = ["occurred_at"]
-        constraints = [
-            models.UniqueConstraint(
-                fields=["opportunity", "from_stage"],
-                name="one_forward_transition_per_stage",
-            )
-        ]
 
 
 class ImmutableAuditQuerySet(models.QuerySet):

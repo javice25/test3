@@ -1,0 +1,452 @@
+import hashlib
+import json
+from decimal import Decimal
+
+from django.db import IntegrityError
+from django.db.models import Max
+from django.utils import timezone
+from rest_framework import serializers
+
+from .exceptions import ApprovalConflict
+from .models import Approval, Opportunity, StageRecord
+from .services import record_audit
+
+APPROVAL_GATE_STAGE_KEYS = frozenset(
+    {
+        "analyze_with_ai",
+        "acquire_land",
+        "finance_project",
+        "build_homes",
+        "reinvest_profits",
+    }
+)
+
+MATERIAL_OPPORTUNITY_FIELDS = ("name", "description")
+MATERIAL_PARCEL_FIELDS = (
+    "address_line1",
+    "address_line2",
+    "city",
+    "state",
+    "postal_code",
+    "county",
+    "parcel_number",
+    "lot_size_acres",
+    "asking_price",
+    "latitude",
+    "longitude",
+    "zoning_code",
+    "notes",
+)
+
+
+def _json_value(value):
+    if isinstance(value, Decimal):
+        return format(value, "f")
+    if isinstance(value, dict):
+        return {
+            str(key): _json_value(nested)
+            for key, nested in sorted(value.items(), key=lambda item: str(item[0]))
+        }
+    if isinstance(value, (list, tuple)):
+        return [_json_value(item) for item in value]
+    return value
+
+
+def approval_material_snapshot(opportunity, stage_record):
+    parcel = opportunity.parcel
+    return {
+        "schema_version": 1,
+        "organization_id": str(opportunity.organization_id),
+        "opportunity_id": str(opportunity.pk),
+        "opportunity": {
+            field: _json_value(getattr(opportunity, field))
+            for field in MATERIAL_OPPORTUNITY_FIELDS
+        },
+        "parcel": {
+            field: _json_value(getattr(parcel, field))
+            for field in MATERIAL_PARCEL_FIELDS
+        },
+        "stage": {
+            "id": str(stage_record.pk),
+            "sequence": stage_record.sequence,
+            "key": stage_record.key,
+            "data": _json_value(stage_record.data),
+        },
+    }
+
+
+def approval_material_digest(opportunity, stage_record):
+    snapshot = approval_material_snapshot(opportunity, stage_record)
+    canonical = json.dumps(
+        snapshot,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def material_changed_fields(before, after, prefix=""):
+    if isinstance(before, dict) and isinstance(after, dict):
+        changed = []
+        for key in sorted(set(before) | set(after)):
+            path = f"{prefix}.{key}" if prefix else str(key)
+            if key not in before or key not in after:
+                changed.append(path)
+            else:
+                changed.extend(
+                    material_changed_fields(before[key], after[key], path)
+                )
+        return changed
+    return [] if before == after else [prefix]
+
+
+def stage_requires_approval(stage_record):
+    return stage_record.key in APPROVAL_GATE_STAGE_KEYS
+
+
+def latest_stage_approval(stage_record, *, for_update=False):
+    cached = getattr(stage_record, "approval_history", None)
+    if cached is not None and not for_update:
+        return cached[0] if cached else None
+    queryset = stage_record.approvals.select_related(
+        "requested_by",
+        "decided_by",
+        "staled_by",
+    )
+    if for_update:
+        queryset = queryset.select_for_update(of=("self",))
+    return queryset.order_by("-attempt", "-requested_at").first()
+
+
+def stage_approval_state(stage_record):
+    if not stage_requires_approval(stage_record):
+        return "not_required"
+    approval = latest_stage_approval(stage_record)
+    return approval.effective_state if approval else "editing"
+
+
+def ensure_current_gated_stage(opportunity, stage_record):
+    if opportunity.status != Opportunity.Status.ACTIVE:
+        raise ApprovalConflict(
+            "opportunity_not_active",
+            "Only active opportunities can use stage approvals.",
+        )
+    if (
+        opportunity.current_stage != stage_record.sequence
+        or stage_record.status != StageRecord.Status.CURRENT
+    ):
+        raise ApprovalConflict(
+            "stage_not_current",
+            "Approvals can only be used for the current stage.",
+        )
+    if not stage_requires_approval(stage_record):
+        raise ApprovalConflict(
+            "approval_not_required",
+            "This stage does not require approval.",
+        )
+
+
+def mark_approval_stale(
+    approval,
+    *,
+    actor,
+    reason,
+    changed_fields,
+    material_digest_after,
+):
+    if approval.stale_at or approval.status == Approval.Status.REJECTED:
+        return False
+    approval.stale_at = timezone.now()
+    approval.staled_by = actor
+    approval.stale_reason = reason
+    approval.save(
+        update_fields=["stale_at", "staled_by", "stale_reason"]
+    )
+    record_audit(
+        organization=approval.organization,
+        actor=actor,
+        event_type="approval.stale",
+        target=approval,
+        description=(
+            f"Approval became stale after material changes to "
+            f"{approval.stage_record.name}."
+        ),
+        metadata={
+            "approval_id": str(approval.pk),
+            "opportunity_id": str(approval.opportunity_id),
+            "stage_key": approval.stage_record.key,
+            "attempt": approval.attempt,
+            "changed_fields": changed_fields,
+            "material_digest_before": approval.material_digest,
+            "material_digest_after": material_digest_after,
+        },
+    )
+    return True
+
+
+def stale_material_approvals(
+    opportunity,
+    *,
+    actor,
+    changed_fields,
+):
+    approvals = (
+        Approval.objects.select_for_update(of=("self",))
+        .filter(
+            opportunity=opportunity,
+            stale_at__isnull=True,
+            status__in=[
+                Approval.Status.REQUESTED,
+                Approval.Status.APPROVED,
+            ],
+        )
+        .select_related("stage_record")
+    )
+    staled = []
+    for approval in approvals:
+        material_digest_after = approval_material_digest(
+            opportunity,
+            approval.stage_record,
+        )
+        if mark_approval_stale(
+            approval,
+            actor=actor,
+            reason="Material opportunity, parcel, or stage data changed.",
+            changed_fields=changed_fields,
+            material_digest_after=material_digest_after,
+        ):
+            staled.append(approval)
+    return staled
+
+
+def stale_stage_data_approvals(stage_record, *, actor, changed_fields):
+    opportunity = stage_record.opportunity
+    material_digest_after = approval_material_digest(
+        opportunity,
+        stage_record,
+    )
+    approvals = (
+        Approval.objects.select_for_update(of=("self",))
+        .filter(
+            stage_record=stage_record,
+            stale_at__isnull=True,
+            status__in=[
+                Approval.Status.REQUESTED,
+                Approval.Status.APPROVED,
+            ],
+        )
+        .select_related("stage_record")
+    )
+    return [
+        approval
+        for approval in approvals
+        if mark_approval_stale(
+            approval,
+            actor=actor,
+            reason="Material stage data changed.",
+            changed_fields=changed_fields,
+            material_digest_after=material_digest_after,
+        )
+    ]
+
+
+def submit_stage_approval(opportunity, stage_record, *, actor):
+    ensure_current_gated_stage(opportunity, stage_record)
+    latest = latest_stage_approval(stage_record, for_update=True)
+    if latest and not latest.stale_at:
+        if latest.status == Approval.Status.REQUESTED:
+            raise ApprovalConflict(
+                "approval_already_requested",
+                "An approval request is already pending for this stage.",
+            )
+        if latest.status == Approval.Status.APPROVED:
+            raise ApprovalConflict(
+                "approval_already_approved",
+                "This stage already has an effective approval.",
+            )
+
+    highest_attempt = (
+        stage_record.approvals.aggregate(value=Max("attempt"))["value"] or 0
+    )
+    try:
+        approval = Approval.objects.create(
+            organization=opportunity.organization,
+            opportunity=opportunity,
+            stage_record=stage_record,
+            attempt=highest_attempt + 1,
+            material_digest=approval_material_digest(
+                opportunity,
+                stage_record,
+            ),
+            requested_by=actor,
+        )
+    except IntegrityError as exc:
+        raise ApprovalConflict(
+            "approval_already_requested",
+            "Another approval request was submitted for this stage.",
+        ) from exc
+
+    record_audit(
+        organization=opportunity.organization,
+        actor=actor,
+        event_type="approval.requested",
+        target=approval,
+        description=f"Approval requested for {stage_record.name}.",
+        metadata={
+            "approval_id": str(approval.pk),
+            "opportunity_id": str(opportunity.pk),
+            "stage_key": stage_record.key,
+            "attempt": approval.attempt,
+        },
+    )
+    return approval
+
+
+def latest_requested_approval(opportunity, stage_record):
+    ensure_current_gated_stage(opportunity, stage_record)
+    approval = latest_stage_approval(stage_record, for_update=True)
+    if not approval:
+        raise ApprovalConflict(
+            "approval_required",
+            "Submit this stage for approval first.",
+        )
+    if approval.stale_at:
+        raise ApprovalConflict(
+            "approval_stale",
+            "This approval is stale. Submit a new approval request.",
+        )
+    if approval.status != Approval.Status.REQUESTED:
+        raise ApprovalConflict(
+            "approval_terminal",
+            "The latest approval has already been decided.",
+        )
+    return approval
+
+
+def ensure_approval_material_current(approval, *, actor):
+    current_digest = approval_material_digest(
+        approval.opportunity,
+        approval.stage_record,
+    )
+    if current_digest == approval.material_digest:
+        return True
+    mark_approval_stale(
+        approval,
+        actor=actor,
+        reason="Material data no longer matches the approval request.",
+        changed_fields=["material_digest"],
+        material_digest_after=current_digest,
+    )
+    return False
+
+
+def approve_stage(approval, *, actor, comment, confirm_self_approval):
+    is_self_approval = approval.requested_by_id == actor.id
+    if is_self_approval and not confirm_self_approval:
+        raise serializers.ValidationError(
+            {
+                "confirm_self_approval": (
+                    "Explicit confirmation is required to approve your own request."
+                )
+            }
+        )
+    approval.status = Approval.Status.APPROVED
+    approval.decided_by = actor
+    approval.decided_at = timezone.now()
+    approval.comment = comment.strip()
+    approval.self_approval_confirmed = bool(
+        is_self_approval and confirm_self_approval
+    )
+    approval.save(
+        update_fields=[
+            "status",
+            "decided_by",
+            "decided_at",
+            "comment",
+            "self_approval_confirmed",
+        ]
+    )
+    record_audit(
+        organization=approval.organization,
+        actor=actor,
+        event_type="approval.approved",
+        target=approval,
+        description=f"{approval.stage_record.name} approved.",
+        metadata={
+            "approval_id": str(approval.pk),
+            "opportunity_id": str(approval.opportunity_id),
+            "stage_key": approval.stage_record.key,
+            "attempt": approval.attempt,
+            "self_approval": is_self_approval,
+        },
+    )
+    return approval
+
+
+def reject_stage(approval, *, actor, comment):
+    comment = comment.strip()
+    if not comment:
+        raise serializers.ValidationError(
+            {"comment": "A rejection comment is required."}
+        )
+    approval.status = Approval.Status.REJECTED
+    approval.decided_by = actor
+    approval.decided_at = timezone.now()
+    approval.comment = comment
+    approval.self_approval_confirmed = False
+    approval.save(
+        update_fields=[
+            "status",
+            "decided_by",
+            "decided_at",
+            "comment",
+            "self_approval_confirmed",
+        ]
+    )
+    record_audit(
+        organization=approval.organization,
+        actor=actor,
+        event_type="approval.rejected",
+        target=approval,
+        description=f"{approval.stage_record.name} rejected.",
+        metadata={
+            "approval_id": str(approval.pk),
+            "opportunity_id": str(approval.opportunity_id),
+            "stage_key": approval.stage_record.key,
+            "attempt": approval.attempt,
+        },
+    )
+    return approval
+
+
+def approval_for_advance(opportunity, stage_record, *, actor):
+    if not stage_requires_approval(stage_record):
+        return None, None
+    approval = latest_stage_approval(stage_record, for_update=True)
+    if not approval:
+        raise ApprovalConflict(
+            "approval_required",
+            "This stage requires approval before it can advance.",
+        )
+    if approval.stale_at:
+        raise ApprovalConflict(
+            "approval_stale",
+            "This approval is stale. Submit and approve a new request.",
+        )
+    if approval.status == Approval.Status.REQUESTED:
+        raise ApprovalConflict(
+            "approval_requested",
+            "The approval request is still awaiting an owner decision.",
+        )
+    if approval.status == Approval.Status.REJECTED:
+        raise ApprovalConflict(
+            "approval_rejected",
+            "The stage was rejected. Submit and approve a new request.",
+        )
+    if not ensure_approval_material_current(approval, actor=actor):
+        return None, {
+            "code": "approval_stale",
+            "detail": "Material data changed. Submit and approve a new request.",
+        }
+    return approval, None

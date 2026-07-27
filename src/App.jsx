@@ -20,11 +20,19 @@ import {
   Plus,
   RefreshCcw,
   Search,
+  Send,
   ShieldCheck,
   Store,
   TrendingUp,
+  X,
 } from "lucide-react";
-import { api, fieldErrors } from "./api.js";
+import {
+  api,
+  approveStageApproval,
+  fieldErrors,
+  rejectStageApproval,
+  submitStageApproval,
+} from "./api.js";
 
 const STAGES = [
   { key: "find", label: "Find Land", sub: "Sourcing", Icon: MapPin },
@@ -119,6 +127,10 @@ function isViewerRole(role) {
   return ["viewer", "read_only_viewer"].includes(cleanRole(role));
 }
 
+function isOwnerRole(role) {
+  return cleanRole(role) === "owner";
+}
+
 function unwrap(payload, key) {
   if (!payload || typeof payload !== "object") return payload;
   return payload[key] ?? payload.data?.[key] ?? payload.data ?? payload;
@@ -199,14 +211,101 @@ function finiteValue(value, fallback = 0) {
   return Number.isFinite(number) ? number : fallback;
 }
 
+function normalizedApproval(stage) {
+  const source = stage?.approval || {};
+  const state = String(
+    stage?.approval_state ||
+      source.state ||
+      source.status ||
+      (stage?.requires_approval ? "editing" : "not_required"),
+  ).toLowerCase();
+
+  return {
+    id: source.id ?? null,
+    state,
+    requesterEmail:
+      source.requester_email ??
+      source.requested_by_email ??
+      source.submitted_by_email ??
+      "",
+    requestedAt:
+      source.requested_at ?? source.submitted_at ?? source.created_at ?? null,
+    deciderEmail:
+      source.decider_email ??
+      source.decided_by_email ??
+      source.reviewed_by_email ??
+      "",
+    decidedAt:
+      source.decided_at ?? source.reviewed_at ?? source.updated_at ?? null,
+    decisionComment:
+      source.decision_comment ?? source.comment ?? source.reason ?? "",
+    isSelfApproval: Boolean(source.is_self_approval),
+    selfApprovalConfirmed: Boolean(source.self_approval_confirmed),
+    staleAt: source.stale_at ?? null,
+    staleReason: source.stale_reason ?? "",
+  };
+}
+
+function normalizeStage(stage, index) {
+  const requiresApproval = Boolean(stage?.requires_approval);
+  return {
+    ...stage,
+    sequence: stageIndex(stage, index) + 1,
+    requiresApproval,
+    approvalState: String(
+      stage?.approval_state ||
+        stage?.approval?.state ||
+        stage?.approval?.status ||
+        (requiresApproval ? "editing" : "not_required"),
+    ).toLowerCase(),
+    approval: normalizedApproval(stage),
+    allowedActions: Array.isArray(stage?.allowed_actions)
+      ? stage.allowed_actions.map((action) => String(action).toLowerCase())
+      : [],
+  };
+}
+
+function stageAt(opportunity, index) {
+  return (
+    opportunity?.stages?.find((stage) => stage.sequence === index + 1) || null
+  );
+}
+
+function allows(stage, action) {
+  return Boolean(stage?.allowedActions?.includes(action));
+}
+
+const APPROVAL_STATE_LABELS = {
+  not_required: "Not required",
+  editing: "Editing",
+  requested: "Approval requested",
+  approved: "Approved",
+  rejected: "Changes requested",
+  stale: "Submission stale",
+};
+
+function approvalStateLabel(state) {
+  return APPROVAL_STATE_LABELS[state] || "Review status unavailable";
+}
+
+function isSelfApprovalForUser(approval, user) {
+  return Boolean(
+    approval?.isSelfApproval ||
+      (approval?.requesterEmail &&
+        user?.email &&
+        approval.requesterEmail.toLowerCase() === user.email.toLowerCase()),
+  );
+}
+
 function normalizeOpportunity(payload) {
   const source = unwrap(payload, "opportunity") || {};
   const parcel = source.parcel || {};
-  const stages = Array.isArray(source.stages)
+  const stageSource = Array.isArray(source.stages)
     ? source.stages
     : Array.isArray(payload?.stages)
       ? payload.stages
       : [];
+  const stages = stageSource.map(normalizeStage);
   const unlockedIndexes = stages
     .map((stage, index) => ({
       index: stageIndex(stage, index),
@@ -323,6 +422,19 @@ function formatDate(value) {
     month: "short",
     day: "numeric",
     year: "numeric",
+  }).format(date);
+}
+
+function formatDateTime(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
   }).format(date);
 }
 
@@ -1205,6 +1317,7 @@ function ProductApp({ session, onSessionChanged, onLogout }) {
         key={selected.id}
         opportunity={selected}
         organization={session.organization}
+        user={session.user}
         role={session.role}
         readOnly={readOnly}
         onBack={() => setView("list")}
@@ -1727,6 +1840,7 @@ function FormSection({ eyebrow, title, children }) {
 function OpportunityWorkspace({
   opportunity,
   organization,
+  user,
   role,
   readOnly,
   onBack,
@@ -1735,9 +1849,29 @@ function OpportunityWorkspace({
 }) {
   const [selectedStage, setSelectedStage] = useState(opportunity.currentStage);
   const [record, setRecord] = useState(opportunity);
-  const [advancing, setAdvancing] = useState(false);
+  const [pendingAction, setPendingAction] = useState("");
+  const [decisionDialog, setDecisionDialog] = useState(null);
   const [error, setError] = useState("");
   const mainRef = useRef(null);
+
+  const applyOpportunity = (payload, moveToCurrent = false) => {
+    const updated = normalizeOpportunity(payload);
+    setRecord(updated);
+    if (moveToCurrent) setSelectedStage(updated.currentStage);
+    onChanged(updated);
+    mainRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+    return updated;
+  };
+
+  const reconcileConflict = async (requestError) => {
+    if (requestError.status !== 409) return;
+    try {
+      const payload = await api(`/api/opportunities/${record.id}/`);
+      applyOpportunity(payload);
+    } catch {
+      // Preserve the original conflict message when refresh also fails.
+    }
+  };
 
   const goTo = (index) => {
     if (index > record.reachedStage) return;
@@ -1747,32 +1881,103 @@ function OpportunityWorkspace({
   };
 
   const advance = async () => {
-    if (
-      readOnly ||
-      selectedStage !== record.currentStage ||
-      record.status !== "active"
-    )
-      return;
-    setAdvancing(true);
+    const selected = stageAt(record, selectedStage);
+    if (readOnly || !allows(selected, "advance")) return;
+    setPendingAction("advance");
     setError("");
     try {
       const payload = await api(`/api/opportunities/${record.id}/advance/`, {
         method: "POST",
         body: { from_stage: selectedStage + 1 },
       });
-      const updated = normalizeOpportunity(payload);
-      setRecord(updated);
-      setSelectedStage(updated.currentStage);
-      onChanged(updated);
-      mainRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+      applyOpportunity(payload, true);
     } catch (requestError) {
       setError(requestError.message);
+      await reconcileConflict(requestError);
     } finally {
-      setAdvancing(false);
+      setPendingAction("");
+    }
+  };
+
+  const submitApproval = async () => {
+    const selected = stageAt(record, selectedStage);
+    if (readOnly || !allows(selected, "submit")) return;
+    setPendingAction("submit");
+    setError("");
+    try {
+      const payload = await submitStageApproval(
+        record.id,
+        selectedStage + 1,
+      );
+      applyOpportunity(payload);
+    } catch (requestError) {
+      setError(requestError.message);
+      await reconcileConflict(requestError);
+    } finally {
+      setPendingAction("");
+    }
+  };
+
+  const approveApproval = async ({ comment, confirmSelfApproval }) => {
+    const selected = stageAt(record, selectedStage);
+    if (
+      readOnly ||
+      !isOwnerRole(role) ||
+      !allows(selected, "approve")
+    )
+      return;
+    setPendingAction("approve");
+    setError("");
+    try {
+      const payload = await approveStageApproval(
+        record.id,
+        selectedStage + 1,
+        { comment, confirmSelfApproval },
+      );
+      applyOpportunity(payload);
+      setDecisionDialog(null);
+    } catch (requestError) {
+      setError(requestError.message);
+      if (requestError.status === 409) setDecisionDialog(null);
+      await reconcileConflict(requestError);
+    } finally {
+      setPendingAction("");
+    }
+  };
+
+  const rejectApproval = async ({ comment }) => {
+    const selected = stageAt(record, selectedStage);
+    if (
+      readOnly ||
+      !isOwnerRole(role) ||
+      !allows(selected, "reject")
+    )
+      return;
+    setPendingAction("reject");
+    setError("");
+    try {
+      const payload = await rejectStageApproval(
+        record.id,
+        selectedStage + 1,
+        { comment },
+      );
+      applyOpportunity(payload);
+      setDecisionDialog(null);
+    } catch (requestError) {
+      setError(requestError.message);
+      if (requestError.status === 409) setDecisionDialog(null);
+      await reconcileConflict(requestError);
+    } finally {
+      setPendingAction("");
     }
   };
 
   const active = STAGES[selectedStage];
+  const selectedStageRecord = stageAt(record, selectedStage);
+  const canEditParcel =
+    !readOnly &&
+    selectedStage === record.currentStage &&
+    allows(selectedStageRecord, "edit");
 
   return (
     <div className="app-shell ui">
@@ -1797,6 +2002,11 @@ function OpportunityWorkspace({
             const activeStage = index === selectedStage;
             const locked = index > record.reachedStage;
             const completed = index < record.reachedStage;
+            const workflowStage = stageAt(record, index);
+            const approvalAccessibility =
+              workflowStage?.requiresApproval && !locked
+                ? `, review status ${approvalStateLabel(workflowStage.approvalState)}`
+                : "";
             const Icon = stage.Icon;
             return (
               <div key={stage.key}>
@@ -1806,7 +2016,7 @@ function OpportunityWorkspace({
                   disabled={locked}
                   onClick={() => goTo(index)}
                   aria-current={activeStage ? "step" : undefined}
-                  aria-label={`${index + 1}. ${stage.label}${locked ? ", locked" : ""}`}
+                  aria-label={`${index + 1}. ${stage.label}${locked ? ", locked" : ""}${approvalAccessibility}`}
                 >
                   <span
                     className={`stage-icon ${activeStage ? "active" : ""} ${completed ? "done" : ""}`}
@@ -1817,7 +2027,17 @@ function OpportunityWorkspace({
                     <span className="stage-number mono">
                       {String(index + 1).padStart(2, "0")} · {stage.sub.toUpperCase()}
                     </span>
-                    <span className="stage-name">{stage.label}</span>
+                    <span className="stage-name">
+                      {stage.label}
+                      {workflowStage?.requiresApproval && !locked && (
+                        <span
+                          className={`stage-approval-dot approval-${workflowStage.approvalState}`}
+                          data-testid={`stage-${index + 1}-approval-status`}
+                          title={`Approval: ${approvalStateLabel(workflowStage.approvalState)}`}
+                          aria-hidden="true"
+                        />
+                      )}
+                    </span>
                   </span>
                 </button>
                 {index < STAGES.length - 1 && (
@@ -1853,7 +2073,7 @@ function OpportunityWorkspace({
                 {record.parcelNumber || "No parcel number"}
               </div>
             </div>
-            {!readOnly && selectedStage === 0 && (
+            {canEditParcel && (
               <button className="icon-button edit-opportunity" type="button" onClick={onEdit}>
                 <Pencil size={15} /> <span>Edit parcel</span>
               </button>
@@ -1869,7 +2089,9 @@ function OpportunityWorkspace({
                 readOnly={readOnly}
                 isCurrent={selectedStage === record.currentStage}
                 workflowComplete={record.status === "completed"}
-                advancing={advancing}
+                busy={Boolean(pendingAction)}
+                canAdvance={allows(selectedStageRecord, "advance")}
+                canEdit={canEditParcel}
                 error={error}
                 onAdvance={advance}
                 onEdit={onEdit}
@@ -1879,21 +2101,52 @@ function OpportunityWorkspace({
                 stageIndex={selectedStage}
                 opportunity={record}
                 readOnly={readOnly}
+                role={role}
+                user={user}
+                stageRecord={selectedStageRecord}
                 isCurrent={selectedStage === record.currentStage}
                 workflowComplete={record.status === "completed"}
-                advancing={advancing}
+                pendingAction={pendingAction}
                 error={error}
                 onAdvance={advance}
+                onSubmit={submitApproval}
+                onApprove={() => {
+                  setError("");
+                  setDecisionDialog("approve");
+                }}
+                onReject={() => {
+                  setError("");
+                  setDecisionDialog("reject");
+                }}
               />
             )}
           </main>
           <WorkspaceRail
             opportunity={record}
             selectedStage={selectedStage}
+            stageRecord={selectedStageRecord}
             role={role}
           />
         </div>
       </div>
+      {decisionDialog && (
+        <ApprovalDecisionDialog
+          mode={decisionDialog}
+          stage={active}
+          approval={selectedStageRecord?.approval}
+          user={user}
+          busy={Boolean(pendingAction)}
+          error={error}
+          onClose={() => {
+            if (!pendingAction) setDecisionDialog(null);
+          }}
+          onConfirm={
+            decisionDialog === "approve"
+              ? approveApproval
+              : rejectApproval
+          }
+        />
+      )}
     </div>
   );
 }
@@ -1903,7 +2156,9 @@ function FindStage({
   readOnly,
   isCurrent,
   workflowComplete,
-  advancing,
+  busy,
+  canAdvance,
+  canEdit,
   error,
   onAdvance,
   onEdit,
@@ -1956,20 +2211,27 @@ function FindStage({
         )}
       </div>
       <FormError message={error} />
-      {!readOnly && isCurrent && !workflowComplete && (
+      {!readOnly &&
+        isCurrent &&
+        !workflowComplete &&
+        (canEdit || canAdvance) && (
         <div className="stage-actions">
-          <button className="secondary-button" type="button" onClick={onEdit}>
-            <Pencil size={15} /> Edit parcel
-          </button>
-          <button
-            className="advance-button"
-            type="button"
-            onClick={onAdvance}
-            disabled={advancing}
-          >
-            {advancing && <Loader2 className="spinner" size={16} />}
-            Continue to Analyze with AI <ChevronRight size={16} />
-          </button>
+          {canEdit && (
+            <button className="secondary-button" type="button" onClick={onEdit}>
+              <Pencil size={15} /> Edit parcel
+            </button>
+          )}
+          {canAdvance && (
+            <button
+              className="advance-button"
+              type="button"
+              onClick={onAdvance}
+              disabled={busy}
+            >
+              {busy && <Loader2 className="spinner" size={16} />}
+              Continue to Analyze with AI <ChevronRight size={16} />
+            </button>
+          )}
         </div>
       )}
       {!isCurrent && <CompletedStageNotice />}
@@ -1981,11 +2243,17 @@ function PhasePlaceholder({
   stageIndex: index,
   opportunity,
   readOnly,
+  role,
+  user,
+  stageRecord,
   isCurrent,
   workflowComplete,
-  advancing,
+  pendingAction,
   error,
   onAdvance,
+  onSubmit,
+  onApprove,
+  onReject,
 }) {
   const stage = STAGES[index];
   const Icon = stage.Icon;
@@ -2000,12 +2268,12 @@ function PhasePlaceholder({
         <span className="placeholder-icon">
           <Icon size={25} />
         </span>
-        <div className="phase-tag mono">PHASE 1 FOUNDATION</div>
+        <div className="phase-tag mono">STEP 2 WORKFLOW CONTROL</div>
         <h1 className="disp">{stage.label}</h1>
         <p>
-          Detailed {stage.label.toLowerCase()} tools are intentionally outside
-          Phase 1. This screen establishes authenticated, persistent workflow
-          navigation without presenting mock production functionality.
+          {stageRecord?.requiresApproval
+            ? `Detailed ${stage.label.toLowerCase()} tools are intentionally outside this step. BuildSight records the required human approval before this stage can advance.`
+            : `Detailed ${stage.label.toLowerCase()} tools are intentionally outside this step. This ungated stage retains direct, explicit advancement.`}
         </p>
         <div className="placeholder-context">
           <span className="mono">ACTIVE OPPORTUNITY</span>
@@ -2013,15 +2281,34 @@ function PhasePlaceholder({
           <small>{opportunity.market || "Market not entered"}</small>
         </div>
       </section>
+      {stageRecord?.requiresApproval && (
+        <StageApprovalPanel
+          stage={stage}
+          stageRecord={stageRecord}
+          role={role}
+          user={user}
+          isCurrent={isCurrent}
+          readOnly={readOnly}
+          pendingAction={pendingAction}
+          onSubmit={onSubmit}
+          onApprove={onApprove}
+          onReject={onReject}
+        />
+      )}
       <FormError message={error} />
-      {!readOnly && isCurrent && !workflowComplete && (
+      {!readOnly &&
+        isCurrent &&
+        !workflowComplete &&
+        allows(stageRecord, "advance") && (
         <button
           className="advance-button"
           type="button"
           onClick={onAdvance}
-          disabled={advancing}
+          disabled={Boolean(pendingAction)}
         >
-          {advancing && <Loader2 className="spinner" size={16} />}
+          {pendingAction === "advance" && (
+            <Loader2 className="spinner" size={16} />
+          )}
           {next
             ? `Save progress and continue to ${next.label}`
             : "Complete the nine-stage workflow"}
@@ -2038,6 +2325,371 @@ function PhasePlaceholder({
           </span>
         </div>
       )}
+    </div>
+  );
+}
+
+function StageApprovalPanel({
+  stage,
+  stageRecord,
+  role,
+  user,
+  isCurrent,
+  readOnly,
+  pendingAction,
+  onSubmit,
+  onApprove,
+  onReject,
+}) {
+  const state = stageRecord.approvalState;
+  const approval = stageRecord.approval;
+  const owner = isOwnerRole(role);
+  const requesterIsCurrentUser = isSelfApprovalForUser(approval, user);
+  const canSubmit =
+    isCurrent && !readOnly && allows(stageRecord, "submit");
+  const canApprove =
+    isCurrent && !readOnly && owner && allows(stageRecord, "approve");
+  const canReject =
+    isCurrent && !readOnly && owner && allows(stageRecord, "reject");
+  const statusCopy = {
+    editing:
+      "This stage is being prepared. Submit it when the current information is ready for review.",
+    requested: owner
+      ? "Review the submitted stage, then approve it or return it with a clear comment."
+      : "This stage is waiting for an Organization Owner to review it.",
+    approved:
+      "The approval is recorded. Advancement remains a separate, explicit action.",
+    rejected:
+      "The reviewer requested changes. Address the feedback, then resubmit this stage.",
+    stale:
+      "The underlying opportunity changed after approval. Resubmit the current version before advancing.",
+  }[state];
+
+  return (
+    <section
+      className={`approval-panel approval-panel-${state}`}
+      data-testid="approval-panel"
+      aria-labelledby={`approval-heading-${stageRecord.sequence}`}
+    >
+      <div className="approval-panel-header">
+        <div>
+          <div className="approval-kicker mono">REQUIRED HUMAN APPROVAL</div>
+          <h2
+            id={`approval-heading-${stageRecord.sequence}`}
+            className="disp"
+          >
+            Stage review
+          </h2>
+        </div>
+        <span
+          className={`approval-status approval-status-${state}`}
+          data-testid="approval-status"
+          role="status"
+        >
+          {approvalStateLabel(state)}
+        </span>
+      </div>
+      <p className="approval-copy">{statusCopy}</p>
+
+      {(approval.requesterEmail || approval.requestedAt) && (
+        <div className="approval-meta-grid">
+          <ApprovalMeta
+            label="Requested by"
+            value={approval.requesterEmail || "Unknown team member"}
+          />
+          <ApprovalMeta
+            label="Requested"
+            value={formatDateTime(approval.requestedAt) || "Time unavailable"}
+          />
+          {approval.deciderEmail && (
+            <ApprovalMeta label="Decided by" value={approval.deciderEmail} />
+          )}
+          {approval.decidedAt && (
+            <ApprovalMeta
+              label="Decision time"
+              value={formatDateTime(approval.decidedAt)}
+            />
+          )}
+        </div>
+      )}
+
+      {state === "rejected" && (
+        <div className="approval-reason" role="note">
+          <AlertTriangle size={16} />
+          <div>
+            <strong>Reviewer comment</strong>
+            <p>{approval.decisionComment || "No comment was recorded."}</p>
+          </div>
+        </div>
+      )}
+
+      {state === "approved" && approval.decisionComment && (
+        <div className="approval-reason approval-note" role="note">
+          <Check size={16} />
+          <div>
+            <strong>Approval comment</strong>
+            <p>{approval.decisionComment}</p>
+          </div>
+        </div>
+      )}
+
+      {state === "stale" && (
+        <div className="approval-reason stale-reason" role="note">
+          <RefreshCcw size={16} />
+          <div>
+            <strong>Why this submission is stale</strong>
+            <p>
+              {approval.staleReason ||
+                "Material opportunity information changed after the decision."}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {state === "approved" && requesterIsCurrentUser && (
+        <div className="self-approval-record mono">
+          {approval.selfApprovalConfirmed
+            ? "SELF-APPROVAL CONFIRMATION RECORDED"
+            : "SUBMITTED BY CURRENT USER"}
+        </div>
+      )}
+
+      {(canSubmit || canApprove || canReject) && (
+        <div className="approval-actions">
+          {canSubmit && (
+            <button
+              className="primary-button"
+              type="button"
+              onClick={onSubmit}
+              disabled={Boolean(pendingAction)}
+            >
+              {pendingAction === "submit" ? (
+                <Loader2 className="spinner" size={16} />
+              ) : (
+                <Send size={16} />
+              )}
+              {state === "rejected" || state === "stale"
+                ? `Resubmit ${stage.label} for approval`
+                : `Submit ${stage.label} for approval`}
+            </button>
+          )}
+          {canApprove && (
+            <button
+              className="primary-button"
+              type="button"
+              onClick={onApprove}
+              disabled={Boolean(pendingAction)}
+            >
+              <Check size={16} /> Approve {stage.label}
+            </button>
+          )}
+          {canReject && (
+            <button
+              className="secondary-button reject-button"
+              type="button"
+              onClick={onReject}
+              disabled={Boolean(pendingAction)}
+            >
+              <X size={16} /> Reject {stage.label}
+            </button>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function ApprovalMeta({ label, value }) {
+  return (
+    <div className="approval-meta">
+      <span className="mono">{label.toUpperCase()}</span>
+      <strong>{value}</strong>
+    </div>
+  );
+}
+
+function ApprovalDecisionDialog({
+  mode,
+  stage,
+  approval,
+  user,
+  busy,
+  error,
+  onClose,
+  onConfirm,
+}) {
+  const [comment, setComment] = useState("");
+  const [selfConfirmed, setSelfConfirmed] = useState(false);
+  const commentRef = useRef(null);
+  const dialogRef = useRef(null);
+  const isApproval = mode === "approve";
+  const requiresSelfConfirmation =
+    isApproval && isSelfApprovalForUser(approval, user);
+  const invalid =
+    busy ||
+    (!isApproval && !comment.trim()) ||
+    (requiresSelfConfirmation && !selfConfirmed);
+  const title = `${isApproval ? "Approve" : "Reject"} ${stage.label}`;
+
+  useEffect(() => {
+    const previouslyFocused = document.activeElement;
+    const appShell = dialogRef.current?.closest(".app-shell");
+    const backgroundElements = appShell
+      ? [...appShell.children].filter(
+          (element) => !element.contains(dialogRef.current),
+        )
+      : [];
+    const previousBackgroundState = backgroundElements.map((element) => ({
+      element,
+      inert: element.inert,
+      ariaHidden: element.getAttribute("aria-hidden"),
+    }));
+
+    backgroundElements.forEach((element) => {
+      element.inert = true;
+      element.setAttribute("aria-hidden", "true");
+    });
+    commentRef.current?.focus();
+
+    return () => {
+      previousBackgroundState.forEach(({ element, inert, ariaHidden }) => {
+        element.inert = inert;
+        if (ariaHidden === null) element.removeAttribute("aria-hidden");
+        else element.setAttribute("aria-hidden", ariaHidden);
+      });
+      if (previouslyFocused?.isConnected) previouslyFocused.focus();
+    };
+  }, []);
+
+  useEffect(() => {
+    const closeOnEscape = (event) => {
+      if (event.key === "Escape" && !busy) {
+        event.preventDefault();
+        onClose();
+        return;
+      }
+      if (event.key !== "Tab") return;
+
+      const focusable = [
+        ...(dialogRef.current?.querySelectorAll(
+          'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
+        ) || []),
+      ];
+      if (!focusable.length) {
+        event.preventDefault();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [busy, onClose]);
+
+  const submit = (event) => {
+    event.preventDefault();
+    if (invalid) return;
+    onConfirm({
+      comment: comment.trim(),
+      confirmSelfApproval: requiresSelfConfirmation
+        ? selfConfirmed
+        : false,
+    });
+  };
+
+  return (
+    <div className="approval-dialog-backdrop">
+      <section
+        ref={dialogRef}
+        className="approval-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="approval-dialog-title"
+      >
+        <div className="approval-dialog-header">
+          <div>
+            <div className="approval-kicker mono">
+              {isApproval ? "APPROVAL DECISION" : "CHANGES REQUESTED"}
+            </div>
+            <h2 id="approval-dialog-title" className="disp">
+              {title}
+            </h2>
+          </div>
+          <button
+            className="dialog-close"
+            type="button"
+            aria-label="Close review dialog"
+            onClick={onClose}
+            disabled={busy}
+          >
+            <X size={18} />
+          </button>
+        </div>
+        <form onSubmit={submit}>
+          <label className="text-input" htmlFor="approval-comment">
+            <span className="field-label">
+              {isApproval ? "DECISION COMMENT (OPTIONAL)" : "REJECTION COMMENT"}
+            </span>
+            <textarea
+              ref={commentRef}
+              id="approval-comment"
+              rows="4"
+              maxLength="2000"
+              required={!isApproval}
+              value={comment}
+              onChange={(event) => setComment(event.target.value)}
+              placeholder={
+                isApproval
+                  ? "Add context for the approval record"
+                  : "Explain what must change before resubmission"
+              }
+            />
+          </label>
+
+          {requiresSelfConfirmation && (
+            <label className="self-approval-confirmation">
+              <input
+                type="checkbox"
+                checked={selfConfirmed}
+                onChange={(event) => setSelfConfirmed(event.target.checked)}
+              />
+              <span>
+                <strong>
+                  I understand I am approving my own submission.
+                </strong>
+                This confirmation will be recorded in the audit history.
+              </span>
+            </label>
+          )}
+
+          <FormError message={error} />
+          <div className="approval-dialog-actions">
+            <button
+              className="secondary-button"
+              type="button"
+              onClick={onClose}
+              disabled={busy}
+            >
+              Cancel
+            </button>
+            <button
+              className={isApproval ? "primary-button" : "primary-button danger-button"}
+              type="submit"
+              disabled={invalid}
+            >
+              {busy && <Loader2 className="spinner" size={16} />}
+              {isApproval ? "Confirm approval" : "Confirm rejection"}
+            </button>
+          </div>
+        </form>
+      </section>
     </div>
   );
 }
@@ -2063,7 +2715,7 @@ function SummaryFact({ label, value }) {
   );
 }
 
-function WorkspaceRail({ opportunity, selectedStage, role }) {
+function WorkspaceRail({ opportunity, selectedStage, stageRecord, role }) {
   const progress = ((opportunity.reachedStage + 1) / STAGES.length) * 100;
   return (
     <aside className="right-rail bs-scroll" aria-label="Opportunity summary">
@@ -2107,12 +2759,32 @@ function WorkspaceRail({ opportunity, selectedStage, role }) {
         </div>
       </div>
 
+      {stageRecord?.requiresApproval && (
+        <>
+          <div className="rail-label mono rail-space">REVIEW STATUS</div>
+          <div className="rail-review-card">
+            <span
+              className={`rail-review-dot approval-${stageRecord.approvalState}`}
+            />
+            <div>
+              <strong>
+                {approvalStateLabel(stageRecord.approvalState)}
+              </strong>
+              <span>
+                {stageRecord.approvalState === "approved"
+                  ? "Ready for separate advancement"
+                  : "Human approval required for this stage"}
+              </span>
+            </div>
+          </div>
+        </>
+      )}
+
       <div className="phase-one-note">
         <FileText size={16} />
         <p>
-          Phase 1 includes secure accounts, company workspaces, saved parcels,
-          and persistent stage progress. AI, billing, documents, and
-          collaboration are intentionally not active.
+          Step 2 adds explicit approvals to required workflow stages. AI,
+          billing, documents, and collaboration remain intentionally inactive.
         </p>
       </div>
     </aside>

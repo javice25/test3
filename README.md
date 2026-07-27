@@ -293,6 +293,12 @@ Open `http://localhost:5173`. Requests beginning with `/api` are proxied to
 The test settings intentionally use an isolated in-memory SQLite database.
 They do not read or modify the development PostgreSQL database.
 
+PostgreSQL integration validation is a required release gate before production
+launch. The approval migrations, legacy-opportunity reset, row-lock behavior,
+and concurrent submission/decision/advancement paths must be exercised against
+the supported PostgreSQL version in a disposable staging database. Passing the
+SQLite test suite does not satisfy this production launch requirement.
+
 Windows:
 
 ```powershell

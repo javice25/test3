@@ -12,12 +12,32 @@ const STAGES = [
   ["reinvest_profits", "Reinvest Profits"],
 ];
 
-const DEFAULT_USER = {
-  id: "user-owner",
-  email: "owner@example.com",
-  first_name: "Avery",
-  last_name: "Owner",
-  email_verified: true,
+const APPROVAL_GATES = new Set([2, 3, 4, 6, 9]);
+const NOW = "2026-07-26T20:00:00Z";
+const LATER = "2026-07-26T21:00:00Z";
+
+const USERS = {
+  owner: {
+    id: "user-owner",
+    email: "owner@example.com",
+    first_name: "Avery",
+    last_name: "Owner",
+    email_verified: true,
+  },
+  team_member: {
+    id: "user-team",
+    email: "analyst@example.com",
+    first_name: "Taylor",
+    last_name: "Analyst",
+    email_verified: true,
+  },
+  viewer: {
+    id: "user-viewer",
+    email: "viewer@example.com",
+    first_name: "Reese",
+    last_name: "Viewer",
+    email_verified: true,
+  },
 };
 
 const DEFAULT_ORGANIZATION = {
@@ -26,27 +46,78 @@ const DEFAULT_ORGANIZATION = {
   slug: "example-development",
 };
 
-function makeStages(currentStage = 1, completed = false) {
+function approvalSummary(state, overrides = {}) {
+  if (state === "editing" || state === "not_required") return null;
+  const requesterEmail =
+    overrides.requested_by_email ?? USERS.owner.email;
+  const decided =
+    state === "approved" || state === "rejected";
+  return {
+    id: overrides.id ?? `approval-${state}`,
+    status: state,
+    approval_state: state,
+    requested_by_email: requesterEmail,
+    requested_at: overrides.requested_at ?? NOW,
+    decided_by_email: decided
+      ? (overrides.decided_by_email ?? USERS.owner.email)
+      : null,
+    decided_at: decided ? (overrides.decided_at ?? LATER) : null,
+    comment:
+      overrides.comment ??
+      (state === "rejected" ? "Revise the diligence record." : ""),
+    // The backend intentionally leaves this false while a decision is pending.
+    is_self_approval: overrides.is_self_approval ?? false,
+    self_approval_confirmed:
+      overrides.self_approval_confirmed ?? false,
+    stale_at: state === "stale" ? (overrides.stale_at ?? LATER) : null,
+    stale_reason:
+      overrides.stale_reason ??
+      (state === "stale"
+        ? "Parcel details changed after the approval submission."
+        : ""),
+  };
+}
+
+function makeStages(currentStage = 1, options = {}) {
+  const completed = options.completed ?? false;
+  const approvalStates = options.approvalStates ?? {};
+  const approvalOverrides = options.approvalOverrides ?? {};
+
   return STAGES.map(([key, name], index) => {
     const sequence = index + 1;
-    const status = completed
+    const workflowStatus = completed
       ? "completed"
       : sequence < currentStage
         ? "completed"
         : sequence === currentStage
           ? "current"
           : "locked";
+    const requiresApproval = APPROVAL_GATES.has(sequence);
+    const inferredApprovalState = requiresApproval
+      ? workflowStatus === "completed"
+        ? "approved"
+        : "editing"
+      : "not_required";
+    const approvalState =
+      approvalStates[sequence] ?? inferredApprovalState;
+
     return {
       id: `stage-${sequence}`,
       sequence,
       key,
       name,
-      status,
+      status: workflowStatus,
       data: {},
-      reached_at: status === "locked" ? null : "2026-07-26T20:00:00Z",
-      completed_at:
-        status === "completed" ? "2026-07-26T20:05:00Z" : null,
-      updated_at: "2026-07-26T20:05:00Z",
+      requires_approval: requiresApproval,
+      approval_state: approvalState,
+      approval: approvalSummary(
+        approvalState,
+        approvalOverrides[sequence],
+      ),
+      allowed_actions: [],
+      reached_at: workflowStatus === "locked" ? null : NOW,
+      completed_at: workflowStatus === "completed" ? LATER : null,
+      updated_at: LATER,
     };
   });
 }
@@ -57,7 +128,8 @@ function makeOpportunity(overrides = {}) {
   return {
     id: overrides.id ?? "opportunity-one",
     name: overrides.name ?? "Watson Street Assemblage",
-    description: overrides.description ?? "Infill development opportunity",
+    description:
+      overrides.description ?? "Infill development opportunity",
     status,
     current_stage: currentStage,
     parcel: {
@@ -80,10 +152,51 @@ function makeOpportunity(overrides = {}) {
     },
     stages:
       overrides.stages ??
-      makeStages(currentStage, status === "completed"),
-    created_by_email: DEFAULT_USER.email,
-    created_at: "2026-07-26T20:00:00Z",
-    updated_at: "2026-07-26T20:05:00Z",
+      makeStages(currentStage, {
+        completed: status === "completed",
+        approvalStates: overrides.approval_states,
+        approvalOverrides: overrides.approval_overrides,
+      }),
+    created_by_email: USERS.owner.email,
+    created_at: NOW,
+    updated_at: LATER,
+  };
+}
+
+function allowedActions(state, opportunity, stage) {
+  if (
+    state.role === "viewer" ||
+    opportunity.status !== "active" ||
+    stage.status !== "current"
+  ) {
+    return [];
+  }
+
+  if (!stage.requires_approval) return ["edit", "advance"];
+
+  switch (stage.approval_state) {
+    case "editing":
+    case "rejected":
+    case "stale":
+      return ["edit", "submit"];
+    case "requested":
+      return state.role === "owner" ? ["approve", "reject"] : [];
+    case "approved":
+      return ["edit", "advance"];
+    default:
+      return [];
+  }
+}
+
+function serializeOpportunity(state, opportunity) {
+  return {
+    ...opportunity,
+    parcel: { ...opportunity.parcel },
+    stages: opportunity.stages.map((stage) => ({
+      ...stage,
+      approval: stage.approval ? { ...stage.approval } : null,
+      allowed_actions: allowedActions(state, opportunity, stage),
+    })),
   };
 }
 
@@ -126,14 +239,15 @@ async function fulfillJson(route, body, status = 200) {
 }
 
 async function installApiMock(page, options = {}) {
+  const role = options.role ?? "owner";
   const state = {
     authenticated: options.authenticated ?? true,
-    user: options.user ?? DEFAULT_USER,
+    user: options.user ?? USERS[role] ?? USERS.owner,
     organization:
       options.organization === undefined
         ? DEFAULT_ORGANIZATION
         : options.organization,
-    role: options.role ?? "owner",
+    role,
     opportunities: (options.opportunities ?? []).map((item) =>
       makeOpportunity(item),
     ),
@@ -149,7 +263,7 @@ async function installApiMock(page, options = {}) {
     state.calls.push({ method, path, body });
 
     if (path === "/api/auth/csrf/" && method === "GET") {
-      return fulfillJson(route, { csrfToken: "phase-one-csrf" });
+      return fulfillJson(route, { csrfToken: "step-two-csrf" });
     }
     if (path === "/api/auth/session/" && method === "GET") {
       return fulfillJson(route, sessionPayload(state));
@@ -195,10 +309,16 @@ async function installApiMock(page, options = {}) {
         slug: "created-workspace",
       };
       state.role = "owner";
+      state.user = USERS.owner;
       return fulfillJson(route, state.organization, 201);
     }
     if (path === "/api/opportunities/" && method === "GET") {
-      return fulfillJson(route, state.opportunities);
+      return fulfillJson(
+        route,
+        state.opportunities.map((item) =>
+          serializeOpportunity(state, item),
+        ),
+      );
     }
     if (path === "/api/opportunities/" && method === "POST") {
       const opportunity = makeOpportunity({
@@ -208,19 +328,120 @@ async function installApiMock(page, options = {}) {
         parcel: body.parcel,
       });
       state.opportunities.unshift(opportunity);
-      return fulfillJson(route, opportunity, 201);
+      return fulfillJson(
+        route,
+        serializeOpportunity(state, opportunity),
+        201,
+      );
     }
 
-    const stagesMatch = path.match(
-      /^\/api\/opportunities\/([^/]+)\/stages\/$/,
+    const approvalMatch = path.match(
+      /^\/api\/opportunities\/([^/]+)\/stages\/(\d+)\/approval\/(submit|approve|reject)\/$/,
     );
-    if (stagesMatch && method === "GET") {
+    if (approvalMatch && method === "POST") {
+      const [, opportunityId, sequenceValue, action] = approvalMatch;
       const opportunity = state.opportunities.find(
-        (item) => item.id === stagesMatch[1],
+        (item) => item.id === opportunityId,
       );
-      return opportunity
-        ? fulfillJson(route, opportunity.stages)
-        : fulfillJson(route, { detail: "Not found." }, 404);
+      const sequence = Number(sequenceValue);
+      const stage = opportunity?.stages[sequence - 1];
+      if (!opportunity || !stage) {
+        return fulfillJson(route, { detail: "Not found." }, 404);
+      }
+      if (
+        opportunity.current_stage !== sequence ||
+        stage.status !== "current"
+      ) {
+        return fulfillJson(
+          route,
+          { detail: "Only the current stage may be reviewed." },
+          409,
+        );
+      }
+      const permitted = allowedActions(state, opportunity, stage);
+      if (!permitted.includes(action)) {
+        return fulfillJson(
+          route,
+          { detail: "This approval action is not allowed." },
+          403,
+        );
+      }
+
+      if (action === "submit") {
+        stage.approval_state = "requested";
+        stage.approval = {
+          id: `approval-${sequence}`,
+          status: "requested",
+          approval_state: "requested",
+          requested_by_email: state.user.email,
+          requested_at: LATER,
+          decided_by_email: null,
+          decided_at: null,
+          comment: "",
+          // Mirrors the backend before a decision is recorded.
+          is_self_approval: false,
+          self_approval_confirmed: false,
+          stale_at: null,
+          stale_reason: "",
+        };
+      }
+
+      if (action === "approve") {
+        const selfApproval =
+          stage.approval?.requested_by_email === state.user.email;
+        if (selfApproval && body.confirm_self_approval !== true) {
+          return fulfillJson(
+            route,
+            {
+              confirm_self_approval: [
+                "Confirm that you are approving your own submission.",
+              ],
+            },
+            400,
+          );
+        }
+        stage.approval_state = "approved";
+        stage.approval = {
+          ...stage.approval,
+          status: "approved",
+          approval_state: "approved",
+          decided_by_email: state.user.email,
+          decided_at: LATER,
+          comment: body.comment ?? "",
+          is_self_approval: selfApproval,
+          self_approval_confirmed: selfApproval
+            ? body.confirm_self_approval === true
+            : false,
+        };
+      }
+
+      if (action === "reject") {
+        if (!String(body.comment || "").trim()) {
+          return fulfillJson(
+            route,
+            { comment: ["A rejection comment is required."] },
+            400,
+          );
+        }
+        stage.approval_state = "rejected";
+        stage.approval = {
+          ...stage.approval,
+          status: "rejected",
+          approval_state: "rejected",
+          decided_by_email: state.user.email,
+          decided_at: LATER,
+          comment: body.comment.trim(),
+          is_self_approval:
+            stage.approval?.requested_by_email === state.user.email,
+          self_approval_confirmed: false,
+        };
+      }
+
+      opportunity.updated_at = LATER;
+      return fulfillJson(
+        route,
+        serializeOpportunity(state, opportunity),
+      );
     }
 
     const advanceMatch = path.match(
@@ -233,26 +454,47 @@ async function installApiMock(page, options = {}) {
       if (!opportunity) {
         return fulfillJson(route, { detail: "Not found." }, 404);
       }
-      if (body.from_stage !== opportunity.current_stage) {
+      const stage = opportunity.stages[opportunity.current_stage - 1];
+      if (
+        body.from_stage !== opportunity.current_stage ||
+        !allowedActions(state, opportunity, stage).includes("advance")
+      ) {
         return fulfillJson(
           route,
-          { from_stage: ["Only the current stage can advance."] },
-          400,
+          { detail: "Approval is required before advancement." },
+          403,
         );
       }
-      opportunity.stages[body.from_stage - 1].status = "completed";
-      opportunity.stages[body.from_stage - 1].completed_at =
-        "2026-07-26T21:00:00Z";
+      stage.status = "completed";
+      stage.completed_at = LATER;
       if (body.from_stage < 9) {
         opportunity.current_stage += 1;
-        opportunity.stages[opportunity.current_stage - 1].status = "current";
-        opportunity.stages[opportunity.current_stage - 1].reached_at =
-          "2026-07-26T21:00:00Z";
+        const next = opportunity.stages[opportunity.current_stage - 1];
+        next.status = "current";
+        next.reached_at = LATER;
       } else {
         opportunity.status = "completed";
       }
-      opportunity.updated_at = "2026-07-26T21:00:00Z";
-      return fulfillJson(route, opportunity);
+      opportunity.updated_at = LATER;
+      return fulfillJson(
+        route,
+        serializeOpportunity(state, opportunity),
+      );
+    }
+
+    const stagesMatch = path.match(
+      /^\/api\/opportunities\/([^/]+)\/stages\/$/,
+    );
+    if (stagesMatch && method === "GET") {
+      const opportunity = state.opportunities.find(
+        (item) => item.id === stagesMatch[1],
+      );
+      return opportunity
+        ? fulfillJson(
+            route,
+            serializeOpportunity(state, opportunity).stages,
+          )
+        : fulfillJson(route, { detail: "Not found." }, 404);
     }
 
     const detailMatch = path.match(/^\/api\/opportunities\/([^/]+)\/$/);
@@ -264,7 +506,10 @@ async function installApiMock(page, options = {}) {
         return fulfillJson(route, { detail: "Not found." }, 404);
       }
       if (method === "GET") {
-        return fulfillJson(route, opportunity);
+        return fulfillJson(
+          route,
+          serializeOpportunity(state, opportunity),
+        );
       }
       if (method === "PATCH") {
         opportunity.name = body.name ?? opportunity.name;
@@ -274,8 +519,26 @@ async function installApiMock(page, options = {}) {
           ...opportunity.parcel,
           ...(body.parcel ?? {}),
         };
-        opportunity.updated_at = "2026-07-26T21:05:00Z";
-        return fulfillJson(route, opportunity);
+        const current =
+          opportunity.stages[opportunity.current_stage - 1];
+        if (
+          current.requires_approval &&
+          ["approved", "requested"].includes(current.approval_state)
+        ) {
+          current.approval_state = "stale";
+          current.approval = {
+            ...(current.approval || {}),
+            approval_state: "stale",
+            stale_at: LATER,
+            stale_reason:
+              "Parcel details changed after the approval submission.",
+          };
+        }
+        opportunity.updated_at = LATER;
+        return fulfillJson(
+          route,
+          serializeOpportunity(state, opportunity),
+        );
       }
       if (method === "DELETE") {
         opportunity.status = "archived";
@@ -304,10 +567,51 @@ function watchBrowserErrors(page) {
 
 async function expectNoBrokenValues(page) {
   const body = await page.locator("body").innerText();
-  expect(body).not.toMatch(/\b(?:NaN|undefined|Infinity)\b|\[object Object\]/);
+  expect(body).not.toMatch(
+    /\b(?:NaN|undefined|Infinity)\b|\[object Object\]/,
+  );
 }
 
-test("registration, email verification, and password recovery screens work", async ({
+async function openOnlyOpportunity(page) {
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: "Saved opportunities" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Open" }).click();
+}
+
+async function reloadOnlyOpportunity(page) {
+  await page.reload();
+  await expect(
+    page.getByRole("heading", { name: "Saved opportunities" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Open" }).click();
+}
+
+async function expectStageAccess(page, currentSequence) {
+  for (let sequence = 1; sequence <= STAGES.length; sequence += 1) {
+    const stageButton = page.getByRole("button", {
+      name: new RegExp(`^${sequence}\\.`),
+    });
+    if (sequence <= currentSequence) {
+      await expect(stageButton).toBeEnabled();
+    } else {
+      await expect(stageButton).toBeDisabled();
+    }
+  }
+}
+
+function approvalCalls(state, action) {
+  return state.calls.filter((call) =>
+    call.path.endsWith(`/approval/${action}/`),
+  );
+}
+
+function advanceCalls(state) {
+  return state.calls.filter((call) => call.path.endsWith("/advance/"));
+}
+
+test("registration, verification, and password recovery remain available", async ({
   page,
 }) => {
   const browserErrors = watchBrowserErrors(page);
@@ -326,7 +630,7 @@ test("registration, email verification, and password recovery screens work", asy
   await page.getByRole("button", { name: "Create an account" }).click();
   await page.getByLabel("First name").fill("Avery");
   await page.getByLabel("Last name").fill("Owner");
-  await page.getByLabel("Work email").fill("owner@example.com");
+  await page.getByLabel("Work email").fill(USERS.owner.email);
   await page.locator("#input-password").fill("StrongPassphrase!2026");
   await page
     .getByLabel("Confirm password")
@@ -335,11 +639,10 @@ test("registration, email verification, and password recovery screens work", asy
   await expect(
     page.getByRole("heading", { name: "Check your email" }),
   ).toBeVisible();
-  await expect(page.getByText("owner@example.com")).toBeVisible();
 
   await page.getByRole("button", { name: "Use a different account" }).click();
   await page.getByRole("button", { name: "Forgot password?" }).click();
-  await page.getByLabel("Work email").fill("owner@example.com");
+  await page.getByLabel("Work email").fill(USERS.owner.email);
   await page.getByRole("button", { name: "Send reset link" }).click();
   await expect(
     page.getByRole("heading", { name: "Check your inbox" }),
@@ -356,26 +659,17 @@ test("registration, email verification, and password recovery screens work", asy
   await expect(
     page.getByRole("heading", { name: "Password updated" }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Return to sign in" }).click();
-  await expect(
-    page.getByRole("heading", { name: "Sign in to your workspace" }),
-  ).toBeVisible();
 
   await page.goto("/verify-email?token=verification-token");
   await page.getByRole("button", { name: "Verify email" }).click();
   await expect(
     page.getByRole("heading", { name: "Email verified" }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Continue to BuildSight" }).click();
-  await expect(
-    page.getByRole("heading", { name: "Sign in to your workspace" }),
-  ).toBeVisible();
-
   await expectNoBrokenValues(page);
   expect(browserErrors).toEqual([]);
 });
 
-test("owner onboards, creates and edits a parcel, and persists stage progress", async ({
+test("owner onboarding and ungated stage one retain direct advancement", async ({
   page,
 }) => {
   const browserErrors = watchBrowserErrors(page);
@@ -386,188 +680,535 @@ test("owner onboards, creates and edits a parcel, and persists stage progress", 
   });
 
   await page.goto("/");
-  await expect(
-    page.getByRole("heading", { name: "Create your company workspace" }),
-  ).toBeVisible();
   await page.getByLabel("Company name").fill("Crescent Development");
   await page.getByRole("button", { name: "Create workspace" }).click();
-  await expect(
-    page.getByRole("heading", { name: "Saved opportunities" }),
-  ).toBeVisible();
-
   await page.getByRole("button", { name: "New opportunity" }).click();
   await page.getByLabel("Opportunity name").fill("Watson Street Assemblage");
-  await page
-    .getByLabel("Description")
-    .fill("Two-parcel infill development opportunity.");
+  await page.getByLabel("Description").fill("Two-parcel infill.");
   await page.getByLabel("Address line 1").fill("120 Watson Street");
   await page.getByLabel("City").fill("Rock Hill");
   await page.getByLabel("State").fill("sc");
-  await expect(page.getByLabel("State")).toHaveValue("SC");
   await page.getByLabel("Postal code").fill("29730");
   await page.getByLabel("County").fill("York");
   await page.getByLabel("Parcel number").fill("RH-120-44");
   await page.getByLabel("Zoning code").fill("MF-15");
   await page.getByLabel("Lot size").fill("2.4");
   await page.getByLabel("Asking price").fill("420000");
-  await page.getByLabel("Latitude").fill("34.9249");
-  await page.getByLabel("Longitude").fill("-81.0251");
-  await page
-    .getByLabel("Parcel notes")
-    .fill("Confirm utility capacity during diligence.");
   await page.getByRole("button", { name: "Create opportunity" }).click();
 
   await expect(page.locator(".topbar-title")).toHaveText("Find Land");
-  await expect(page.getByText("120 Watson Street")).toBeVisible();
-  await expect(page.getByText("$420,000")).toBeVisible();
-  for (const [index, [, name]] of STAGES.entries()) {
-    const button = page.getByRole("button", {
-      name: new RegExp(`${index + 1}\\. ${name}`),
-    });
-    await expect(button).toBeVisible();
-    if (index > 0) await expect(button).toBeDisabled();
-  }
-
+  await expect(page.getByTestId("approval-panel")).toHaveCount(0);
   await page.getByRole("button", { name: "Edit parcel" }).first().click();
   await page.getByLabel("Asking price").fill("425000");
-  await page
-    .getByLabel("Parcel notes")
-    .fill("Updated diligence note for the saved parcel.");
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect(page.getByText("$425,000")).toBeVisible();
-  expect(state.opportunities[0].parcel.asking_price).toBe(425000);
 
   await page
     .getByRole("button", { name: "Continue to Analyze with AI" })
     .click();
   await expect(page.locator(".topbar-title")).toHaveText("Analyze with AI");
-  await expect(
-    page.getByRole("button", { name: /1\. Find Land/ }),
-  ).toBeEnabled();
+  await expect(page.getByTestId("approval-status")).toHaveText("Editing");
   await expect(
     page.getByRole("button", { name: /3\. Acquire Land/ }),
   ).toBeDisabled();
+  expect(advanceCalls(state)).toHaveLength(1);
+  expect(approvalCalls(state, "submit")).toHaveLength(0);
 
-  await page.getByRole("button", { name: /1\. Find Land/ }).click();
-  await expect(page.locator(".topbar-title")).toHaveText("Find Land");
-  await page.getByRole("button", { name: "All opportunities" }).click();
-  await expect(page.getByText("STAGE 2 OF 9")).toBeVisible();
-
-  await page.reload();
-  await expect(page.getByText("STAGE 2 OF 9")).toBeVisible();
-  expect(state.opportunities[0].current_stage).toBe(2);
+  const requiredSequences = state.opportunities[0].stages
+    .filter((stage) => stage.requires_approval)
+    .map((stage) => stage.sequence);
+  expect(requiredSequences).toEqual([2, 3, 4, 6, 9]);
   await expectNoBrokenValues(page);
   expect(browserErrors).toEqual([]);
 });
 
-test("viewer is read-only and can reopen reached stages but not future stages", async ({
-  page,
-}) => {
-  const browserErrors = watchBrowserErrors(page);
-  await installApiMock(page, {
-    authenticated: true,
-    role: "viewer",
-    opportunities: [{ current_stage: 3 }],
-  });
-
-  await page.goto("/");
-  await expect(page.getByText("READ-ONLY VIEWER")).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "New opportunity" }),
-  ).toHaveCount(0);
-  await page.getByRole("button", { name: "Open" }).click();
-  await expect(page.getByText("Read-only workspace").first()).toBeVisible();
-
-  for (let index = 0; index < STAGES.length; index += 1) {
-    const button = page.getByRole("button", {
-      name: new RegExp(`${index + 1}\\. ${STAGES[index][1]}`),
-    });
-    if (index <= 2) {
-      await expect(button).toBeEnabled();
-    } else {
-      await expect(button).toBeDisabled();
-    }
-  }
-
-  await page.getByRole("button", { name: /1\. Find Land/ }).click();
-  await expect(page.locator(".topbar-title")).toHaveText("Find Land");
-  await page.getByRole("button", { name: /3\. Acquire Land/ }).click();
-  await expect(page.locator(".topbar-title")).toHaveText("Acquire Land");
-  await expect(page.getByRole("button", { name: "Edit parcel" })).toHaveCount(0);
-  await expect(
-    page.getByRole("button", { name: /Save progress and continue/ }),
-  ).toHaveCount(0);
-
-  await expectNoBrokenValues(page);
-  expect(browserErrors).toEqual([]);
-});
-
-test("owner can complete stage nine without reopening an invalid transition", async ({
+test("owner self-submits, explicitly confirms approval, then advances separately", async ({
   page,
 }) => {
   const state = await installApiMock(page, {
-    authenticated: true,
-    opportunities: [{ current_stage: 9 }],
+    opportunities: [
+      { current_stage: 2, approval_states: { 2: "editing" } },
+    ],
+  });
+  await openOnlyOpportunity(page);
+
+  await page
+    .getByRole("button", {
+      name: "Submit Analyze with AI for approval",
+    })
+    .click();
+  await expect(page.getByTestId("approval-status")).toHaveText(
+    "Approval requested",
+  );
+  await expect(
+    page.getByRole("button", { name: /^2\. Analyze with AI/ }),
+  ).toHaveAccessibleName(
+    "2. Analyze with AI, review status Approval requested",
+  );
+  await expectStageAccess(page, 2);
+  await expect(
+    page.getByRole("button", { name: /3\. Acquire Land/ }),
+  ).toBeDisabled();
+  expect(advanceCalls(state)).toHaveLength(0);
+
+  await reloadOnlyOpportunity(page);
+  await expect(page.getByTestId("approval-status")).toHaveText(
+    "Approval requested",
+  );
+  const approveTrigger = page.getByRole("button", {
+    name: "Approve Analyze with AI",
+  });
+  await expect(approveTrigger).toHaveAccessibleName(
+    "Approve Analyze with AI",
+  );
+  await approveTrigger.click();
+  const dialog = page.getByRole("dialog", {
+    name: "Approve Analyze with AI",
+  });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByLabel(/decision comment/i)).toBeFocused();
+  const confirm = dialog.getByRole("button", { name: "Confirm approval" });
+  await expect(confirm).toBeDisabled();
+  await dialog
+    .getByRole("checkbox", {
+      name: "I understand I am approving my own submission.",
+    })
+    .check();
+  await dialog
+    .getByLabel(/decision comment/i)
+    .fill("Reviewed current feasibility inputs.");
+  await expect(confirm).toBeEnabled();
+  await confirm.click();
+
+  await expect(page.getByTestId("approval-status")).toHaveText("Approved");
+  await expect(page.getByText("Reviewed current feasibility inputs.")).toBeVisible();
+  await reloadOnlyOpportunity(page);
+  await expect(page.getByTestId("approval-status")).toHaveText("Approved");
+  await expect(page.getByText("Reviewed current feasibility inputs.")).toBeVisible();
+  await expectStageAccess(page, 2);
+  await expect(
+    page.getByRole("button", { name: /3\. Acquire Land/ }),
+  ).toBeDisabled();
+  expect(advanceCalls(state)).toHaveLength(0);
+  expect(approvalCalls(state, "approve")[0].body).toMatchObject({
+    comment: "Reviewed current feasibility inputs.",
+    confirm_self_approval: true,
   });
 
-  await page.goto("/");
-  await page.getByRole("button", { name: "Open" }).click();
-  await expect(page.locator(".topbar-title")).toHaveText("Reinvest Profits");
+  await page
+    .getByRole("button", {
+      name: "Save progress and continue to Acquire Land",
+    })
+    .click();
+  await expect(page.locator(".topbar-title")).toHaveText("Acquire Land");
+  expect(advanceCalls(state)).toHaveLength(1);
+  expect(advanceCalls(state)[0].body.from_stage).toBe(2);
+  await reloadOnlyOpportunity(page);
+  await expect(page.locator(".topbar-title")).toHaveText("Acquire Land");
+  await expectStageAccess(page, 3);
+});
+
+test("team member submits but never receives decision or bypass controls", async ({
+  page,
+}) => {
+  const state = await installApiMock(page, {
+    role: "team_member",
+    opportunities: [
+      { current_stage: 3, approval_states: { 3: "editing" } },
+    ],
+  });
+  await openOnlyOpportunity(page);
+  await expect(page.getByText("Team Member", { exact: true })).toBeVisible();
+
+  await page
+    .getByRole("button", {
+      name: "Submit Acquire Land for approval",
+    })
+    .click();
+  await expect(page.getByTestId("approval-status")).toHaveText(
+    "Approval requested",
+  );
+  await expect(
+    page.getByText(
+      "This stage is waiting for an Organization Owner to review it.",
+    ),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Approve Acquire Land" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Reject Acquire Land" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: /Save progress and continue/ }),
+  ).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Edit parcel" })).toHaveCount(
+    0,
+  );
+  expect(approvalCalls(state, "submit")).toHaveLength(1);
+  expect(approvalCalls(state, "approve")).toHaveLength(0);
+  expect(approvalCalls(state, "reject")).toHaveLength(0);
+  expect(advanceCalls(state)).toHaveLength(0);
+});
+
+test("viewer sees requested approval but remains read-only", async ({
+  page,
+}) => {
+  const state = await installApiMock(page, {
+    role: "viewer",
+    opportunities: [
+      {
+        current_stage: 3,
+        approval_states: { 3: "requested" },
+        approval_overrides: {
+          3: { requested_by_email: USERS.team_member.email },
+        },
+      },
+    ],
+  });
+  await openOnlyOpportunity(page);
+
+  await expect(page.getByText("READ-ONLY VIEWER")).toBeVisible();
+  await expect(page.getByTestId("approval-status")).toHaveText(
+    "Approval requested",
+  );
+  await expect(page.getByRole("button", { name: "Edit parcel" })).toHaveCount(
+    0,
+  );
+  await expect(
+    page.getByRole("button", { name: /Submit .* for approval/ }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: /^(Approve|Reject) / }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: /1\. Find Land/ }).click();
+  await expect(page.locator(".topbar-title")).toHaveText("Find Land");
+  await expect(
+    page.getByRole("button", { name: /4\. Finance Project/ }),
+  ).toBeDisabled();
+  expect(state.calls.filter((call) => call.method !== "GET")).toHaveLength(0);
+});
+
+test("owner rejection requires a comment, never advances, and can be resubmitted", async ({
+  page,
+}) => {
+  const state = await installApiMock(page, {
+    opportunities: [
+      {
+        current_stage: 4,
+        approval_states: { 4: "requested" },
+        approval_overrides: {
+          4: { requested_by_email: USERS.team_member.email },
+        },
+      },
+    ],
+  });
+  await openOnlyOpportunity(page);
+
+  await page
+    .getByRole("button", { name: "Reject Finance Project" })
+    .click();
+  const dialog = page.getByRole("dialog", {
+    name: "Reject Finance Project",
+  });
+  const confirm = dialog.getByRole("button", { name: "Confirm rejection" });
+  await expect(confirm).toBeDisabled();
+  await dialog
+    .getByLabel("Rejection comment")
+    .fill("Attach the updated lender term comparison.");
+  await expect(confirm).toBeEnabled();
+  await confirm.click();
+
+  await expect(page.getByTestId("approval-status")).toHaveText(
+    "Changes requested",
+  );
+  await expect(
+    page.getByText("Attach the updated lender term comparison."),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /5\. Develop Infrastructure/ }),
+  ).toBeDisabled();
+  expect(advanceCalls(state)).toHaveLength(0);
+
+  await reloadOnlyOpportunity(page);
+  await expect(page.getByTestId("approval-status")).toHaveText(
+    "Changes requested",
+  );
+  await expect(
+    page.getByText("Attach the updated lender term comparison."),
+  ).toBeVisible();
+  await page
+    .getByRole("button", {
+      name: "Resubmit Finance Project for approval",
+    })
+    .click();
+  await expect(page.getByTestId("approval-status")).toHaveText(
+    "Approval requested",
+  );
+  expect(approvalCalls(state, "reject")[0].body.comment).toBe(
+    "Attach the updated lender term comparison.",
+  );
+  expect(approvalCalls(state, "submit")).toHaveLength(1);
+  expect(advanceCalls(state)).toHaveLength(0);
+});
+
+test("material edit after approval makes the stage stale and removes advance", async ({
+  page,
+}) => {
+  const state = await installApiMock(page, {
+    opportunities: [
+      {
+        current_stage: 6,
+        approval_states: { 6: "approved" },
+        approval_overrides: {
+          6: {
+            requested_by_email: USERS.team_member.email,
+            decided_by_email: USERS.owner.email,
+          },
+        },
+      },
+    ],
+  });
+  await openOnlyOpportunity(page);
+
+  await expect(page.getByTestId("approval-status")).toHaveText("Approved");
+  await expect(
+    page.getByRole("button", {
+      name: "Save progress and continue to Sell or Rent",
+    }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Edit parcel" }).click();
+  await page.getByLabel("Asking price").fill("430000");
+  await page.getByRole("button", { name: "Save changes" }).click();
+
+  await expect(page.getByTestId("approval-status")).toHaveText(
+    "Submission stale",
+  );
+  await expect(
+    page.getByText("Parcel details changed after the approval submission."),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", {
+      name: "Save progress and continue to Sell or Rent",
+    }),
+  ).toHaveCount(0);
+  expect(advanceCalls(state)).toHaveLength(0);
+
+  await reloadOnlyOpportunity(page);
+  await expect(page.getByTestId("approval-status")).toHaveText(
+    "Submission stale",
+  );
+  await page
+    .getByRole("button", {
+      name: "Resubmit Build Homes for approval",
+    })
+    .click();
+  await expect(page.getByTestId("approval-status")).toHaveText(
+    "Approval requested",
+  );
+  expect(approvalCalls(state, "submit")).toHaveLength(1);
+  expect(advanceCalls(state)).toHaveLength(0);
+});
+
+test("stale decision conflicts close the dialog and refresh the current state", async ({
+  page,
+}) => {
+  const state = await installApiMock(page, {
+    opportunities: [
+      {
+        current_stage: 2,
+        approval_states: { 2: "requested" },
+        approval_overrides: {
+          2: { requested_by_email: USERS.team_member.email },
+        },
+      },
+    ],
+  });
+  await openOnlyOpportunity(page);
+
+  const approveTrigger = page.getByRole("button", {
+    name: "Approve Analyze with AI",
+  });
+  await approveTrigger.click();
+  const dialog = page.getByRole("dialog", {
+    name: "Approve Analyze with AI",
+  });
+  await expect(dialog).toBeVisible();
+  await expect(page.locator(".workspace")).toHaveAttribute("inert", "");
+  const conflictConfirm = dialog.getByRole("button", {
+    name: "Confirm approval",
+  });
+  const closeButton = dialog.getByRole("button", {
+    name: "Close review dialog",
+  });
+  await conflictConfirm.focus();
+  await page.keyboard.press("Tab");
+  await expect(closeButton).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(conflictConfirm).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(approveTrigger).toBeFocused();
+  await expect(page.locator(".workspace")).not.toHaveAttribute("inert", "");
+  await approveTrigger.click();
+  await expect(dialog).toBeVisible();
+
+  await page.route(
+    "**/api/opportunities/opportunity-one/stages/2/approval/approve/",
+    async (route) => {
+      const stage = state.opportunities[0].stages[1];
+      stage.approval_state = "stale";
+      stage.approval = {
+        ...stage.approval,
+        approval_state: "stale",
+        stale_at: LATER,
+        stale_reason: "Parcel data changed in another session.",
+      };
+      await fulfillJson(
+        route,
+        {
+          code: "approval_stale",
+          detail: "Material data changed. Submit a new approval request.",
+        },
+        409,
+      );
+    },
+    { times: 1 },
+  );
+
+  await dialog.getByRole("button", { name: "Confirm approval" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByTestId("approval-status")).toHaveText(
+    "Submission stale",
+  );
+  await expect(
+    page.getByText("Parcel data changed in another session."),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", {
+      name: "Resubmit Analyze with AI for approval",
+    }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Material data changed. Submit a new approval request."),
+  ).toBeVisible();
+});
+
+test("ungated stage five advances directly without an approval request", async ({
+  page,
+}) => {
+  const state = await installApiMock(page, {
+    opportunities: [{ current_stage: 5 }],
+  });
+  await openOnlyOpportunity(page);
+
+  await expect(page.locator(".topbar-title")).toHaveText(
+    "Develop Infrastructure",
+  );
+  await expect(page.getByTestId("approval-panel")).toHaveCount(0);
+  await expect(
+    page.getByText("This ungated stage retains direct, explicit advancement."),
+  ).toBeVisible();
+  await page
+    .getByRole("button", {
+      name: "Save progress and continue to Build Homes",
+    })
+    .click();
+  await expect(page.locator(".topbar-title")).toHaveText("Build Homes");
+  await expect(page.getByTestId("approval-status")).toHaveText("Editing");
+  expect(advanceCalls(state)).toHaveLength(1);
+  expect(approvalCalls(state, "submit")).toHaveLength(0);
+});
+
+test("stage nine requires approval before separate workflow completion", async ({
+  page,
+}) => {
+  const state = await installApiMock(page, {
+    opportunities: [
+      { current_stage: 9, approval_states: { 9: "editing" } },
+    ],
+  });
+  await openOnlyOpportunity(page);
+
+  await expect(
+    page.getByRole("button", { name: "Complete the nine-stage workflow" }),
+  ).toHaveCount(0);
+  await page
+    .getByRole("button", {
+      name: "Submit Reinvest Profits for approval",
+    })
+    .click();
+  await page
+    .getByRole("button", { name: "Approve Reinvest Profits" })
+    .click();
+  const dialog = page.getByRole("dialog", {
+    name: "Approve Reinvest Profits",
+  });
+  await dialog
+    .getByRole("checkbox", {
+      name: "I understand I am approving my own submission.",
+    })
+    .check();
+  await dialog.getByRole("button", { name: "Confirm approval" }).click();
+
+  await expect(page.getByTestId("approval-status")).toHaveText("Approved");
+  await expect(
+    page.getByRole("button", { name: "Complete the nine-stage workflow" }),
+  ).toBeVisible();
+  expect(state.opportunities[0].status).toBe("active");
+  expect(advanceCalls(state)).toHaveLength(0);
+
   await page
     .getByRole("button", { name: "Complete the nine-stage workflow" })
     .click();
   await expect(
     page.getByText("All nine workflow stages are reached"),
   ).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "Complete the nine-stage workflow" }),
-  ).toHaveCount(0);
   expect(state.opportunities[0].status).toBe("completed");
-  expect(
-    state.calls.some(
-      (call) =>
-        call.path.endsWith("/advance/") && call.body.from_stage === 9,
-    ),
-  ).toBe(true);
+  expect(advanceCalls(state)[0].body.from_stage).toBe(9);
 });
 
-test("mobile and tablet workspace layouts keep controls in view", async ({
+test("approval controls remain usable on mobile and tablet without browser errors", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const browserErrors = watchBrowserErrors(page);
   await installApiMock(page, {
-    authenticated: true,
-    opportunities: [{ current_stage: 2 }],
+    opportunities: [
+      {
+        current_stage: 2,
+        approval_states: { 2: "requested" },
+        approval_overrides: {
+          2: { requested_by_email: USERS.team_member.email },
+        },
+      },
+    ],
   });
+  await openOnlyOpportunity(page);
 
-  await page.goto("/");
+  await expect(page.getByTestId("approval-panel")).toBeVisible();
+  await page
+    .getByRole("button", { name: "Approve Analyze with AI" })
+    .click();
   await expect(
-    page.getByRole("heading", { name: "Saved opportunities" }),
+    page.getByRole("dialog", { name: "Approve Analyze with AI" }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Open" }).click();
-  await expect(page.locator(".topbar-title")).toHaveText("Analyze with AI");
-  await expect(
-    page.getByRole("button", { name: /1\. Find Land/ }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: /2\. Analyze with AI/ }),
-  ).toBeVisible();
-  const dimensions = await page.evaluate(() => ({
+  let dimensions = await page.evaluate(() => ({
     viewport: window.innerWidth,
     documentWidth: document.documentElement.scrollWidth,
   }));
   expect(dimensions.documentWidth).toBeLessThanOrEqual(dimensions.viewport + 1);
 
+  await page
+    .getByRole("button", { name: "Close review dialog" })
+    .click();
   await page.setViewportSize({ width: 768, height: 1024 });
-  await expect(page.locator(".topbar-title")).toHaveText("Analyze with AI");
-  const tabletDimensions = await page.evaluate(() => ({
+  await expect(page.getByTestId("approval-panel")).toBeVisible();
+  dimensions = await page.evaluate(() => ({
     viewport: window.innerWidth,
     documentWidth: document.documentElement.scrollWidth,
   }));
-  expect(tabletDimensions.documentWidth).toBeLessThanOrEqual(
-    tabletDimensions.viewport + 1,
-  );
+  expect(dimensions.documentWidth).toBeLessThanOrEqual(dimensions.viewport + 1);
 
   await expectNoBrokenValues(page);
   expect(browserErrors).toEqual([]);

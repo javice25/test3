@@ -149,6 +149,42 @@ export async function api(path, options = {}) {
   return payload;
 }
 
+function stageApprovalPath(opportunityId, sequence, action) {
+  return `/api/opportunities/${opportunityId}/stages/${sequence}/approval/${action}/`;
+}
+
+export function submitStageApproval(opportunityId, sequence) {
+  return api(stageApprovalPath(opportunityId, sequence, "submit"), {
+    method: "POST",
+    body: {},
+  });
+}
+
+export function approveStageApproval(
+  opportunityId,
+  sequence,
+  { comment = "", confirmSelfApproval = false } = {},
+) {
+  return api(stageApprovalPath(opportunityId, sequence, "approve"), {
+    method: "POST",
+    body: {
+      comment,
+      confirm_self_approval: confirmSelfApproval,
+    },
+  });
+}
+
+export function rejectStageApproval(
+  opportunityId,
+  sequence,
+  { comment } = {},
+) {
+  return api(stageApprovalPath(opportunityId, sequence, "reject"), {
+    method: "POST",
+    body: { comment },
+  });
+}
+
 export function fieldErrors(error) {
   const details = error?.details;
   if (!details || typeof details !== "object" || Array.isArray(details)) {

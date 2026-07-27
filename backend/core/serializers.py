@@ -5,6 +5,7 @@ from django.db import transaction
 from rest_framework import serializers
 
 from .models import (
+    Approval,
     AuditEvent,
     Invitation,
     Membership,
@@ -13,6 +14,11 @@ from .models import (
     Parcel,
     StageRecord,
     User,
+)
+from .approval_services import (
+    latest_stage_approval,
+    stage_approval_state,
+    stage_requires_approval,
 )
 
 US_STATE_CODES = {
@@ -275,7 +281,86 @@ class ParcelSerializer(serializers.ModelSerializer):
         return value
 
 
+class ApprovalSerializer(serializers.ModelSerializer):
+    approval_state = serializers.CharField(
+        source="effective_state",
+        read_only=True,
+    )
+    requested_by_email = serializers.EmailField(
+        source="requested_by.email",
+        read_only=True,
+        allow_null=True,
+    )
+    decided_by_email = serializers.EmailField(
+        source="decided_by.email",
+        read_only=True,
+        allow_null=True,
+    )
+    staled_by_email = serializers.EmailField(
+        source="staled_by.email",
+        read_only=True,
+        allow_null=True,
+    )
+    is_self_approval = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Approval
+        fields = [
+            "id",
+            "attempt",
+            "status",
+            "approval_state",
+            "requested_by_email",
+            "requested_at",
+            "decided_by_email",
+            "decided_at",
+            "comment",
+            "is_self_approval",
+            "self_approval_confirmed",
+            "stale_at",
+            "staled_by_email",
+            "stale_reason",
+        ]
+        read_only_fields = fields
+
+    def get_is_self_approval(self, instance):
+        return bool(
+            instance.status == Approval.Status.APPROVED
+            and instance.requested_by_id
+            and instance.requested_by_id == instance.decided_by_id
+        )
+
+
+class ApprovalApproveSerializer(serializers.Serializer):
+    comment = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=2000,
+        default="",
+    )
+    confirm_self_approval = serializers.BooleanField(default=False)
+
+
+class ApprovalRejectSerializer(serializers.Serializer):
+    comment = serializers.CharField(
+        allow_blank=False,
+        max_length=2000,
+        trim_whitespace=True,
+    )
+
+    def validate_comment(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("A rejection comment is required.")
+        return value
+
+
 class StageRecordSerializer(serializers.ModelSerializer):
+    requires_approval = serializers.SerializerMethodField()
+    approval_state = serializers.SerializerMethodField()
+    approval = serializers.SerializerMethodField()
+    allowed_actions = serializers.SerializerMethodField()
+
     class Meta:
         model = StageRecord
         fields = [
@@ -288,8 +373,52 @@ class StageRecordSerializer(serializers.ModelSerializer):
             "reached_at",
             "completed_at",
             "updated_at",
+            "requires_approval",
+            "approval_state",
+            "approval",
+            "allowed_actions",
         ]
         read_only_fields = fields
+
+    def get_requires_approval(self, instance):
+        return stage_requires_approval(instance)
+
+    def get_approval_state(self, instance):
+        return stage_approval_state(instance)
+
+    def get_approval(self, instance):
+        approval = latest_stage_approval(instance)
+        if not approval:
+            return None
+        return ApprovalSerializer(approval).data
+
+    def get_allowed_actions(self, instance):
+        request = self.context.get("request")
+        if not request or not request.user.is_authenticated:
+            return []
+        try:
+            membership = request.user.membership
+        except Membership.DoesNotExist:
+            return []
+        if membership.role == Membership.Role.VIEWER:
+            return []
+        if (
+            instance.opportunity.status != Opportunity.Status.ACTIVE
+            or instance.status != StageRecord.Status.CURRENT
+            or instance.sequence != instance.opportunity.current_stage
+        ):
+            return []
+
+        state = stage_approval_state(instance)
+        if state == "not_required":
+            return ["edit", "advance"]
+        if state in {"editing", "rejected", "stale"}:
+            return ["edit", "submit"]
+        if state == "approved":
+            return ["edit", "advance"]
+        if state == "requested" and membership.role == Membership.Role.OWNER:
+            return ["approve", "reject"]
+        return []
 
 
 class OpportunitySerializer(serializers.ModelSerializer):

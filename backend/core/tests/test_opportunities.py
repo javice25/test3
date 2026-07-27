@@ -10,6 +10,7 @@ from core.models import (
     StageRecord,
     StageTransition,
 )
+from core.approval_services import APPROVAL_GATE_STAGE_KEYS
 
 from .helpers import parcel_payload, verified_user, workspace_for
 
@@ -116,6 +117,34 @@ class OpportunityPersistenceTests(APITestCase):
         response = self.create_opportunity()
         opportunity_id = response.data["id"]
         for sequence in range(1, 10):
+            stage = response.data["stages"][sequence - 1]
+            if stage["key"] in APPROVAL_GATE_STAGE_KEYS:
+                submitted = self.client.post(
+                    reverse(
+                        "opportunity-submit-approval",
+                        args=[opportunity_id, sequence],
+                    ),
+                    {},
+                    format="json",
+                )
+                self.assertEqual(
+                    submitted.status_code,
+                    status.HTTP_200_OK,
+                    submitted.data,
+                )
+                response = self.client.post(
+                    reverse(
+                        "opportunity-approve-approval",
+                        args=[opportunity_id, sequence],
+                    ),
+                    {"confirm_self_approval": True},
+                    format="json",
+                )
+                self.assertEqual(
+                    response.status_code,
+                    status.HTTP_200_OK,
+                    response.data,
+                )
             response = self.client.post(
                 reverse("opportunity-advance", args=[opportunity_id]),
                 {"from_stage": sequence},
