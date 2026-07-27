@@ -24,7 +24,7 @@ STAGE_DEFINITIONS = (
 
 class ApprovalWorkflowMigrationTests(TransactionTestCase):
     migrate_from = [("core", "0003_stage_approval_workflow")]
-    migrate_to = [("core", "0007_ai_analysis")]
+    migrate_to = [("core", "0008_document")]
 
     def setUp(self):
         super().setUp()
@@ -231,6 +231,7 @@ class ApprovalWorkflowMigrationTests(TransactionTestCase):
         StageTransition = self.apps.get_model("core", "StageTransition")
         Approval = self.apps.get_model("core", "Approval")
         AIAnalysis = self.apps.get_model("core", "AIAnalysis")
+        Document = self.apps.get_model("core", "Document")
 
         opportunity = Opportunity.objects.get(pk=self.reset_opportunity_id)
         self.assertEqual(opportunity.current_stage, 2)
@@ -282,6 +283,22 @@ class ApprovalWorkflowMigrationTests(TransactionTestCase):
         self.assertFalse(
             AIAnalysis.objects.filter(opportunity_id=opportunity.pk).exists()
         )
+        self.assertFalse(Document.objects.exists())
+
+    def test_document_migration_preserves_legacy_data_without_fabricating_rows(self):
+        Opportunity = self.apps.get_model("core", "Opportunity")
+        Parcel = self.apps.get_model("core", "Parcel")
+        StageRecord = self.apps.get_model("core", "StageRecord")
+        StageTransition = self.apps.get_model("core", "StageTransition")
+        Approval = self.apps.get_model("core", "Approval")
+        Document = self.apps.get_model("core", "Document")
+
+        self.assertEqual(Opportunity.objects.count(), 4)
+        self.assertEqual(Parcel.objects.count(), 4)
+        self.assertEqual(StageRecord.objects.count(), 36)
+        self.assertEqual(StageTransition.objects.count(), 2)
+        self.assertEqual(Approval.objects.count(), 1)
+        self.assertEqual(Document.objects.count(), 0)
 
     def test_all_statuses_reset_but_status_and_stage_two_boundary_are_preserved(self):
         Opportunity = self.apps.get_model("core", "Opportunity")

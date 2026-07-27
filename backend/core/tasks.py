@@ -3,6 +3,7 @@ from django.conf import settings
 from django.utils import timezone
 
 from .ai_services import execute_ai_analysis_job
+from .document_services import execute_document_scan_job
 from .job_services import (
     NonRetryableJobError,
     RetryableJobError,
@@ -24,6 +25,15 @@ def placeholder_malware_scanning(job):
     update_job_progress(job.pk, 100)
 
 
+def execute_malware_scanning(job):
+    if (
+        job.related_resource_type == "document"
+        and job.related_resource_id
+    ):
+        return execute_document_scan_job(job)
+    return placeholder_malware_scanning(job)
+
+
 def placeholder_pdf_generation(job):
     update_job_progress(job.pk, 100)
 
@@ -31,7 +41,7 @@ def placeholder_pdf_generation(job):
 JOB_HANDLERS = {
     Job.Type.AI_ANALYSIS: execute_ai_analysis_job,
     Job.Type.TRANSACTIONAL_EMAIL: placeholder_transactional_email,
-    Job.Type.MALWARE_SCANNING: placeholder_malware_scanning,
+    Job.Type.MALWARE_SCANNING: execute_malware_scanning,
     Job.Type.PDF_GENERATION: placeholder_pdf_generation,
 }
 

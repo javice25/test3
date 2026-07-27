@@ -6,6 +6,7 @@ from .models import (
     AIAnalysis,
     Approval,
     AuditEvent,
+    Document,
     FinancialScenario,
     Invitation,
     Job,
@@ -80,6 +81,42 @@ admin.site.register(StageRecord, ReadOnlyLifecycleAdmin)
 admin.site.register(StageTransition, ReadOnlyLifecycleAdmin)
 admin.site.register(AuditEvent, ReadOnlyLifecycleAdmin)
 admin.site.register(FinancialScenario, ReadOnlyLifecycleAdmin)
+
+
+@admin.register(Document)
+class DocumentAdmin(ReadOnlyLifecycleAdmin):
+    exclude = ["storage_key"]
+    list_display = [
+        "original_filename",
+        "version",
+        "is_current",
+        "scan_status",
+        "organization",
+        "opportunity",
+        "created_by",
+        "created_at",
+        "archived_at",
+    ]
+    list_filter = [
+        "scan_status",
+        "is_current",
+        "extension",
+        "created_at",
+        "archived_at",
+    ]
+    search_fields = [
+        "original_filename",
+        "sha256",
+        "created_by__email",
+        "organization__name",
+        "opportunity__name",
+    ]
+    ordering = ["-created_at"]
+    list_select_related = [
+        "organization",
+        "opportunity",
+        "created_by",
+    ]
 
 
 @admin.register(AIAnalysis)

@@ -501,6 +501,137 @@ function serializeAiAnalysis(state, analysis) {
   };
 }
 
+function makeDocument(overrides = {}) {
+  const version = overrides.version ?? 1;
+  const groupId =
+    overrides.document_group_id ?? "document-group-one";
+  const scanStatus = overrides.scan_status ?? "clean";
+  const filename =
+    overrides.original_filename ??
+    (version === 1 ? "Site plan.pdf" : `Site plan v${version}.pdf`);
+  const extension =
+    overrides.extension ??
+    filename.split(".").pop()?.toLowerCase() ??
+    "";
+  const active = ["pending", "scanning"].includes(scanStatus);
+  const archived =
+    overrides.is_archived ??
+    Boolean(overrides.archived_at);
+  return {
+    id: overrides.id ?? `${groupId}-v${version}`,
+    opportunity: overrides.opportunity ?? "opportunity-one",
+    stage_record: overrides.stage_record ?? "stage-1",
+    document_group_id: groupId,
+    version,
+    replaces: overrides.replaces ?? null,
+    is_current: overrides.is_current ?? true,
+    original_filename: filename,
+    extension,
+    reported_content_type:
+      overrides.reported_content_type ?? "application/pdf",
+    detected_content_type:
+      overrides.detected_content_type ?? "application/pdf",
+    size_bytes: overrides.size_bytes ?? 18432,
+    sha256: overrides.sha256 ?? `hash-${groupId}-${version}`,
+    scan_status: scanStatus,
+    scan_status_label:
+      overrides.scan_status_label ??
+      scanStatus[0].toUpperCase() + scanStatus.slice(1),
+    scan_job: {
+      id: overrides.scan_job?.id ?? `job-${groupId}-v${version}`,
+      status:
+        overrides.scan_job?.status ??
+        (scanStatus === "pending"
+          ? "queued"
+          : scanStatus === "scanning"
+            ? "running"
+            : scanStatus === "clean"
+              ? "completed"
+              : "failed"),
+      status_label:
+        overrides.scan_job?.status_label ??
+        (active ? "Running" : "Completed"),
+      attempts: overrides.scan_job?.attempts ?? 1,
+      progress:
+        overrides.scan_job?.progress ??
+        (scanStatus === "pending"
+          ? 0
+          : scanStatus === "scanning"
+            ? 55
+            : 100),
+      safe_error_code: overrides.scan_job?.safe_error_code ?? "",
+      safe_error_message:
+        overrides.scan_job?.safe_error_message ?? "",
+      created_at: overrides.scan_job?.created_at ?? NOW,
+      started_at:
+        overrides.scan_job?.started_at ??
+        (scanStatus === "pending" ? null : NOW),
+      completed_at:
+        overrides.scan_job?.completed_at ??
+        (active ? null : LATER),
+      failed_at:
+        overrides.scan_job?.failed_at ??
+        (["infected", "failed"].includes(scanStatus) ? LATER : null),
+    },
+    scanner_provider: overrides.scanner_provider ?? "deterministic_fake",
+    scanner_version: overrides.scanner_version ?? "paid-beta-v1",
+    safe_error_code:
+      overrides.safe_error_code ??
+      (scanStatus === "infected"
+        ? "document_infected"
+        : scanStatus === "failed"
+          ? "document_scan_failed"
+          : ""),
+    safe_error_message:
+      overrides.safe_error_message ??
+      (scanStatus === "infected"
+        ? "The scanner detected unsafe content."
+        : scanStatus === "failed"
+          ? "The document scan could not be completed."
+          : ""),
+    created_by_email:
+      overrides.created_by_email ?? USERS.team_member.email,
+    created_at: overrides.created_at ?? NOW,
+    updated_at: overrides.updated_at ?? LATER,
+    scan_started_at:
+      overrides.scan_started_at ??
+      (scanStatus === "pending" ? null : NOW),
+    scan_completed_at:
+      overrides.scan_completed_at ??
+      (active ? null : LATER),
+    released_at:
+      overrides.released_at ??
+      (scanStatus === "clean" ? LATER : null),
+    archived_at:
+      overrides.archived_at ?? (archived ? LATER : null),
+    is_archived: archived,
+    is_quarantined:
+      overrides.is_quarantined ?? scanStatus === "infected",
+    allowed_actions: overrides.allowed_actions ?? [],
+  };
+}
+
+function documentAllowedActions(state, document) {
+  const clean = document.scan_status === "clean";
+  if (state.role === "viewer") return clean ? ["download"] : [];
+  if (!document.is_current || document.is_archived) {
+    return clean ? ["download"] : [];
+  }
+  return [
+    ...(clean ? ["download"] : []),
+    "replace",
+    "archive",
+  ];
+}
+
+function serializeDocument(state, document) {
+  return {
+    ...document,
+    scan_job: { ...document.scan_job },
+    allowed_actions: documentAllowedActions(state, document),
+  };
+}
+
 function allowedActions(state, opportunity, stage) {
   if (
     state.role === "viewer" ||
@@ -583,6 +714,19 @@ function parseBody(request) {
   }
 }
 
+function multipartField(request, name) {
+  const raw = request.postData() || "";
+  const match = raw.match(
+    new RegExp(`name="${name}"\\r\\n\\r\\n([^\\r\\n]+)`),
+  );
+  return match?.[1] ?? "";
+}
+
+function multipartFilename(request) {
+  const raw = request.postData() || "";
+  return raw.match(/name="file"; filename="([^"]+)"/)?.[1] ?? "";
+}
+
 async function fulfillJson(route, body, status = 200) {
   await route.fulfill({
     status,
@@ -610,6 +754,9 @@ async function installApiMock(page, options = {}) {
     aiAnalyses: (options.aiAnalyses ?? []).map((item) =>
       makeAiAnalysis(item),
     ),
+    documents: (options.documents ?? []).map((item) =>
+      makeDocument(item),
+    ),
     aiUsage: {
       period_start: "2026-07-01",
       period_end: "2026-07-31",
@@ -629,6 +776,13 @@ async function installApiMock(page, options = {}) {
     ),
     nextAiCreate: options.nextAiCreate ?? null,
     nextAiRetry: options.nextAiRetry ?? null,
+    documentPollPlans: Object.fromEntries(
+      Object.entries(options.documentPollPlans ?? {}).map(
+        ([id, values]) => [id, [...values]],
+      ),
+    ),
+    nextDocumentUpload: options.nextDocumentUpload ?? null,
+    nextDocumentReplace: options.nextDocumentReplace ?? null,
     calls: [],
   };
 
@@ -638,7 +792,14 @@ async function installApiMock(page, options = {}) {
     const path = url.pathname;
     const method = request.method();
     const body = parseBody(request);
-    state.calls.push({ method, path, body });
+    state.calls.push({
+      method,
+      path,
+      body,
+      multipartFilename: multipartFilename(request),
+      multipartOpportunity: multipartField(request, "opportunity"),
+      multipartStageRecord: multipartField(request, "stage_record"),
+    });
 
     if (path === "/api/auth/csrf/" && method === "GET") {
       return fulfillJson(route, { csrfToken: "step-two-csrf" });
@@ -710,6 +871,226 @@ async function installApiMock(page, options = {}) {
         route,
         serializeOpportunity(state, opportunity),
         201,
+      );
+    }
+
+    if (path === "/api/documents/" && method === "GET") {
+      const opportunityId = url.searchParams.get("opportunity");
+      return fulfillJson(
+        route,
+        state.documents
+          .filter(
+            (document) =>
+              !opportunityId ||
+              document.opportunity === opportunityId,
+          )
+          .sort((left, right) => {
+            if (left.document_group_id === right.document_group_id) {
+              return right.version - left.version;
+            }
+            return right.created_at.localeCompare(left.created_at);
+          })
+          .map((document) => serializeDocument(state, document)),
+      );
+    }
+
+    if (path === "/api/documents/" && method === "POST") {
+      if (state.role === "viewer") {
+        return fulfillJson(
+          route,
+          { detail: "Viewer accounts have read-only access." },
+          403,
+        );
+      }
+      const opportunityId = multipartField(request, "opportunity");
+      const opportunity = state.opportunities.find(
+        (item) => item.id === opportunityId,
+      );
+      const filename = multipartFilename(request);
+      if (!opportunity || !filename) {
+        return fulfillJson(
+          route,
+          { detail: "A valid opportunity and file are required." },
+          400,
+        );
+      }
+      const groupId = `document-group-${
+        new Set(
+          state.documents.map(
+            (document) => document.document_group_id,
+          ),
+        ).size + 1
+      }`;
+      const created = makeDocument({
+        id: `${groupId}-v1`,
+        opportunity: opportunityId,
+        stage_record:
+          multipartField(request, "stage_record") || null,
+        document_group_id: groupId,
+        version: 1,
+        original_filename: filename,
+        scan_status: "pending",
+        is_current: true,
+        is_archived: false,
+        ...(state.nextDocumentUpload || {}),
+      });
+      state.nextDocumentUpload = null;
+      state.documents.push(created);
+      return fulfillJson(
+        route,
+        serializeDocument(state, created),
+        201,
+      );
+    }
+
+    const documentActionMatch = path.match(
+      /^\/api\/documents\/([^/]+)\/(replace|archive|download)\/$/,
+    );
+    if (documentActionMatch) {
+      const [, documentId, action] = documentActionMatch;
+      const source = state.documents.find(
+        (document) => document.id === documentId,
+      );
+      if (!source) {
+        return fulfillJson(route, { detail: "Not found." }, 404);
+      }
+
+      if (action === "download" && method === "GET") {
+        if (
+          !documentAllowedActions(state, source).includes("download") ||
+          source.scan_status !== "clean"
+        ) {
+          return fulfillJson(
+            route,
+            {
+              detail: "Only a clean document can be downloaded.",
+              code: "document_not_clean",
+            },
+            409,
+          );
+        }
+        return route.fulfill({
+          status: 200,
+          headers: {
+            "Content-Type":
+              source.detected_content_type ||
+              "application/octet-stream",
+            "Content-Disposition": `attachment; filename="${source.original_filename}"`,
+          },
+          body: `Private contents for ${source.original_filename}`,
+        });
+      }
+
+      if (
+        action === "replace" &&
+        method === "POST"
+      ) {
+        if (
+          !documentAllowedActions(state, source).includes("replace")
+        ) {
+          return fulfillJson(
+            route,
+            { detail: "This document cannot be replaced." },
+            403,
+          );
+        }
+        const filename = multipartFilename(request);
+        if (!filename) {
+          return fulfillJson(
+            route,
+            { detail: "Choose a replacement file." },
+            400,
+          );
+        }
+        source.is_current = false;
+        const nextVersion =
+          Math.max(
+            ...state.documents
+              .filter(
+                (document) =>
+                  document.document_group_id ===
+                  source.document_group_id,
+              )
+              .map((document) => document.version),
+          ) + 1;
+        const replacement = makeDocument({
+          id: `${source.document_group_id}-v${nextVersion}`,
+          opportunity: source.opportunity,
+          stage_record: source.stage_record,
+          document_group_id: source.document_group_id,
+          version: nextVersion,
+          replaces: source.id,
+          is_current: true,
+          is_archived: false,
+          original_filename: filename,
+          scan_status: "pending",
+          ...(state.nextDocumentReplace || {}),
+        });
+        state.nextDocumentReplace = null;
+        state.documents.push(replacement);
+        return fulfillJson(
+          route,
+          serializeDocument(state, replacement),
+          201,
+        );
+      }
+
+      if (action === "archive" && method === "POST") {
+        if (
+          !documentAllowedActions(state, source).includes("archive")
+        ) {
+          return fulfillJson(
+            route,
+            { detail: "This document cannot be archived." },
+            403,
+          );
+        }
+        state.documents.forEach((document) => {
+          if (
+            document.document_group_id === source.document_group_id
+          ) {
+            document.is_archived = true;
+            document.archived_at = LATER;
+          }
+        });
+        return fulfillJson(
+          route,
+          serializeDocument(state, source),
+        );
+      }
+    }
+
+    const documentDetailMatch = path.match(
+      /^\/api\/documents\/([^/]+)\/$/,
+    );
+    if (documentDetailMatch && method === "GET") {
+      const index = state.documents.findIndex(
+        (document) => document.id === documentDetailMatch[1],
+      );
+      if (index < 0) {
+        return fulfillJson(route, { detail: "Not found." }, 404);
+      }
+      const plan = state.documentPollPlans[state.documents[index].id];
+      if (plan?.length) {
+        const transition = plan.shift();
+        const prior = state.documents[index];
+        state.documents[index] = makeDocument({
+          ...prior,
+          ...transition,
+          id: prior.id,
+          opportunity: prior.opportunity,
+          stage_record: prior.stage_record,
+          document_group_id: prior.document_group_id,
+          version: prior.version,
+          scan_job: {
+            ...prior.scan_job,
+            ...(transition.scan_job || {}),
+          },
+        });
+      }
+      return fulfillJson(
+        route,
+        serializeDocument(state, state.documents[index]),
       );
     }
 
@@ -1431,6 +1812,15 @@ async function reloadOnlyOpportunity(page) {
   await page.getByRole("button", { name: "Open" }).click();
 }
 
+async function openDocuments(page) {
+  await page
+    .getByRole("button", { name: "Open opportunity documents" })
+    .click();
+  await expect(
+    page.getByRole("dialog", { name: "Documents" }),
+  ).toBeVisible();
+}
+
 async function expectStageAccess(page, currentSequence) {
   for (let sequence = 1; sequence <= STAGES.length; sequence += 1) {
     const stageButton = page.getByRole("button", {
@@ -1467,6 +1857,14 @@ function aiCalls(state, action = "") {
     (call) =>
       call.path.startsWith("/api/ai-analyses/") &&
       !call.path.endsWith("/usage/") &&
+      (!action || call.path.endsWith(`/${action}/`)),
+  );
+}
+
+function documentCalls(state, action = "") {
+  return state.calls.filter(
+    (call) =>
+      call.path.startsWith("/api/documents/") &&
       (!action || call.path.endsWith(`/${action}/`)),
   );
 }
@@ -2497,6 +2895,366 @@ test("AI analysis controls and structured results fit mobile and tablet layouts"
 
   await page.setViewportSize({ width: 768, height: 1024 });
   await expect(page.getByText("Utility capacity may constrain yield.")).toBeVisible();
+  dimensions = await page.evaluate(() => ({
+    viewport: window.innerWidth,
+    documentWidth: document.documentElement.scrollWidth,
+  }));
+  expect(dimensions.documentWidth).toBeLessThanOrEqual(
+    dimensions.viewport + 1,
+  );
+  await expectNoBrokenValues(page);
+  expect(browserErrors).toEqual([]);
+});
+
+test("supported document upload becomes clean, downloads privately, and survives refresh and logout", async ({
+  page,
+}) => {
+  const browserErrors = watchBrowserErrors(page);
+  const state = await installApiMock(page, {
+    opportunities: [{ current_stage: 1 }],
+    documentPollPlans: {
+      "document-group-1-v1": [
+        {
+          scan_status: "scanning",
+          scan_status_label: "Scanning",
+          scan_job: {
+            status: "running",
+            status_label: "Running",
+            progress: 55,
+          },
+        },
+        {
+          scan_status: "clean",
+          scan_status_label: "Clean",
+          scan_job: {
+            status: "completed",
+            status_label: "Completed",
+            progress: 100,
+            completed_at: LATER,
+          },
+          scan_completed_at: LATER,
+          released_at: LATER,
+        },
+      ],
+    },
+  });
+  await openOnlyOpportunity(page);
+  await openDocuments(page);
+
+  await page.getByLabel("Choose document to upload").setInputFiles({
+    name: "Feasibility packet.pdf",
+    mimeType: "application/pdf",
+    buffer: Buffer.from("%PDF-1.7\nBuildSight test document"),
+  });
+  await page.getByRole("button", { name: "Upload and scan" }).click();
+
+  await expect(
+    page.getByRole("heading", { name: "Feasibility packet.pdf" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Download clean file" }),
+  ).toBeVisible({ timeout: 6000 });
+  await expect(
+    page.getByText(
+      "The configured server scanner recorded this version as clean.",
+    ),
+  ).toBeVisible();
+
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page
+      .getByRole("button", { name: "Download clean file" })
+      .click(),
+  ]);
+  expect(download.suggestedFilename()).toBe("Feasibility packet.pdf");
+
+  const uploadCall = documentCalls(state).find(
+    (call) =>
+      call.method === "POST" && call.path === "/api/documents/",
+  );
+  expect(uploadCall?.multipartFilename).toBe("Feasibility packet.pdf");
+  expect(uploadCall?.multipartOpportunity).toBe("opportunity-one");
+  expect(uploadCall?.multipartStageRecord).toBe("stage-1");
+  expect(documentCalls(state, "download")).toHaveLength(1);
+
+  await page.getByRole("button", { name: "Close documents" }).click();
+  await reloadOnlyOpportunity(page);
+  await openDocuments(page);
+  await expect(
+    page.getByRole("heading", { name: "Feasibility packet.pdf" }),
+  ).toBeVisible();
+
+  await page.getByRole("button", { name: "Close documents" }).click();
+  await page
+    .getByRole("button", { name: "All opportunities" })
+    .click();
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Sign in to your workspace" }),
+  ).toBeVisible();
+  await page.getByLabel("Work email").fill(USERS.owner.email);
+  await page.getByLabel("Password").fill("local-test-password");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Saved opportunities" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Open" }).click();
+  await openDocuments(page);
+  await expect(
+    page.getByRole("heading", { name: "Feasibility packet.pdf" }),
+  ).toBeVisible();
+  expect(state.documents).toHaveLength(1);
+  expect(browserErrors).toEqual([]);
+});
+
+test("pending, scanning, infected, and failed documents remain blocked from download", async ({
+  page,
+}) => {
+  const browserErrors = watchBrowserErrors(page);
+  await installApiMock(page, {
+    opportunities: [{ current_stage: 3 }],
+    documents: [
+      {
+        id: "pending-document",
+        document_group_id: "pending-group",
+        original_filename: "Pending title.pdf",
+        scan_status: "pending",
+      },
+      {
+        id: "scanning-document",
+        document_group_id: "scanning-group",
+        original_filename: "Scanning survey.pdf",
+        scan_status: "scanning",
+      },
+      {
+        id: "infected-document",
+        document_group_id: "infected-group",
+        original_filename: "Unsafe attachment.pdf",
+        scan_status: "infected",
+      },
+      {
+        id: "failed-document",
+        document_group_id: "failed-group",
+        original_filename: "Unverified workbook.xlsx",
+        extension: "xlsx",
+        scan_status: "failed",
+      },
+    ],
+  });
+  await openOnlyOpportunity(page);
+  await openDocuments(page);
+
+  await expect(page.getByText("Scan queued")).toBeVisible();
+  await expect(
+    page.getByText("Scanning in the background"),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Malware detected · download blocked"),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Scan failed safely · download blocked"),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Download clean file" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Archive" }),
+  ).toHaveCount(4);
+  expect(browserErrors).toEqual([]);
+});
+
+test("document replacement creates immutable history and archive needs confirmation", async ({
+  page,
+}) => {
+  const browserErrors = watchBrowserErrors(page);
+  const state = await installApiMock(page, {
+    opportunities: [{ current_stage: 4 }],
+    documents: [
+      {
+        id: "diligence-group-v1",
+        document_group_id: "diligence-group",
+        original_filename: "Diligence packet.pdf",
+        scan_status: "clean",
+      },
+    ],
+    nextDocumentReplace: {
+      scan_status: "clean",
+      scan_status_label: "Clean",
+      reported_content_type:
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      detected_content_type:
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    },
+  });
+  await openOnlyOpportunity(page);
+  await openDocuments(page);
+
+  await page.getByLabel("Replace Diligence packet.pdf").setInputFiles({
+    name: "Diligence packet revised.docx",
+    mimeType:
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    buffer: Buffer.from("PK\u0003\u0004BuildSight DOCX fixture"),
+  });
+  await expect(
+    page.getByRole("heading", {
+      name: "Diligence packet revised.docx",
+    }),
+  ).toBeVisible();
+  await expect(
+    page.locator(".document-card-title > span"),
+  ).toHaveText("CURRENT · VERSION 2");
+  await page.getByText("Version history").click();
+  await expect(page.getByText("2 saved")).toBeVisible();
+  await expect(
+    page.getByText("Version 1 · Diligence packet.pdf"),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", {
+      name: "Download clean version 1 of Diligence packet.pdf",
+    }),
+  ).toBeVisible();
+
+  const replaceCall = documentCalls(state, "replace")[0];
+  expect(replaceCall?.multipartFilename).toBe(
+    "Diligence packet revised.docx",
+  );
+  expect(replaceCall?.multipartOpportunity).toBe("");
+  expect(replaceCall?.multipartStageRecord).toBe("");
+  expect(state.documents).toHaveLength(2);
+  expect(state.documents.find((item) => item.version === 1)?.is_current)
+    .toBe(false);
+
+  await page.getByRole("button", { name: "Archive" }).click();
+  await expect(
+    page.getByText("Archive this document lineage?"),
+  ).toBeVisible();
+  expect(documentCalls(state, "archive")).toHaveLength(0);
+  await page.getByRole("button", { name: "Confirm archive" }).click();
+  await expect(
+    page.getByText(
+      "This document lineage is archived. Its immutable version history remains visible, and clean versions remain available through protected download.",
+    ),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Replace" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Archive" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Download clean file" }),
+  ).toBeVisible();
+  expect(documentCalls(state, "archive")).toHaveLength(1);
+  expect(
+    state.documents
+      .filter((item) => item.document_group_id === "diligence-group")
+      .every((item) => item.is_archived),
+  ).toBe(true);
+  expect(browserErrors).toEqual([]);
+});
+
+test("Viewer document access is read-only and clean-only", async ({
+  page,
+}) => {
+  const browserErrors = watchBrowserErrors(page);
+  const state = await installApiMock(page, {
+    role: "viewer",
+    opportunities: [{ current_stage: 2 }],
+    documents: [
+      {
+        id: "viewer-clean",
+        document_group_id: "viewer-clean-group",
+        original_filename: "Approved survey.png",
+        extension: "png",
+        scan_status: "clean",
+      },
+      {
+        id: "viewer-infected",
+        document_group_id: "viewer-infected-group",
+        original_filename: "Blocked image.jpg",
+        extension: "jpg",
+        scan_status: "infected",
+      },
+    ],
+  });
+  await openOnlyOpportunity(page);
+  await openDocuments(page);
+
+  await expect(
+    page.getByLabel("Choose document to upload"),
+  ).toHaveCount(0);
+  await expect(
+    page.getByLabel("Replace Approved survey.png"),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Archive" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Download clean file" }),
+  ).toHaveCount(1);
+  await expect(
+    page.getByText("Malware detected · download blocked"),
+  ).toBeVisible();
+  expect(
+    documentCalls(state).filter((call) => call.method !== "GET"),
+  ).toHaveLength(0);
+  expect(browserErrors).toEqual([]);
+});
+
+test("document controls remain usable on mobile and tablet without overflow", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const browserErrors = watchBrowserErrors(page);
+  await installApiMock(page, {
+    opportunities: [{ current_stage: 5 }],
+    documents: [
+      {
+        id: "responsive-current",
+        document_group_id: "responsive-group",
+        version: 2,
+        replaces: "responsive-history",
+        is_current: true,
+        original_filename: "Current construction schedule.xlsx",
+        extension: "xlsx",
+        scan_status: "clean",
+      },
+      {
+        id: "responsive-history",
+        document_group_id: "responsive-group",
+        version: 1,
+        is_current: false,
+        is_archived: false,
+        original_filename: "Original construction schedule.xlsx",
+        extension: "xlsx",
+        scan_status: "clean",
+      },
+    ],
+  });
+  await openOnlyOpportunity(page);
+  await openDocuments(page);
+
+  await expect(
+    page.getByRole("button", { name: "Download clean file" }),
+  ).toBeVisible();
+  let dimensions = await page.evaluate(() => ({
+    viewport: window.innerWidth,
+    documentWidth: document.documentElement.scrollWidth,
+  }));
+  expect(dimensions.documentWidth).toBeLessThanOrEqual(
+    dimensions.viewport + 1,
+  );
+
+  await page.getByText("Version history").click();
+  await expect(
+    page.getByText("Original construction schedule.xlsx"),
+  ).toBeVisible();
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await expect(
+    page.getByRole("button", {
+      name: "Download clean version 1 of Original construction schedule.xlsx",
+    }),
+  ).toBeVisible();
   dimensions = await page.evaluate(() => ({
     viewport: window.innerWidth,
     documentWidth: document.documentElement.scrollWidth,

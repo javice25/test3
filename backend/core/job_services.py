@@ -335,6 +335,21 @@ def _sync_ai_job_failure(job):
     )
 
 
+def _sync_document_job_failure(job):
+    if (
+        job.job_type != Job.Type.MALWARE_SCANNING
+        or job.related_resource_type != "document"
+    ):
+        return
+    from .document_services import fail_document_scan_for_job
+
+    fail_document_scan_for_job(
+        job=job,
+        code=job.safe_error_code,
+        message=job.safe_error_message,
+    )
+
+
 def _sync_ai_job_retry(job):
     if job.job_type != Job.Type.AI_ANALYSIS:
         return
@@ -348,12 +363,38 @@ def _sync_ai_job_retry(job):
     )
 
 
+def _sync_document_job_retry(job):
+    if (
+        job.job_type != Job.Type.MALWARE_SCANNING
+        or job.related_resource_type != "document"
+    ):
+        return
+    from .document_services import sync_document_scan_retry
+
+    sync_document_scan_retry(
+        job=job,
+        code=job.safe_error_code,
+        message=job.safe_error_message,
+    )
+
+
 def _sync_ai_job_cancellation(job, actor):
     if job.job_type != Job.Type.AI_ANALYSIS:
         return
     from .ai_services import cancel_ai_analysis_for_job
 
     cancel_ai_analysis_for_job(job=job, actor=actor)
+
+
+def _sync_document_job_cancellation(job, actor):
+    if (
+        job.job_type != Job.Type.MALWARE_SCANNING
+        or job.related_resource_type != "document"
+    ):
+        return
+    from .document_services import cancel_document_scan_for_job
+
+    cancel_document_scan_for_job(job=job, actor=actor)
 
 
 def _fail_locked_job(job, *, code, message, actor):
@@ -390,6 +431,7 @@ def _fail_locked_job(job, *, code, message, actor):
         },
     )
     _sync_ai_job_failure(job)
+    _sync_document_job_failure(job)
     return job
 
 
@@ -451,6 +493,7 @@ def retry_job(job_id, *, code, message):
             },
         )
         _sync_ai_job_retry(job)
+        _sync_document_job_retry(job)
         return job, True
 
 
@@ -504,6 +547,7 @@ def cancel_job(*, job, actor):
             },
         )
         _sync_ai_job_cancellation(locked_job, actor)
+        _sync_document_job_cancellation(locked_job, actor)
         transaction.on_commit(
             lambda: _revoke_job(str(locked_job.task_id))
         )

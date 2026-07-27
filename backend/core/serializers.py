@@ -8,6 +8,7 @@ from .models import (
     AIAnalysis,
     Approval,
     AuditEvent,
+    Document,
     FinancialScenario,
     Invitation,
     Job,
@@ -1073,6 +1074,123 @@ class AIAnalysisSerializer(serializers.ModelSerializer):
         return []
 
 
+class DocumentUploadSerializer(serializers.Serializer):
+    ALLOWED_FIELDS = {"opportunity", "stage_record", "file"}
+
+    opportunity = serializers.UUIDField()
+    stage_record = serializers.UUIDField(required=False, allow_null=True)
+    file = serializers.FileField(allow_empty_file=False, write_only=True)
+
+    def to_internal_value(self, data):
+        unexpected = sorted(set(data) - self.ALLOWED_FIELDS)
+        if unexpected:
+            raise serializers.ValidationError(
+                {
+                    field: "This field is not accepted for document uploads."
+                    for field in unexpected
+                }
+            )
+        return super().to_internal_value(data)
+
+
+class DocumentReplaceSerializer(serializers.Serializer):
+    ALLOWED_FIELDS = {"file"}
+
+    file = serializers.FileField(allow_empty_file=False, write_only=True)
+
+    def to_internal_value(self, data):
+        unexpected = sorted(set(data) - self.ALLOWED_FIELDS)
+        if unexpected:
+            raise serializers.ValidationError(
+                {
+                    field: "Replacement uploads accept only a file."
+                    for field in unexpected
+                }
+            )
+        return super().to_internal_value(data)
+
+
+class DocumentSerializer(serializers.ModelSerializer):
+    scan_status_label = serializers.CharField(
+        source="get_scan_status_display",
+        read_only=True,
+    )
+    created_by_email = serializers.EmailField(
+        source="created_by.email",
+        read_only=True,
+    )
+    archived_by_email = serializers.EmailField(
+        source="archived_by.email",
+        read_only=True,
+        allow_null=True,
+    )
+    scan_job = AIAnalysisJobSerializer(read_only=True)
+    is_archived = serializers.SerializerMethodField()
+    allowed_actions = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Document
+        fields = [
+            "id",
+            "opportunity",
+            "stage_record",
+            "document_group_id",
+            "version",
+            "replaces",
+            "is_current",
+            "original_filename",
+            "extension",
+            "reported_content_type",
+            "detected_content_type",
+            "size_bytes",
+            "sha256",
+            "scan_status",
+            "scan_status_label",
+            "scan_job",
+            "scanner_provider",
+            "scanner_version",
+            "safe_error_code",
+            "safe_error_message",
+            "created_by_email",
+            "created_at",
+            "updated_at",
+            "scan_started_at",
+            "scan_completed_at",
+            "released_at",
+            "failed_at",
+            "archived_at",
+            "archived_by_email",
+            "is_archived",
+            "allowed_actions",
+        ]
+        read_only_fields = fields
+
+    def get_is_archived(self, instance):
+        return instance.archived_at is not None
+
+    def get_allowed_actions(self, instance):
+        request = self.context.get("request")
+        if not request or not request.user.is_authenticated:
+            return []
+        try:
+            membership = request.user.membership
+        except Membership.DoesNotExist:
+            return []
+        if membership.organization_id != instance.organization_id:
+            return []
+
+        actions = []
+        if instance.scan_status == "clean":
+            actions.append("download")
+        if (
+            instance.archived_at is None
+            and instance.is_current
+            and membership.role != Membership.Role.VIEWER
+        ):
+            actions.extend(["replace", "archive"])
+        return actions
+
+
 class JobCreateSerializer(serializers.Serializer):
     ALLOWED_FIELDS = {
         "job_type",
@@ -1124,6 +1242,10 @@ class JobCreateSerializer(serializers.Serializer):
         if value == Job.Type.AI_ANALYSIS:
             raise serializers.ValidationError(
                 "Use the AI analysis endpoint to create this job type."
+            )
+        if value == Job.Type.MALWARE_SCANNING:
+            raise serializers.ValidationError(
+                "Use the document upload endpoint to create malware scan jobs."
             )
         return value
 

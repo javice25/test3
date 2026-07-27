@@ -205,6 +205,25 @@ class BackgroundJobApiTests(APITestCase):
             Job.objects.filter(idempotency_key="generic-ai-job").exists()
         )
 
+        dedicated_document_endpoint = self.client.post(
+            reverse("job-list"),
+            self.job_payload(
+                job_type=Job.Type.MALWARE_SCANNING,
+                idempotency_key="generic-malware-job",
+            ),
+            format="json",
+        )
+        self.assertEqual(
+            dedicated_document_endpoint.status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+        self.assertIn("job_type", dedicated_document_endpoint.data)
+        self.assertFalse(
+            Job.objects.filter(
+                idempotency_key="generic-malware-job"
+            ).exists()
+        )
+
         invalid_type = self.client.post(
             reverse("job-list"),
             self.job_payload(job_type="unsupported"),

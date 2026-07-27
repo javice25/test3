@@ -249,6 +249,126 @@ export function getAiAnalysisUsage() {
   return api("/api/ai-analyses/usage/");
 }
 
+function documentFormData(opportunityId, file, stageRecordId = null) {
+  const body = new FormData();
+  body.append("opportunity", opportunityId);
+  if (stageRecordId) body.append("stage_record", stageRecordId);
+  body.append("file", file);
+  return body;
+}
+
+export function listDocuments(opportunityId) {
+  const query = new URLSearchParams({ opportunity: opportunityId });
+  return api(`/api/documents/?${query.toString()}`);
+}
+
+export function getDocument(documentId) {
+  return api(`/api/documents/${encodeURIComponent(documentId)}/`);
+}
+
+export function uploadDocument(
+  opportunityId,
+  file,
+  stageRecordId = null,
+) {
+  return api("/api/documents/", {
+    method: "POST",
+    body: documentFormData(opportunityId, file, stageRecordId),
+  });
+}
+
+export function replaceDocument(documentId, file) {
+  const body = new FormData();
+  body.append("file", file);
+  return api(
+    `/api/documents/${encodeURIComponent(documentId)}/replace/`,
+    {
+      method: "POST",
+      body,
+    },
+  );
+}
+
+export function archiveDocument(documentId) {
+  return api(
+    `/api/documents/${encodeURIComponent(documentId)}/archive/`,
+    {
+      method: "POST",
+      body: {},
+    },
+  );
+}
+
+function downloadFilename(response, fallback) {
+  const disposition =
+    response.headers.get("content-disposition") || "";
+  const encoded = disposition.match(
+    /filename\*=UTF-8''([^;]+)/i,
+  )?.[1];
+  const plain = disposition.match(/filename="?([^";]+)"?/i)?.[1];
+  let candidate = fallback || "document";
+
+  if (encoded) {
+    try {
+      candidate = decodeURIComponent(encoded);
+    } catch {
+      candidate = fallback || "document";
+    }
+  } else if (plain) {
+    candidate = plain;
+  }
+
+  return candidate.split(/[\\/]/).pop() || "document";
+}
+
+export async function downloadDocument(documentId, fallbackFilename) {
+  let response;
+  try {
+    response = await fetch(
+      `/api/documents/${encodeURIComponent(documentId)}/download/`,
+      {
+        credentials: "include",
+        headers: { Accept: "application/octet-stream" },
+      },
+    );
+  } catch {
+    throw new ApiError(
+      "BuildSight could not reach the server. Check your connection and try again.",
+    );
+  }
+
+  if (!response.ok) {
+    const contentType = response.headers.get("content-type") || "";
+    let payload = null;
+    try {
+      payload = contentType.includes("application/json")
+        ? await response.json()
+        : await response.text();
+    } catch {
+      payload = null;
+    }
+    throw new ApiError(
+      errorMessage(payload, response.status),
+      response.status,
+      payload,
+    );
+  }
+
+  const blob = await response.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = objectUrl;
+  link.download = downloadFilename(response, fallbackFilename);
+  link.hidden = true;
+  document.body.append(link);
+  try {
+    link.click();
+  } finally {
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 0);
+  }
+}
+
 export function fieldErrors(error) {
   const details = error?.details;
   if (!details || typeof details !== "object" || Array.isArray(details)) {

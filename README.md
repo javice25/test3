@@ -13,10 +13,10 @@ React interface demonstrates a deal moving through nine stages:
 8. Manage Assets
 9. Reinvest Profits
 
-This branch contains Paid Beta foundation work through Step 5. It combines the
+This branch contains Paid Beta foundation work through Step 6. It combines the
 existing React/Vite interface with Django REST Framework, PostgreSQL,
 approval-gated financial scenarios, a persistent Celery job queue, and
-versioned server-side parcel analysis.
+versioned server-side parcel analysis and private opportunity documents.
 
 ## Paid Beta foundation status
 
@@ -41,6 +41,8 @@ Included:
 - Versioned Analyze with AI runs using a server-side provider adapter
 - Structured result validation, usage limits, cost estimates, retries, and
   preservation of the last selected valid analysis
+- Private opportunity document uploads with immutable replacements, malware
+  scan states, clean-only downloads, lineage archive, and Viewer read access
 - Append-only organization audit events
 - PostgreSQL configuration for normal development settings
 - Isolated in-memory SQLite settings for automated backend tests
@@ -54,7 +56,8 @@ Not included or production-ready:
 - A client-selected production AI provider or authoritative zoning/market data
 - The full planned production role matrix or custom roles
 - Stripe Checkout, subscriptions, invoicing, tax, or webhook processing
-- Document uploads or object storage
+- Production object storage, a production malware-scanning provider, storage
+  lifecycle rules, or managed encryption-key integration
 - Production implementations for email, malware-scan, and PDF job types
 - Production email delivery
 - GIS/PostGIS behavior
@@ -84,10 +87,11 @@ Step 4 introduced four placeholder job types:
 - Malware scanning
 - PDF generation
 
-Step 5 now connects the AI job type to the versioned analysis service and local
-fake provider. Transactional email, malware scanning, and PDF generation remain
-side-effect-free placeholders. Do not treat their completed jobs as evidence
-that a real email, scan, or PDF operation occurred.
+Step 5 connects the AI job type to the versioned analysis service and local
+fake provider. Step 6 connects malware-scan jobs to private document versions
+and a deterministic development scanner. Transactional email and PDF
+generation remain side-effect-free placeholders. Do not treat their completed
+jobs as evidence that a real email or PDF operation occurred.
 
 ## Paid Beta Step 5 status
 
@@ -120,6 +124,35 @@ Before production launch, live PostgreSQL, Redis, Celery worker and scheduler,
 concurrency behavior, and the selected real-provider integration must be
 validated together in staging.
 
+## Paid Beta Step 6 status
+
+Step 6 adds organization-isolated documents to every saved opportunity. Owners
+and Team Members can upload PDF, DOCX, XLSX, CSV, JPG, JPEG, and PNG files up to 25
+MB. The browser sends multipart data only to Django. Django validates the
+reported type, extension, size, and file signature before writing a private
+quarantine object and enqueueing a persistent malware-scan job.
+
+Document states are pending, scanning, clean, infected, and failed. They remain
+visible after closing the document panel, refreshing, signing out, or closing
+React because every version and job is stored on the server. Download fails
+closed unless the saved version is clean. Downloads stream through the
+authenticated Django endpoint with private no-store headers; the API never
+returns a storage path, storage key, presigned token, or public object URL.
+
+Replacing a document creates a new immutable version in the same
+`document_group_id` lineage. Prior files and rows remain historical; the
+replacement never overwrites them. Archiving requires explicit confirmation
+and archives the entire lineage without deleting its rows or private objects.
+Archived or historical clean versions remain available through protected
+download, while replacement and archive actions apply only to the current,
+unarchived version. Viewers can inspect history and download clean versions
+but cannot upload, replace, or archive.
+
+Local development uses private filesystem storage and a deterministic fake
+scanner. The fake scanner has no external side effects and is not an antivirus
+product. A client-selected production scanner and production object-storage
+adapter are still required before launch.
+
 ## Development architecture
 
 ```text
@@ -136,16 +169,19 @@ Django REST Framework
   | DATABASE_URL            | CELERY_BROKER_URL
   v                         v
 PostgreSQL                 Redis
-                              |
-                              v
-                         Celery worker
-                              |
-                +-------------+-------------+
-                |                           |
-                | job/analysis state        | provider interface
-                v                           v
-           PostgreSQL              deterministic local fake
-                                   (development and tests)
+  |                           |
+  | version metadata          v
+  |                      Celery worker
+  |                           |
+  +---------------------------+----------------------+
+                              |                      |
+                              | analysis adapter     | document scan adapter
+                              v                      v
+                     deterministic fake      deterministic fake scanner
+                              |                      |
+                              v                      v
+                        validated result      private local storage
+                                             (development only)
 ```
 
 Default local addresses:
@@ -198,6 +234,11 @@ unsafe requests must first obtain a CSRF token and send it as `X-CSRFToken`.
 | `POST` | `/api/ai-analyses/{id}/retry/` | Create an idempotent retry version |
 | `POST` | `/api/ai-analyses/{id}/cancel/` | Safely cancel active analysis work |
 | `GET` | `/api/ai-analyses/usage/` | Read organization monthly run and estimated-cost usage |
+| `GET`, `POST` | `/api/documents/` | List document versions or upload an opportunity/stage file |
+| `GET` | `/api/documents/{id}/` | Read one persistent document and scan-job state |
+| `POST` | `/api/documents/{id}/replace/` | Add an immutable replacement version using a file-only multipart body |
+| `POST` | `/api/documents/{id}/archive/` | Archive the complete document lineage without deleting versions |
+| `GET` | `/api/documents/{id}/download/` | Stream one clean version through the authenticated backend |
 
 The Owner manages workspace/team settings and all opportunities. Team Members
 can create, edit, archive, and advance opportunities. Owners and Team Members
@@ -205,7 +246,9 @@ can create and cancel background jobs. Viewers can read workspace jobs but
 cannot create or cancel them. Owners and Team Members can start, retry, and
 cancel analysis runs; Viewers have read-only analysis access. These rules are
 enforced by the API, and organization-scoped querysets prevent callers from
-selecting another workspace's records by ID.
+selecting another workspace's records by ID. Owners and Team Members can
+upload, replace, and archive documents. Viewers have read-only document
+history and can download only versions the server has marked clean.
 
 ## Prerequisites
 
@@ -422,6 +465,80 @@ The provider class setting is executable server configuration. Allow only
 reviewed backend classes; never accept it from a browser request or customer
 input.
 
+## Local private document storage and scanner
+
+The default document storage adapter writes beneath
+`.private-document-storage/` at the repository root. Django resolves this
+location against `PROJECT_ROOT`, so Django and Celery use the same directory
+even when started from different working directories. The directory is ignored
+by Git. The adapter requests directory mode `0700` and file mode `0600` where
+the operating system supports those permissions.
+
+This directory must remain private:
+
+- Never mount it through Django static/media serving, Vite, a public web
+  server, a synchronized public folder, or a CDN.
+- Do not email or expose its generated object names.
+- Do not inspect or modify files there while an upload or replacement is being
+  scanned.
+- Treat clearing the directory as destructive: database versions would remain
+  while their corresponding private objects became unavailable.
+
+The local deterministic scanner records provider `deterministic_fake` and
+version `1`. It marks an otherwise valid file infected when the file contains
+the configured `DOCUMENT_FAKE_SCANNER_INFECTED_MARKER`; the committed
+development marker is `BUILDSIGHT_TEST_MALWARE`. All other valid fixtures are
+marked clean. This behavior exists only to exercise quarantine, failure,
+download blocking, audit, and user-interface paths. It does not detect real
+malware and must never be selected in production.
+
+Manual local review:
+
+1. Start PostgreSQL, Redis, Django, Celery, and React using the commands in this
+   document.
+2. Sign in, open an opportunity and select **Documents** in its header.
+3. Upload one supported file without the marker. Confirm pending/scanning state
+   survives a browser refresh, then confirm a clean-only download appears.
+4. Replace it with another supported file. Expand **Version history** and
+   confirm both immutable versions remain.
+5. Select **Archive**, cancel once, then confirm. Confirm replacement remains
+   disabled while clean historical downloads remain protected.
+6. Create an otherwise valid CSV containing
+   `BUILDSIGHT_TEST_MALWARE`, upload it, and confirm the infected state blocks
+   every download.
+7. Sign out and back in. Confirm saved versions and states reload from Django.
+8. Repeat as a Viewer and confirm upload, replacement, and archive controls are
+   absent.
+
+Celery must be running for pending documents to leave the queue. Django and the
+worker must use the same database, broker, document adapter settings, and
+private storage root.
+
+The `DOCUMENT_S3_*` variables reserve a credential-free configuration
+foundation for a future private object-storage adapter. They do not implement
+S3 storage, create a bucket, grant access, encrypt objects, or generate signed
+URLs. A production adapter must be implemented and reviewed after the client
+selects a provider. Credentials must live in the deployment secret manager,
+never `.env.example`, `VITE_*`, frontend source, document metadata, or API
+responses.
+
+Document staging limitations and release gates:
+
+- This workstation cannot validate live PostgreSQL/Redis/Celery concurrency,
+  cross-process private-storage permissions, or worker recovery.
+- The local adapter is not shared durable storage and is unsuitable for
+  horizontally scaled web and worker processes.
+- No production object-storage adapter, private bucket policy, KMS policy,
+  retention/lifecycle policy, versioned backup, restore drill, or disaster
+  recovery procedure has been implemented.
+- No production malware vendor, licensing, credentials, signature-update
+  process, outage policy, quarantine-retention policy, or false-positive
+  review process has been selected.
+- Staging must verify simultaneous replacements, archive/scan races, worker
+  retries, large-file memory behavior, interrupted uploads/downloads, safe
+  content headers, tenant isolation, audit completeness, and backup/restore
+  before customer files are accepted.
+
 ## Frontend setup and run
 
 In a second terminal at the repository root:
@@ -454,7 +571,9 @@ The test settings intentionally use an isolated in-memory SQLite database.
 They do not read or modify the development PostgreSQL database. They also use
 Celery's in-memory broker and result backend with eager execution, so automated
 tests do not require Redis or a running worker. AI-analysis tests use the
-deterministic fake provider and never require external provider credentials.
+deterministic fake provider, and document tests use temporary private storage
+with the deterministic fake scanner. They never require external provider or
+object-storage credentials and do not modify the normal local storage root.
 
 PostgreSQL integration validation is a required release gate before production
 launch. The approval migrations, legacy-opportunity reset, row-lock behavior,
@@ -482,6 +601,9 @@ process it created. The browser scenarios mock the documented `/api` contract,
 so they do not require PostgreSQL or a running Django process. Backend tests
 separately verify the real API, CSRF enforcement, permissions, persistence
 rules, and two-workspace isolation.
+The browser document scenarios mock Django's multipart, scan-state, version,
+archive, and protected-download contract; they do not run a real malware
+engine.
 
 Windows:
 
@@ -560,6 +682,15 @@ web server.
 | `AI_ANALYSIS_INPUT_COST_PER_MILLION_TOKENS_USD` | Input-token estimate rate |
 | `AI_ANALYSIS_OUTPUT_COST_PER_MILLION_TOKENS_USD` | Output-token estimate rate |
 | `AI_ANALYSIS_MAX_SNAPSHOT_BYTES` | Maximum serialized parcel snapshot size |
+| `DOCUMENT_MAX_UPLOAD_BYTES` | Maximum accepted document size; capped at 25 MB |
+| `DOCUMENT_STORAGE_ADAPTER_CLASS` | Reviewed server-side private storage adapter |
+| `DOCUMENT_LOCAL_STORAGE_ROOT` | Ignored development-only private filesystem root |
+| `DOCUMENT_MALWARE_SCANNER_CLASS` | Reviewed server-side malware-scanner adapter |
+| `DOCUMENT_FAKE_SCANNER_INFECTED_MARKER` | Non-secret deterministic test marker |
+| `DOCUMENT_S3_BUCKET` | Reserved future private object-storage bucket name |
+| `DOCUMENT_S3_REGION` | Reserved future object-storage region |
+| `DOCUMENT_S3_ENDPOINT_URL` | Reserved future S3-compatible endpoint |
+| `DOCUMENT_S3_KEY_PREFIX` | Reserved future private-object key prefix |
 | `VITE_API_PROXY_TARGET` | Django target for the Vite development proxy |
 
 Local HTTP requires both cookie-secure flags to be `false`. Production must use
@@ -623,6 +754,25 @@ not verify PostgreSQL connectivity.
   schema version, limits, and costs match `.env.example`.
 - Restart Django and Celery after changing server-side provider settings.
 
+### A document remains pending or cannot be downloaded
+
+- Confirm the Celery worker is running and consuming the same queue Django
+  uses.
+- Confirm Django and Celery resolve the same
+  `DOCUMENT_LOCAL_STORAGE_ROOT` and can read/write it.
+- Confirm the database version points to a scan job and review its safe status
+  and error code in the application; do not expose a storage key or raw worker
+  exception.
+- Confirm the selected file extension, reported MIME type, detected signature,
+  and size meet the supported-file rules.
+- Download is intentionally unavailable for pending, scanning, infected,
+  failed, or unknown states. Do not bypass this check by serving the local
+  storage directory.
+- The deterministic marker is only for local testing. If it appears in an
+  otherwise valid fixture, the expected result is infected.
+- Restart Django and Celery after changing document adapters, limits, marker,
+  or storage-root settings.
+
 ## Security notes
 
 - `.env` and all `.env.*` files except `.env.example` are ignored by Git.
@@ -640,3 +790,8 @@ not verify PostgreSQL connectivity.
 - Do not send parcel data to a production AI provider until the client has
   approved the provider's data handling, retention, licensing, and geographic
   processing terms.
+- Never expose `.private-document-storage/` through static/media routes or
+  return storage locators in API responses. Production document downloads must
+  remain authenticated, authorized, private, and clean-only.
+- Replace the deterministic scanner and local filesystem adapter before
+  accepting customer documents in production.

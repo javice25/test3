@@ -1414,6 +1414,336 @@ class AIAnalysis(models.Model):
         return f"{self.opportunity.name}: AI analysis v{self.version}"
 
 
+class ProtectedDocumentQuerySet(models.QuerySet):
+    def update(self, **kwargs):
+        if kwargs == {"scan_job": None}:
+            return super().update(**kwargs)
+        raise ValidationError(
+            "Document records cannot be updated in bulk."
+        )
+
+    def delete(self):
+        raise ValidationError("Document records cannot be deleted.")
+
+
+class Document(models.Model):
+    class ScanStatus(models.TextChoices):
+        PENDING = "pending", "Pending"
+        SCANNING = "scanning", "Scanning"
+        CLEAN = "clean", "Clean"
+        INFECTED = "infected", "Infected"
+        FAILED = "failed", "Failed"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.PROTECT,
+        related_name="documents",
+    )
+    opportunity = models.ForeignKey(
+        Opportunity,
+        on_delete=models.PROTECT,
+        related_name="documents",
+    )
+    stage_record = models.ForeignKey(
+        StageRecord,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="documents",
+    )
+    document_group_id = models.UUIDField(default=uuid.uuid4, editable=False)
+    version = models.PositiveIntegerField(default=1)
+    replaces = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="replacements",
+    )
+    is_current = models.BooleanField(default=True)
+    original_filename = models.CharField(max_length=255)
+    extension = models.CharField(max_length=10)
+    reported_content_type = models.CharField(max_length=150)
+    detected_content_type = models.CharField(max_length=150)
+    size_bytes = models.PositiveBigIntegerField()
+    sha256 = models.CharField(max_length=64)
+    storage_key = models.CharField(max_length=500, unique=True)
+    scan_status = models.CharField(
+        max_length=20,
+        choices=ScanStatus.choices,
+        default=ScanStatus.PENDING,
+    )
+    scan_job = models.OneToOneField(
+        Job,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="document_scan",
+    )
+    scanner_provider = models.CharField(max_length=100, blank=True)
+    scanner_version = models.CharField(max_length=100, blank=True)
+    safe_error_code = models.CharField(max_length=100, blank=True)
+    safe_error_message = models.CharField(max_length=500, blank=True)
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="created_documents",
+    )
+    archived_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="archived_documents",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    scan_started_at = models.DateTimeField(null=True, blank=True)
+    scan_completed_at = models.DateTimeField(null=True, blank=True)
+    released_at = models.DateTimeField(null=True, blank=True)
+    failed_at = models.DateTimeField(null=True, blank=True)
+    archived_at = models.DateTimeField(null=True, blank=True)
+
+    objects = ProtectedDocumentQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["document_group_id", "version"],
+                name="unique_document_group_version",
+            ),
+            models.UniqueConstraint(
+                fields=["document_group_id"],
+                condition=models.Q(is_current=True),
+                name="one_current_document_version",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(version__gte=1),
+                name="document_version_at_least_one",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(
+                    size_bytes__gte=1,
+                    size_bytes__lte=26214400,
+                ),
+                name="document_size_valid",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["organization", "opportunity", "-created_at"],
+                name="document_tenant_opp_idx",
+            ),
+            models.Index(
+                fields=["organization", "scan_status", "-created_at"],
+                name="document_tenant_scan_idx",
+            ),
+            models.Index(
+                fields=["document_group_id", "-version"],
+                name="document_group_version_idx",
+            ),
+        ]
+
+    @property
+    def is_archived(self):
+        return self.archived_at is not None
+
+    @property
+    def is_quarantined(self):
+        return self.scan_status != self.ScanStatus.CLEAN
+
+    def _validate_tenant_links(self):
+        if self.opportunity.organization_id != self.organization_id:
+            raise ValidationError(
+                "Document organization must match its opportunity."
+            )
+        if self.stage_record_id:
+            if self.stage_record.opportunity_id != self.opportunity_id:
+                raise ValidationError(
+                    "Document stage must belong to its opportunity."
+                )
+        if self.scan_job_id:
+            if self.scan_job.organization_id != self.organization_id:
+                raise ValidationError(
+                    "Document scan job must belong to the same organization."
+                )
+            if self.scan_job.job_type != Job.Type.MALWARE_SCANNING:
+                raise ValidationError(
+                    "Document must link to a malware scanning job."
+                )
+            if (
+                self.scan_job.related_resource_type != "document"
+                or self.scan_job.related_resource_id != str(self.pk)
+            ):
+                raise ValidationError(
+                    "Document scan job must reference this document."
+                )
+        if self.replaces_id:
+            if self.replaces.organization_id != self.organization_id:
+                raise ValidationError(
+                    "Replaced document must belong to the same organization."
+                )
+            if self.replaces.opportunity_id != self.opportunity_id:
+                raise ValidationError(
+                    "Replaced document must belong to the same opportunity."
+                )
+            if self.replaces.document_group_id != self.document_group_id:
+                raise ValidationError(
+                    "Replacement must remain in the same document lineage."
+                )
+            if self.replaces.version >= self.version:
+                raise ValidationError(
+                    "Replacement must have a later version."
+                )
+
+    def save(self, *args, **kwargs):
+        self._validate_tenant_links()
+        if self._state.adding:
+            if not self.scan_job_id:
+                raise ValidationError(
+                    "New documents require a malware scanning job."
+                )
+            if self.scan_status != self.ScanStatus.PENDING:
+                raise ValidationError("New documents must begin pending.")
+            if self.version == 1 and self.replaces_id:
+                raise ValidationError(
+                    "The first document version cannot replace another version."
+                )
+            if self.version > 1 and not self.replaces_id:
+                raise ValidationError(
+                    "Later document versions must identify the version replaced."
+                )
+            if any(
+                [
+                    self.scanner_provider,
+                    self.scanner_version,
+                    self.safe_error_code,
+                    self.safe_error_message,
+                    self.scan_started_at,
+                    self.scan_completed_at,
+                    self.released_at,
+                    self.failed_at,
+                    self.archived_at,
+                    self.archived_by_id,
+                ]
+            ):
+                raise ValidationError(
+                    "New documents cannot contain scan or archive results."
+                )
+            return super().save(*args, **kwargs)
+
+        original = type(self).objects.get(pk=self.pk)
+        immutable_fields = (
+            "organization_id",
+            "opportunity_id",
+            "stage_record_id",
+            "document_group_id",
+            "version",
+            "replaces_id",
+            "original_filename",
+            "extension",
+            "reported_content_type",
+            "detected_content_type",
+            "size_bytes",
+            "sha256",
+            "storage_key",
+            "scan_job_id",
+            "created_by_id",
+            "created_at",
+        )
+        if any(
+            getattr(self, field) != getattr(original, field)
+            for field in immutable_fields
+        ):
+            raise ValidationError(
+                "Document identity and stored content are immutable."
+            )
+        if original.is_current is False and self.is_current is True:
+            raise ValidationError(
+                "A historical document version cannot become current again."
+            )
+        if original.archived_at and (
+            self.archived_at != original.archived_at
+            or self.archived_by_id != original.archived_by_id
+        ):
+            raise ValidationError("Archived documents cannot be restored.")
+        if original.scan_status in {
+            self.ScanStatus.CLEAN,
+            self.ScanStatus.INFECTED,
+            self.ScanStatus.FAILED,
+        }:
+            immutable_scan_fields = (
+                "scan_status",
+                "scanner_provider",
+                "scanner_version",
+                "safe_error_code",
+                "safe_error_message",
+                "scan_started_at",
+                "scan_completed_at",
+                "released_at",
+                "failed_at",
+            )
+            if any(
+                getattr(self, field) != getattr(original, field)
+                for field in immutable_scan_fields
+            ):
+                raise ValidationError(
+                    "Terminal document scan results are immutable."
+                )
+
+        status_transitions = {
+            self.ScanStatus.PENDING: {
+                self.ScanStatus.SCANNING,
+                self.ScanStatus.FAILED,
+            },
+            self.ScanStatus.SCANNING: {
+                self.ScanStatus.PENDING,
+                self.ScanStatus.CLEAN,
+                self.ScanStatus.INFECTED,
+                self.ScanStatus.FAILED,
+            },
+            self.ScanStatus.CLEAN: set(),
+            self.ScanStatus.INFECTED: set(),
+            self.ScanStatus.FAILED: set(),
+        }
+        if (
+            self.scan_status != original.scan_status
+            and self.scan_status not in status_transitions[original.scan_status]
+        ):
+            raise ValidationError("Invalid document scan status transition.")
+        if self.scan_status == self.ScanStatus.CLEAN and (
+            not self.scan_completed_at or not self.released_at
+        ):
+            raise ValidationError(
+                "Clean documents require scan and release timestamps."
+            )
+        if self.scan_status == self.ScanStatus.INFECTED and (
+            not self.scan_completed_at or not self.safe_error_code
+        ):
+            raise ValidationError(
+                "Infected documents require scan results."
+            )
+        if self.scan_status == self.ScanStatus.FAILED and (
+            not self.failed_at or not self.safe_error_code
+        ):
+            raise ValidationError(
+                "Failed documents require a safe error."
+            )
+        if bool(self.archived_at) != bool(self.archived_by_id):
+            raise ValidationError(
+                "Archived documents require an actor and timestamp."
+            )
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Document records cannot be deleted.")
+
+    def __str__(self):
+        return f"{self.original_filename} v{self.version}"
+
+
 class StageTransition(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     organization = models.ForeignKey(

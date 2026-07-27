@@ -5,8 +5,10 @@ from django.conf import settings
 from django.contrib.auth import authenticate, login, logout, password_validation
 from django.contrib.auth.tokens import default_token_generator
 from django.core import signing
+from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
+from django.http import FileResponse
 from django.db.models import Prefetch
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -23,6 +25,7 @@ from rest_framework.exceptions import (
     PermissionDenied,
 )
 from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -63,10 +66,18 @@ from .job_services import (
     create_job,
     queue_health,
 )
+from .document_services import (
+    DocumentConflict,
+    archive_document,
+    create_document,
+    open_clean_document,
+    replace_document,
+)
 from .models import (
     AIAnalysis,
     Approval,
     AuditEvent,
+    Document,
     FinancialScenario,
     Invitation,
     Job,
@@ -90,6 +101,9 @@ from .serializers import (
     ApprovalApproveSerializer,
     ApprovalRejectSerializer,
     AuditEventSerializer,
+    DocumentReplaceSerializer,
+    DocumentSerializer,
+    DocumentUploadSerializer,
     FinancialScenarioNameSerializer,
     FinancialScenarioSerializer,
     InvitationSerializer,
@@ -1333,6 +1347,503 @@ class AIAnalysisViewSet(viewsets.ReadOnlyModelViewSet):
         return Response(
             ai_usage_summary(organization=membership.organization)
         )
+
+
+class DocumentViewSet(viewsets.ReadOnlyModelViewSet):
+    serializer_class = DocumentSerializer
+    permission_classes = [IsAuthenticated, VerifiedUser, HasWorkspace]
+    http_method_names = ["get", "post", "head", "options"]
+    upload_actions = {"create", "replace"}
+
+    def initialize_request(self, request, *args, **kwargs):
+        self._incoming_action = self.action_map.get(request.method.lower())
+        return super().initialize_request(request, *args, **kwargs)
+
+    def get_parsers(self):
+        if getattr(self, "_incoming_action", None) in self.upload_actions:
+            return [MultiPartParser(), FormParser()]
+        return super().get_parsers()
+
+    def _audit_access_blocked(
+        self,
+        request,
+        *,
+        action,
+        object_id="unresolved",
+        reason="access_denied",
+    ):
+        membership = request_membership(request)
+        if not membership:
+            return
+        AuditEvent.objects.create(
+            organization=membership.organization,
+            actor=request.user,
+            event_type="document.access_blocked",
+            object_type="core.document",
+            object_id=str(object_id or "unresolved")[:100],
+            description=f"Blocked document {action} request.",
+            metadata={
+                "action": action,
+                "reason": str(reason)[:100],
+            },
+        )
+
+    def _audit_upload_rejected(
+        self,
+        request,
+        *,
+        action,
+        uploaded_file=None,
+        reason="invalid_document",
+        object_id="unresolved",
+    ):
+        membership = request_membership(request)
+        if not membership:
+            return
+        raw_filename = getattr(uploaded_file, "name", "") or ""
+        leaf_filename = (
+            str(raw_filename).replace("\\", "/").rsplit("/", 1)[-1][:255]
+        )
+        safe_filename = "".join(
+            character
+            for character in leaf_filename
+            if ord(character) >= 32 and ord(character) != 127
+        )
+        size = getattr(uploaded_file, "size", None)
+        AuditEvent.objects.create(
+            organization=membership.organization,
+            actor=request.user,
+            event_type="document.upload_rejected",
+            object_type="core.document",
+            object_id=str(object_id or "unresolved")[:100],
+            description="A document upload was rejected.",
+            metadata={
+                "action": action,
+                "reason": str(reason)[:100],
+                "filename": safe_filename,
+                "size_bytes": size if isinstance(size, int) else None,
+            },
+        )
+
+    @staticmethod
+    def _first_serializer_error(errors):
+        if isinstance(errors, dict):
+            for value in errors.values():
+                return DocumentViewSet._first_serializer_error(value)
+        if isinstance(errors, (list, tuple)):
+            for value in errors:
+                return DocumentViewSet._first_serializer_error(value)
+        code = getattr(errors, "code", None) or "invalid_document"
+        return str(code), str(errors)
+
+    @staticmethod
+    def _django_validation_error(error):
+        if getattr(error, "code", None) and getattr(
+            error,
+            "safe_message",
+            None,
+        ):
+            return error.code, error.safe_message
+        error_items = []
+        if hasattr(error, "error_dict"):
+            for values in error.error_dict.values():
+                error_items.extend(values)
+        elif hasattr(error, "error_list"):
+            error_items.extend(error.error_list)
+        if error_items:
+            first = error_items[0]
+            return (
+                getattr(first, "code", None) or "invalid_document",
+                str(first.message),
+            )
+        messages = getattr(error, "messages", None) or []
+        return (
+            getattr(error, "code", None) or "invalid_document",
+            str(messages[0] if messages else "The document is invalid."),
+        )
+
+    @staticmethod
+    def _validation_status(code):
+        if code == "file_too_large":
+            return status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+        return status.HTTP_400_BAD_REQUEST
+
+    @staticmethod
+    def _safe_error_response(code, detail, status_code):
+        return Response(
+            {
+                "code": str(code)[:100],
+                "detail": str(detail)[:500],
+                "status": status_code,
+            },
+            status=status_code,
+        )
+
+    def _validate_request_serializer(
+        self,
+        request,
+        serializer_class,
+        *,
+        action,
+        object_id="unresolved",
+    ):
+        serializer = serializer_class(data=request.data)
+        if serializer.is_valid():
+            return serializer
+        code, detail = self._first_serializer_error(serializer.errors)
+        self._audit_upload_rejected(
+            request,
+            action=action,
+            uploaded_file=request.FILES.get("file"),
+            reason=code,
+            object_id=object_id,
+        )
+        return self._safe_error_response(
+            code,
+            detail,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+    def _related_object(self, request, model, object_id, **filters):
+        audit_action = filters.pop("_audit_action", "upload")
+        try:
+            return model.objects.get(pk=object_id, **filters)
+        except (model.DoesNotExist, DjangoValidationError, ValueError):
+            self._audit_access_blocked(
+                request,
+                action=audit_action,
+                object_id=object_id,
+                reason="not_found",
+            )
+            raise NotFound("Document resource not found.") from None
+
+    def get_queryset(self):
+        membership = request_membership(self.request)
+        if not membership:
+            return Document.objects.none()
+        queryset = Document.objects.filter(
+            organization=membership.organization,
+        ).select_related(
+            "opportunity",
+            "stage_record",
+            "replaces",
+            "scan_job",
+            "created_by",
+            "archived_by",
+        )
+        opportunity_id = self.request.query_params.get("opportunity")
+        if opportunity_id:
+            opportunity = self._related_object(
+                self.request,
+                Opportunity,
+                opportunity_id,
+                organization=membership.organization,
+                _audit_action="list",
+            )
+            queryset = queryset.filter(opportunity=opportunity)
+        stage_record_id = self.request.query_params.get("stage_record")
+        if stage_record_id:
+            stage_record = self._related_object(
+                self.request,
+                StageRecord,
+                stage_record_id,
+                opportunity__organization=membership.organization,
+                _audit_action="list",
+            )
+            queryset = queryset.filter(stage_record=stage_record)
+        scan_status = self.request.query_params.get("scan_status")
+        if scan_status:
+            valid_statuses = {choice for choice, _label in Document.ScanStatus.choices}
+            if scan_status not in valid_statuses:
+                self._audit_access_blocked(
+                    self.request,
+                    action="list",
+                    reason="invalid_scan_status",
+                )
+                raise serializers.ValidationError(
+                    {"scan_status": "Select a valid document scan status."}
+                )
+            queryset = queryset.filter(scan_status=scan_status)
+        archived = self.request.query_params.get("archived")
+        if archived:
+            normalized = archived.lower()
+            if normalized not in {"true", "false"}:
+                self._audit_access_blocked(
+                    self.request,
+                    action="list",
+                    reason="invalid_archived_filter",
+                )
+                raise serializers.ValidationError(
+                    {"archived": "Use true or false."}
+                )
+            lookup = (
+                {"archived_at__isnull": False}
+                if normalized == "true"
+                else {"archived_at__isnull": True}
+            )
+            queryset = queryset.filter(**lookup)
+        return queryset
+
+    def get_object(self):
+        membership = request_membership(self.request)
+        lookup_value = self.kwargs.get(self.lookup_field)
+        try:
+            document = (
+                Document.objects.filter(
+                    organization=membership.organization,
+                )
+                .select_related(
+                    "opportunity",
+                    "stage_record",
+                    "replaces",
+                    "scan_job",
+                    "created_by",
+                    "archived_by",
+                )
+                .get(pk=lookup_value)
+            )
+        except (Document.DoesNotExist, DjangoValidationError, ValueError):
+            self._audit_access_blocked(
+                self.request,
+                action=getattr(self, "action", "retrieve"),
+                object_id=lookup_value,
+                reason="not_found",
+            )
+            raise NotFound("Document not found.") from None
+        self.check_object_permissions(self.request, document)
+        return document
+
+    def _ensure_mutation_role(self, request, *, action, object_id="unresolved"):
+        membership = request_membership(request)
+        if membership.role == Membership.Role.VIEWER:
+            self._audit_access_blocked(
+                request,
+                action=action,
+                object_id=object_id,
+                reason="read_only_role",
+            )
+            raise PermissionDenied("Viewer accounts have read-only access.")
+        return membership
+
+    def _response(self, request, document, *, status_code=status.HTTP_200_OK):
+        document = self.get_queryset().get(pk=document.pk)
+        return Response(
+            DocumentSerializer(
+                document,
+                context={"request": request},
+            ).data,
+            status=status_code,
+        )
+
+    def create(self, request, *args, **kwargs):
+        membership = self._ensure_mutation_role(request, action="upload")
+        request_serializer = self._validate_request_serializer(
+            request,
+            DocumentUploadSerializer,
+            action="upload",
+        )
+        if isinstance(request_serializer, Response):
+            return request_serializer
+        data = request_serializer.validated_data
+        opportunity = self._related_object(
+            request,
+            Opportunity,
+            data["opportunity"],
+            organization=membership.organization,
+            _audit_action="upload",
+        )
+        stage_record = None
+        if "stage_record" in data and data["stage_record"] is not None:
+            stage_record = self._related_object(
+                request,
+                StageRecord,
+                data["stage_record"],
+                opportunity=opportunity,
+                _audit_action="upload",
+            )
+        uploaded_file = data["file"]
+        try:
+            document = create_document(
+                organization=membership.organization,
+                actor=request.user,
+                opportunity=opportunity,
+                stage_record=stage_record,
+                uploaded_file=uploaded_file,
+            )
+        except DjangoValidationError as error:
+            code, detail = self._django_validation_error(error)
+            self._audit_upload_rejected(
+                request,
+                action="upload",
+                uploaded_file=uploaded_file,
+                reason=code,
+            )
+            return self._safe_error_response(
+                code,
+                detail,
+                self._validation_status(code),
+            )
+        except DjangoPermissionDenied:
+            self._audit_access_blocked(
+                request,
+                action="upload",
+                reason="access_denied",
+            )
+            raise PermissionDenied("Document access was denied.") from None
+        except DocumentConflict as conflict:
+            self._audit_upload_rejected(
+                request,
+                action="upload",
+                uploaded_file=uploaded_file,
+                reason=conflict.code,
+            )
+            return self._safe_error_response(
+                conflict.code,
+                conflict.message,
+                status.HTTP_409_CONFLICT,
+            )
+        return self._response(
+            request,
+            document,
+            status_code=status.HTTP_201_CREATED,
+        )
+
+    @action(detail=True, methods=["post"])
+    def replace(self, request, pk=None):
+        document = self.get_object()
+        self._ensure_mutation_role(
+            request,
+            action="replace",
+            object_id=document.pk,
+        )
+        request_serializer = self._validate_request_serializer(
+            request,
+            DocumentReplaceSerializer,
+            action="replace",
+            object_id=document.pk,
+        )
+        if isinstance(request_serializer, Response):
+            return request_serializer
+        uploaded_file = request_serializer.validated_data["file"]
+        try:
+            replacement = replace_document(
+                document=document,
+                actor=request.user,
+                uploaded_file=uploaded_file,
+            )
+        except DjangoValidationError as error:
+            code, detail = self._django_validation_error(error)
+            self._audit_upload_rejected(
+                request,
+                action="replace",
+                uploaded_file=uploaded_file,
+                reason=code,
+                object_id=document.pk,
+            )
+            return self._safe_error_response(
+                code,
+                detail,
+                self._validation_status(code),
+            )
+        except DjangoPermissionDenied:
+            self._audit_access_blocked(
+                request,
+                action="replace",
+                object_id=document.pk,
+                reason="access_denied",
+            )
+            raise PermissionDenied("Document access was denied.") from None
+        except DocumentConflict as conflict:
+            self._audit_upload_rejected(
+                request,
+                action="replace",
+                uploaded_file=uploaded_file,
+                reason=conflict.code,
+                object_id=document.pk,
+            )
+            return self._safe_error_response(
+                conflict.code,
+                conflict.message,
+                status.HTTP_409_CONFLICT,
+            )
+        return self._response(
+            request,
+            replacement,
+            status_code=status.HTTP_201_CREATED,
+        )
+
+    @action(detail=True, methods=["post"])
+    def archive(self, request, pk=None):
+        document = self.get_object()
+        self._ensure_mutation_role(
+            request,
+            action="archive",
+            object_id=document.pk,
+        )
+        try:
+            archived = archive_document(document=document, actor=request.user)
+        except DjangoPermissionDenied:
+            self._audit_access_blocked(
+                request,
+                action="archive",
+                object_id=document.pk,
+                reason="access_denied",
+            )
+            raise PermissionDenied("Document access was denied.") from None
+        except DocumentConflict as conflict:
+            self._audit_access_blocked(
+                request,
+                action="archive",
+                object_id=document.pk,
+                reason=conflict.code,
+            )
+            return self._safe_error_response(
+                conflict.code,
+                conflict.message,
+                status.HTTP_409_CONFLICT,
+            )
+        return self._response(request, archived)
+
+    @action(detail=True, methods=["get"])
+    def download(self, request, pk=None):
+        document = self.get_object()
+        try:
+            download = open_clean_document(
+                document=document,
+                actor=request.user,
+            )
+        except DjangoPermissionDenied:
+            self._audit_access_blocked(
+                request,
+                action="download",
+                object_id=document.pk,
+                reason="access_denied",
+            )
+            raise PermissionDenied("Document access was denied.") from None
+        except DocumentConflict as conflict:
+            self._audit_access_blocked(
+                request,
+                action="download",
+                object_id=document.pk,
+                reason=conflict.code,
+            )
+            return self._safe_error_response(
+                conflict.code,
+                conflict.message,
+                status.HTTP_409_CONFLICT,
+            )
+
+        response = FileResponse(
+            download.stream,
+            as_attachment=True,
+            filename=download.filename,
+            content_type=download.content_type,
+        )
+        response["Content-Length"] = str(download.size_bytes)
+        response["Cache-Control"] = "private, no-store"
+        response["Pragma"] = "no-cache"
+        response["X-Content-Type-Options"] = "nosniff"
+        return response
 
 
 class JobViewSet(viewsets.ReadOnlyModelViewSet):

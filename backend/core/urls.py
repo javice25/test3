@@ -6,6 +6,7 @@ from .views import (
     AIAnalysisViewSet,
     AuditEventViewSet,
     CsrfView,
+    DocumentViewSet,
     FinancialScenarioViewSet,
     ForgotPasswordView,
     InvitationViewSet,
@@ -25,6 +26,7 @@ from .views import (
 
 router = DefaultRouter()
 router.register("ai-analyses", AIAnalysisViewSet, basename="ai-analysis")
+router.register("documents", DocumentViewSet, basename="document")
 router.register("memberships", MembershipViewSet, basename="membership")
 router.register("invitations", InvitationViewSet, basename="invitation")
 router.register("opportunities", OpportunityViewSet, basename="opportunity")

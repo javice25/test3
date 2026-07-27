@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  Archive,
   ArrowLeft,
   Building2,
   Check,
   ChevronRight,
+  Download,
   Eye,
   FileText,
   Gauge,
@@ -24,28 +26,48 @@ import {
   ShieldCheck,
   Store,
   TrendingUp,
+  Upload,
   X,
 } from "lucide-react";
 import {
   aiAnalysisAction,
   api,
   approveStageApproval,
+  archiveDocument,
   createAiAnalysis,
   createFinancialScenario,
+  downloadDocument,
   fieldErrors,
   financialScenarioAction,
   getAiAnalysis,
   getAiAnalysisUsage,
+  getDocument,
   listAiAnalyses,
+  listDocuments,
   listFinancialScenarios,
   rejectStageApproval,
+  replaceDocument,
   submitStageApproval,
+  uploadDocument,
   updateFinancialScenario,
 } from "./api.js";
 
 const AI_VERIFICATION_NOTICE =
   "Zoning, title, market, legal, and regulatory information has not been independently verified.";
 const ACTIVE_AI_STATUSES = new Set(["queued", "running", "validating"]);
+const ACTIVE_DOCUMENT_SCAN_STATUSES = new Set(["pending", "scanning"]);
+const DOCUMENT_ACCEPT =
+  ".pdf,.docx,.xlsx,.csv,.jpg,.jpeg,.png";
+const DOCUMENT_EXTENSIONS = new Set([
+  "pdf",
+  "docx",
+  "xlsx",
+  "csv",
+  "jpg",
+  "jpeg",
+  "png",
+]);
+const DOCUMENT_MAX_BYTES = 25 * 1024 * 1024;
 
 const STAGES = [
   { key: "find", label: "Find Land", sub: "Sourcing", Icon: MapPin },
@@ -815,6 +837,130 @@ function aiAnalysisList(payload) {
         .map(normalizeAiAnalysis)
         .sort((left, right) => right.version - left.version)
     : [];
+}
+
+function normalizeDocument(payload) {
+  const source = unwrap(payload, "document") || {};
+  const rawJob =
+    source.scan_job && typeof source.scan_job === "object"
+      ? source.scan_job
+      : {};
+  const scanStatus = String(source.scan_status || "pending").toLowerCase();
+
+  return {
+    id: source.id ?? source.uuid,
+    opportunity: source.opportunity ?? source.opportunity_id,
+    stageRecord: source.stage_record ?? source.stage_record_id ?? null,
+    documentGroupId:
+      source.document_group_id ?? source.document_group ?? source.id,
+    version: Math.max(1, finiteValue(source.version, 1)),
+    replaces: source.replaces ?? source.replaces_id ?? null,
+    filename:
+      source.original_filename || source.filename || "Saved document",
+    extension: String(source.extension || "").toLowerCase(),
+    reportedContentType: source.reported_content_type || "",
+    detectedContentType: source.detected_content_type || "",
+    sizeBytes: Math.max(0, finiteValue(source.size_bytes, 0)),
+    scanStatus,
+    scanStatusLabel:
+      source.scan_status_label ||
+      scanStatus.replaceAll("_", " ").replace(/\b\w/g, (letter) =>
+        letter.toUpperCase()),
+    safeErrorCode:
+      source.safe_error_code || rawJob.safe_error_code || "",
+    safeErrorMessage:
+      source.safe_error_message ||
+      rawJob.safe_error_message ||
+      "",
+    createdByEmail:
+      source.created_by_email ||
+      source.uploaded_by_email ||
+      "",
+    archivedByEmail: source.archived_by_email || "",
+    createdAt: source.created_at ?? null,
+    updatedAt: source.updated_at ?? null,
+    scanCompletedAt:
+      source.scan_completed_at ?? source.scanned_at ?? null,
+    archivedAt: source.archived_at ?? null,
+    isCurrent: source.is_current === true,
+    isArchived: Boolean(source.is_archived || source.archived_at),
+    scanJob: {
+      id: rawJob.id ?? null,
+      status: String(rawJob.status || "").toLowerCase(),
+      progress: Math.max(
+        0,
+        Math.min(100, finiteValue(rawJob.progress, scanStatus === "clean" ? 100 : 0)),
+      ),
+      attempts: Math.max(0, finiteValue(rawJob.attempts, 0)),
+    },
+    allowedActions: Array.isArray(source.allowed_actions)
+      ? source.allowed_actions.map((action) => String(action).toLowerCase())
+      : [],
+  };
+}
+
+function documentList(payload) {
+  const source = Array.isArray(payload)
+    ? payload
+    : payload?.results ||
+      payload?.documents ||
+      payload?.data?.results ||
+      payload?.data ||
+      [];
+  return Array.isArray(source)
+    ? source
+        .map(normalizeDocument)
+        .filter((document) => document.id)
+        .sort((left, right) => right.version - left.version)
+    : [];
+}
+
+function groupDocuments(documents) {
+  const groups = new Map();
+  documents.forEach((document) => {
+    const key = document.documentGroupId || document.id;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(document);
+  });
+  return [...groups.entries()]
+    .map(([id, versions]) => {
+      const sorted = [...versions].sort(
+        (left, right) => right.version - left.version,
+      );
+      const current = sorted.find((document) => document.isCurrent) || null;
+      return {
+        id,
+        versions: sorted,
+        current: current || sorted[0],
+        hasCurrent: Boolean(current),
+        isArchived: Boolean(current?.isArchived),
+      };
+    })
+    .sort((left, right) => {
+      const leftTime = Date.parse(left.current?.createdAt || "") || 0;
+      const rightTime = Date.parse(right.current?.createdAt || "") || 0;
+      return rightTime - leftTime;
+    });
+}
+
+function documentFileError(file) {
+  if (!file) return "Choose a document to upload.";
+  const extension = file.name.split(".").pop()?.toLowerCase() || "";
+  if (!DOCUMENT_EXTENSIONS.has(extension)) {
+    return "Use a PDF, DOCX, XLSX, CSV, JPG, JPEG, or PNG file.";
+  }
+  if (!file.size) return "The selected file is empty.";
+  if (file.size > DOCUMENT_MAX_BYTES) {
+    return "The selected file exceeds the 25 MB limit.";
+  }
+  return "";
+}
+
+function fileSize(bytes) {
+  const value = Math.max(0, finiteValue(bytes, 0));
+  if (value < 1024) return `${value.toLocaleString()} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+  return `${(value / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function aiIdempotencyKey(opportunityId, action) {
@@ -2276,6 +2422,7 @@ function OpportunityWorkspace({
   const [record, setRecord] = useState(opportunity);
   const [pendingAction, setPendingAction] = useState("");
   const [decisionDialog, setDecisionDialog] = useState(null);
+  const [documentsOpen, setDocumentsOpen] = useState(false);
   const [error, setError] = useState("");
   const mainRef = useRef(null);
 
@@ -2503,6 +2650,15 @@ function OpportunityWorkspace({
                 {record.parcelNumber || "No parcel number"}
               </div>
             </div>
+            <button
+              className="icon-button opportunity-documents-button"
+              type="button"
+              onClick={() => setDocumentsOpen(true)}
+              aria-label="Open opportunity documents"
+            >
+              <FileText size={15} />
+              <span>Documents</span>
+            </button>
             {canEditParcel && (
               <button className="icon-button edit-opportunity" type="button" onClick={onEdit}>
                 <Pencil size={15} /> <span>Edit parcel</span>
@@ -2596,6 +2752,14 @@ function OpportunityWorkspace({
           />
         </div>
       </div>
+      {documentsOpen && (
+        <DocumentDrawer
+          opportunity={record}
+          stageRecord={selectedStageRecord}
+          readOnly={readOnly}
+          onClose={() => setDocumentsOpen(false)}
+        />
+      )}
       {decisionDialog && (
         <ApprovalDecisionDialog
           mode={decisionDialog}
@@ -3497,6 +3661,7 @@ function FinancialScenarioStage({
   const [decision, setDecision] = useState(null);
   const mutationLockRef = useRef(false);
   const editorReturnFocusRef = useRef(null);
+  const editorFocusPendingRef = useRef(false);
   const owner = isOwnerRole(role);
   const canCreate = isCurrent && !workflowComplete && !readOnly;
   const mutationsDisabled = Boolean(pending || workflowBusy);
@@ -3539,20 +3704,24 @@ function FinancialScenarioStage({
   };
 
   const restoreEditorTrigger = () => {
-    const remembered = editorReturnFocusRef.current;
-    window.requestAnimationFrame(() => {
-      const replacement = remembered?.key
-        ? [...document.querySelectorAll("[data-financial-focus]")].find(
-            (element) =>
-              element.dataset.financialFocus === remembered.key,
-          )
-        : null;
-      const target = remembered?.element?.isConnected
-        ? remembered.element
-        : replacement;
-      target?.focus();
-    });
+    editorFocusPendingRef.current = true;
   };
+
+  useEffect(() => {
+    if (editor || !editorFocusPendingRef.current) return;
+    const remembered = editorReturnFocusRef.current;
+    const replacement = remembered?.key
+      ? [...document.querySelectorAll("[data-financial-focus]")].find(
+          (element) =>
+            element.dataset.financialFocus === remembered.key,
+        )
+      : null;
+    const target = remembered?.element?.isConnected
+      ? remembered.element
+      : replacement;
+    editorFocusPendingRef.current = false;
+    target?.focus();
+  }, [editor, scenarios]);
 
   const openCreate = () => {
     if (mutationsDisabled) return;
@@ -4849,6 +5018,682 @@ function ApprovalDecisionDialog({
   );
 }
 
+function DocumentDrawer({
+  opportunity,
+  stageRecord,
+  readOnly,
+  onClose,
+}) {
+  const [documents, setDocuments] = useState([]);
+  const [loadState, setLoadState] = useState("loading");
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState("");
+  const [uploadFile, setUploadFile] = useState(null);
+  const uploadInputRef = useRef(null);
+  const closeButtonRef = useRef(null);
+  const drawerRef = useRef(null);
+  const groups = groupDocuments(documents);
+  const activeIds = documents
+    .filter(
+      (document) =>
+        !document.isArchived &&
+        ACTIVE_DOCUMENT_SCAN_STATUSES.has(document.scanStatus),
+    )
+    .map((document) => document.id)
+    .join(",");
+
+  const mergeDocument = (next) => {
+    setDocuments((current) => {
+      const without = current.filter((document) => document.id !== next.id);
+      return [...without, next].sort(
+        (left, right) => right.version - left.version,
+      );
+    });
+  };
+
+  const loadSavedDocuments = async ({
+    quiet = false,
+    preserveError = false,
+  } = {}) => {
+    if (!quiet) setLoadState("loading");
+    if (!preserveError) setError("");
+    try {
+      const payload = await listDocuments(opportunity.id);
+      setDocuments(documentList(payload));
+      setLoadState("ready");
+    } catch (requestError) {
+      setError(requestError.message);
+      if (!quiet) setLoadState("error");
+    }
+  };
+
+  useEffect(() => {
+    setDocuments([]);
+    setUploadFile(null);
+    loadSavedDocuments();
+  }, [opportunity.id]);
+
+  useEffect(() => {
+    const previouslyFocused = document.activeElement;
+    closeButtonRef.current?.focus();
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const focusable = [
+        ...drawerRef.current.querySelectorAll(
+          'button:not([disabled]), input:not([disabled]), [href]:not([aria-disabled="true"])',
+        ),
+      ];
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      previouslyFocused?.focus?.();
+    };
+  }, [onClose]);
+
+  useEffect(() => {
+    if (!activeIds) return undefined;
+    let disposed = false;
+    let timer = null;
+    const poll = async () => {
+      try {
+        const active = documents.filter(
+          (document) =>
+            !document.isArchived &&
+            ACTIVE_DOCUMENT_SCAN_STATUSES.has(document.scanStatus),
+        );
+        const refreshed = await Promise.all(
+          active.map((document) => getDocument(document.id)),
+        );
+        if (disposed) return;
+        const normalized = refreshed.map(normalizeDocument);
+        normalized.forEach(mergeDocument);
+        const stillActive = normalized.some((document) =>
+          ACTIVE_DOCUMENT_SCAN_STATUSES.has(document.scanStatus),
+        );
+        if (!stillActive) {
+          await loadSavedDocuments({
+            quiet: true,
+            preserveError: true,
+          });
+        } else if (!disposed) {
+          timer = window.setTimeout(poll, 800);
+        }
+      } catch (requestError) {
+        if (!disposed) {
+          setError(requestError.message);
+          timer = window.setTimeout(poll, 1600);
+        }
+      }
+    };
+    timer = window.setTimeout(poll, 800);
+    return () => {
+      disposed = true;
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [activeIds, opportunity.id]);
+
+  const upload = async (event) => {
+    event.preventDefault();
+    if (readOnly || pending) return;
+    const validationError = documentFileError(uploadFile);
+    if (validationError) {
+      setError(validationError);
+      return;
+    }
+    setPending("upload");
+    setError("");
+    try {
+      const payload = await uploadDocument(
+        opportunity.id,
+        uploadFile,
+        stageRecord?.id || null,
+      );
+      mergeDocument(normalizeDocument(payload));
+      setUploadFile(null);
+      if (uploadInputRef.current) uploadInputRef.current.value = "";
+      await loadSavedDocuments({ quiet: true });
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setPending("");
+    }
+  };
+
+  const replace = async (current, file, input) => {
+    if (
+      readOnly ||
+      pending ||
+      !current.allowedActions.includes("replace")
+    )
+      return;
+    const validationError = documentFileError(file);
+    if (validationError) {
+      setError(validationError);
+      if (input) input.value = "";
+      return;
+    }
+    setPending(`replace:${current.id}`);
+    setError("");
+    try {
+      const payload = await replaceDocument(current.id, file);
+      mergeDocument(normalizeDocument(payload));
+      await loadSavedDocuments({ quiet: true });
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      if (input) input.value = "";
+      setPending("");
+    }
+  };
+
+  const archive = async (current) => {
+    if (
+      readOnly ||
+      pending ||
+      !current.allowedActions.includes("archive")
+    )
+      return;
+    setPending(`archive:${current.id}`);
+    setError("");
+    try {
+      const payload = await archiveDocument(current.id);
+      if (payload) mergeDocument(normalizeDocument(payload));
+      await loadSavedDocuments({ quiet: true });
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setPending("");
+    }
+  };
+
+  const download = async (current) => {
+    if (
+      pending ||
+      current.scanStatus !== "clean" ||
+      !current.allowedActions.includes("download")
+    )
+      return;
+    setPending(`download:${current.id}`);
+    setError("");
+    try {
+      await downloadDocument(current.id, current.filename);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setPending("");
+    }
+  };
+
+  return (
+    <div
+      className="document-drawer-backdrop"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <section
+        ref={drawerRef}
+        className="document-drawer ui"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="document-drawer-title"
+      >
+        <header className="document-drawer-header">
+          <div>
+            <div className="card-eyebrow mono">PRIVATE OPPORTUNITY FILES</div>
+            <h1 id="document-drawer-title" className="disp">
+              Documents
+            </h1>
+            <p>
+              {opportunity.name} · saved versions and malware-scan status
+            </p>
+          </div>
+          <button
+            ref={closeButtonRef}
+            className="dialog-close"
+            type="button"
+            onClick={onClose}
+            aria-label="Close documents"
+          >
+            <X size={17} />
+          </button>
+        </header>
+
+        {!readOnly && (
+          <form className="document-upload-card" onSubmit={upload}>
+            <div>
+              <div className="card-eyebrow mono">ADD DOCUMENT</div>
+              <strong>Upload to private storage and scan</strong>
+              <p>
+                PDF, DOCX, XLSX, CSV, JPG, JPEG, or PNG · maximum 25 MB
+              </p>
+            </div>
+            <label className="document-file-picker">
+              <Upload size={17} />
+              <span>
+                {uploadFile ? uploadFile.name : "Choose document"}
+              </span>
+              <input
+                ref={uploadInputRef}
+                type="file"
+                accept={DOCUMENT_ACCEPT}
+                aria-label="Choose document to upload"
+                onChange={(event) => {
+                  setUploadFile(event.target.files?.[0] || null);
+                  setError("");
+                }}
+              />
+            </label>
+            <button
+              className="primary-button"
+              type="submit"
+              disabled={Boolean(pending || !uploadFile)}
+            >
+              {pending === "upload" ? (
+                <Loader2 className="spinner" size={16} />
+              ) : (
+                <ShieldCheck size={16} />
+              )}
+              Upload and scan
+            </button>
+          </form>
+        )}
+
+        <div className="document-scan-note" role="note">
+          <ShieldCheck size={17} />
+          <p>
+            Files remain unavailable for download until the server records a
+            clean scan. Closing this panel or refreshing the browser does not
+            stop queued scanning.
+          </p>
+        </div>
+
+        <FormError message={error} />
+
+        <div className="document-drawer-content bs-scroll">
+          {loadState === "loading" && !documents.length ? (
+            <InlineState
+              icon={Loader2}
+              title="Loading saved documents"
+              copy="Checking private opportunity storage."
+              spinning
+            />
+          ) : loadState === "error" && !documents.length ? (
+            <InlineState
+              icon={AlertTriangle}
+              title="Documents could not be loaded"
+              copy={error}
+              actionLabel="Try again"
+              onAction={() => loadSavedDocuments()}
+            />
+          ) : !groups.length ? (
+            <div className="document-empty-state">
+              <FileText size={25} />
+              <div>
+                <h2 className="disp">No documents saved yet</h2>
+                <p>
+                  Uploaded files and every replacement version will appear
+                  here after the server accepts them.
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div className="document-groups">
+              {groups.map((group) => (
+                <DocumentGroupCard
+                  key={group.id}
+                  group={group}
+                  readOnly={readOnly}
+                  pending={pending}
+                  onReplace={replace}
+                  onArchive={archive}
+                  onDownload={download}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function DocumentGroupCard({
+  group,
+  readOnly,
+  pending,
+  onReplace,
+  onArchive,
+  onDownload,
+}) {
+  const [confirmArchive, setConfirmArchive] = useState(false);
+  const current = group.current;
+  const canDownload =
+    current.scanStatus === "clean" &&
+    current.allowedActions.includes("download");
+  const canReplace =
+    !readOnly &&
+    group.hasCurrent &&
+    !current.isArchived &&
+    current.allowedActions.includes("replace");
+  const canArchive =
+    !readOnly &&
+    group.hasCurrent &&
+    !current.isArchived &&
+    current.allowedActions.includes("archive");
+
+  return (
+    <article
+      className={`document-group-card ${
+        current.isArchived ? "archived" : ""
+      }`}
+      aria-label={`${current.filename} document`}
+    >
+      <header className="document-card-header">
+        <div className="document-file-icon">
+          <FileText size={19} />
+        </div>
+        <div className="document-card-title">
+          <span className="mono">
+            {!group.hasCurrent
+              ? "HISTORICAL"
+              : current.isArchived
+                ? "ARCHIVED"
+                : "CURRENT"}{" "}
+            · VERSION {current.version}
+          </span>
+          <h2>{current.filename}</h2>
+          <p>
+            {fileSize(current.sizeBytes)} · uploaded{" "}
+            {formatDateTime(current.createdAt) || "at an unknown time"}
+            {current.createdByEmail
+              ? ` by ${current.createdByEmail}`
+              : ""}
+          </p>
+        </div>
+        <span
+          className={`document-scan-badge scan-${current.scanStatus}`}
+        >
+          {ACTIVE_DOCUMENT_SCAN_STATUSES.has(current.scanStatus) && (
+            <Loader2 className="spinner" size={13} />
+          )}
+          {current.scanStatusLabel}
+        </span>
+      </header>
+
+      {!group.hasCurrent ? (
+        <div className="document-scan-state archived" role="status">
+          <Archive size={17} />
+          <p>
+            No current version is available for this lineage. Saved history
+            remains visible, but replacement and archive actions are blocked.
+          </p>
+        </div>
+      ) : (
+        <DocumentScanState document={current} />
+      )}
+
+      {(canDownload || canReplace || canArchive) && (
+        <div className="document-card-actions">
+          {canDownload && (
+            <button
+              className="primary-button"
+              type="button"
+              onClick={() => onDownload(current)}
+              disabled={Boolean(pending)}
+            >
+              {pending === `download:${current.id}` ? (
+                <Loader2 className="spinner" size={16} />
+              ) : (
+                <Download size={16} />
+              )}
+              Download clean file
+            </button>
+          )}
+          {canReplace && (
+            <label
+              className={`secondary-button document-replace-button ${
+                pending ? "disabled" : ""
+              }`}
+            >
+              {pending === `replace:${current.id}` ? (
+                <Loader2 className="spinner" size={16} />
+              ) : (
+                <Upload size={16} />
+              )}
+              Replace
+              <input
+                type="file"
+                accept={DOCUMENT_ACCEPT}
+                aria-label={`Replace ${current.filename}`}
+                disabled={Boolean(pending)}
+                onChange={(event) =>
+                  onReplace(
+                    current,
+                    event.target.files?.[0] || null,
+                    event.currentTarget,
+                  )
+                }
+              />
+            </label>
+          )}
+          {canArchive && (
+            <button
+              className="secondary-button document-archive-button"
+              type="button"
+              onClick={() => setConfirmArchive(true)}
+              disabled={Boolean(pending)}
+            >
+              {pending === `archive:${current.id}` ? (
+                <Loader2 className="spinner" size={16} />
+              ) : (
+                <Archive size={16} />
+              )}
+              Archive
+            </button>
+          )}
+        </div>
+      )}
+
+      {confirmArchive && canArchive && (
+        <div className="document-archive-confirmation" role="alert">
+          <AlertTriangle size={17} />
+          <div>
+            <strong>Archive this document lineage?</strong>
+            <p>
+              Upload and replacement will stop for this lineage. Every
+              immutable version remains in history.
+            </p>
+            <div>
+              <button
+                className="secondary-button"
+                type="button"
+                onClick={() => setConfirmArchive(false)}
+                disabled={Boolean(pending)}
+              >
+                Keep document
+              </button>
+              <button
+                className="primary-button danger-button"
+                type="button"
+                onClick={() => {
+                  setConfirmArchive(false);
+                  onArchive(current);
+                }}
+                disabled={Boolean(pending)}
+              >
+                Confirm archive
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {group.versions.length > 1 && (
+        <details className="document-version-history">
+          <summary>
+            Version history <span>{group.versions.length} saved</span>
+          </summary>
+          <ol>
+            {group.versions.map((version) => (
+              <li
+                key={version.id}
+                className={
+                  version.id === current.id ? "current-version" : ""
+                }
+              >
+                <div>
+                  <strong>
+                    Version {version.version} · {version.filename}
+                  </strong>
+                  <span>
+                    {fileSize(version.sizeBytes)} ·{" "}
+                    {formatDateTime(version.createdAt) || "Time unavailable"}
+                  </span>
+                </div>
+                <div className="document-version-actions">
+                  <span
+                    className={`document-version-state scan-${version.scanStatus}`}
+                  >
+                    {version.id === current.id
+                      ? "Current"
+                      : "Historical"}{" "}
+                    · {version.scanStatusLabel}
+                  </span>
+                  {version.id !== current.id &&
+                    version.scanStatus === "clean" &&
+                    version.allowedActions.includes("download") && (
+                    <button
+                      className="document-version-download"
+                      type="button"
+                      onClick={() => onDownload(version)}
+                      disabled={Boolean(pending)}
+                      aria-label={`Download clean version ${version.version} of ${version.filename}`}
+                    >
+                      {pending === `download:${version.id}` ? (
+                        <Loader2 className="spinner" size={14} />
+                      ) : (
+                        <Download size={14} />
+                      )}
+                      Download
+                    </button>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ol>
+        </details>
+      )}
+    </article>
+  );
+}
+
+function DocumentScanState({ document }) {
+  if (document.isArchived) {
+    return (
+      <div className="document-scan-state archived" role="status">
+        <Archive size={17} />
+        <p>
+          This document lineage is archived. Its immutable version history
+          remains visible, and clean versions remain available through
+          protected download.
+        </p>
+      </div>
+    );
+  }
+  if (ACTIVE_DOCUMENT_SCAN_STATUSES.has(document.scanStatus)) {
+    return (
+      <div className="document-scan-state active" role="status">
+        <Loader2 className="spinner" size={17} />
+        <div>
+          <strong>
+            {document.scanStatus === "pending"
+              ? "Scan queued"
+              : "Scanning in the background"}
+          </strong>
+          <p>
+            Download is blocked until a clean result is saved. It is safe to
+            close or refresh this page.
+          </p>
+        </div>
+      </div>
+    );
+  }
+  if (document.scanStatus === "clean") {
+    return (
+      <div className="document-scan-state clean" role="status">
+        <Check size={17} />
+        <p>
+          The configured server scanner recorded this version as clean.
+        </p>
+      </div>
+    );
+  }
+  if (document.scanStatus === "infected") {
+    return (
+      <div className="document-scan-state blocked" role="alert">
+        <AlertTriangle size={17} />
+        <div>
+          <strong>Malware detected · download blocked</strong>
+          <p>
+            {document.safeErrorMessage ||
+              "Replace this version with a safe file or archive it."}
+          </p>
+          {document.safeErrorCode && (
+            <span className="mono">
+              ERROR CODE: {document.safeErrorCode}
+            </span>
+          )}
+        </div>
+      </div>
+    );
+  }
+  if (document.scanStatus === "failed") {
+    return (
+      <div className="document-scan-state blocked" role="alert">
+        <AlertTriangle size={17} />
+        <div>
+          <strong>Scan failed safely · download blocked</strong>
+          <p>
+            {document.safeErrorMessage ||
+              "The scan could not be completed. Replace or archive this version."}
+          </p>
+          {document.safeErrorCode && (
+            <span className="mono">
+              ERROR CODE: {document.safeErrorCode}
+            </span>
+          )}
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="document-scan-state blocked" role="alert">
+      <AlertTriangle size={17} />
+      <p>
+        Scan status is unavailable. Download remains blocked until the server
+        records a clean result.
+      </p>
+    </div>
+  );
+}
+
 function CompletedStageNotice() {
   return (
     <div className="workflow-end">
@@ -4938,9 +5783,9 @@ function WorkspaceRail({ opportunity, selectedStage, stageRecord, role }) {
       <div className="phase-one-note">
         <FileText size={16} />
         <p>
-          Paid Beta analysis runs on the server and remains separate from
-          required human approval. Billing, documents, and collaboration
-          remain outside this step.
+          Paid Beta analysis, financial scenarios, and private scanned
+          documents persist on the server. Billing and collaboration remain
+          outside this step.
         </p>
       </div>
     </aside>

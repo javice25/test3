@@ -275,6 +275,51 @@ BACKGROUND_JOB_HEALTH_TIMEOUT_SECONDS = env_int(
     minimum=1,
 )
 
+DOCUMENT_MAX_UPLOAD_BYTES = env_int(
+    "DOCUMENT_MAX_UPLOAD_BYTES",
+    25 * 1024 * 1024,
+    minimum=1,
+)
+if DOCUMENT_MAX_UPLOAD_BYTES > 25 * 1024 * 1024:
+    raise ImproperlyConfigured(
+        "DOCUMENT_MAX_UPLOAD_BYTES cannot exceed 25 MB."
+    )
+DOCUMENT_STORAGE_ADAPTER_CLASS = os.getenv(
+    "DOCUMENT_STORAGE_ADAPTER_CLASS",
+    "core.documents.storage.LocalPrivateStorageAdapter",
+)
+_document_storage_root = Path(
+    os.getenv(
+        "DOCUMENT_LOCAL_STORAGE_ROOT",
+        ".private-document-storage",
+    )
+)
+if not _document_storage_root.is_absolute():
+    _document_storage_root = PROJECT_ROOT / _document_storage_root
+DOCUMENT_LOCAL_STORAGE_ROOT = str(_document_storage_root.resolve())
+DOCUMENT_MALWARE_SCANNER_CLASS = os.getenv(
+    "DOCUMENT_MALWARE_SCANNER_CLASS",
+    "core.documents.scanners.DeterministicFakeMalwareScanner",
+)
+DOCUMENT_FAKE_SCANNER_INFECTED_MARKER = os.getenv(
+    "DOCUMENT_FAKE_SCANNER_INFECTED_MARKER",
+    "BUILDSIGHT_TEST_MALWARE",
+)
+if not DOCUMENT_FAKE_SCANNER_INFECTED_MARKER:
+    raise ImproperlyConfigured(
+        "DOCUMENT_FAKE_SCANNER_INFECTED_MARKER cannot be empty."
+    )
+# Reserved provider-neutral S3 configuration. No cloud credentials are read
+# by the local adapter; production credentials must come from workload identity
+# or an external secret manager when a reviewed S3 adapter is configured.
+DOCUMENT_S3_BUCKET = os.getenv("DOCUMENT_S3_BUCKET", "")
+DOCUMENT_S3_REGION = os.getenv("DOCUMENT_S3_REGION", "")
+DOCUMENT_S3_ENDPOINT_URL = os.getenv("DOCUMENT_S3_ENDPOINT_URL", "")
+DOCUMENT_S3_KEY_PREFIX = os.getenv(
+    "DOCUMENT_S3_KEY_PREFIX",
+    "buildsight-private-documents",
+)
+
 CELERY_BEAT_SCHEDULE = {
     "cleanup-expired-background-jobs": {
         "task": "core.cleanup_expired_jobs",
