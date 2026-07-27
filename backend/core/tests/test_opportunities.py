@@ -12,7 +12,12 @@ from core.models import (
 )
 from core.approval_services import APPROVAL_GATE_STAGE_KEYS
 
-from .helpers import parcel_payload, verified_user, workspace_for
+from .helpers import (
+    parcel_payload,
+    rent_scenario_payload,
+    verified_user,
+    workspace_for,
+)
 
 
 class OpportunityPersistenceTests(APITestCase):
@@ -118,7 +123,49 @@ class OpportunityPersistenceTests(APITestCase):
         opportunity_id = response.data["id"]
         for sequence in range(1, 10):
             stage = response.data["stages"][sequence - 1]
-            if stage["key"] in APPROVAL_GATE_STAGE_KEYS:
+            if sequence == 4:
+                created_scenario = self.client.post(
+                    reverse("financial-scenario-list"),
+                    rent_scenario_payload(opportunity_id),
+                    format="json",
+                )
+                self.assertEqual(
+                    created_scenario.status_code,
+                    status.HTTP_201_CREATED,
+                    created_scenario.data,
+                )
+                scenario_id = created_scenario.data["id"]
+                selected = self.client.post(
+                    reverse("financial-scenario-select", args=[scenario_id]),
+                    {},
+                    format="json",
+                )
+                self.assertEqual(
+                    selected.status_code,
+                    status.HTTP_200_OK,
+                    selected.data,
+                )
+                submitted = self.client.post(
+                    reverse("financial-scenario-submit", args=[scenario_id]),
+                    {},
+                    format="json",
+                )
+                self.assertEqual(
+                    submitted.status_code,
+                    status.HTTP_200_OK,
+                    submitted.data,
+                )
+                response = self.client.post(
+                    reverse("financial-scenario-approve", args=[scenario_id]),
+                    {"confirm_self_approval": True},
+                    format="json",
+                )
+                self.assertEqual(
+                    response.status_code,
+                    status.HTTP_200_OK,
+                    response.data,
+                )
+            elif stage["key"] in APPROVAL_GATE_STAGE_KEYS:
                 submitted = self.client.post(
                     reverse(
                         "opportunity-submit-approval",

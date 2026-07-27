@@ -4,6 +4,7 @@ from django.contrib.auth.admin import UserAdmin as DjangoUserAdmin
 from .models import (
     Approval,
     AuditEvent,
+    FinancialScenario,
     Invitation,
     Membership,
     Opportunity,
@@ -75,6 +76,7 @@ admin.site.register(Parcel, ReadOnlyLifecycleAdmin)
 admin.site.register(StageRecord, ReadOnlyLifecycleAdmin)
 admin.site.register(StageTransition, ReadOnlyLifecycleAdmin)
 admin.site.register(AuditEvent, ReadOnlyLifecycleAdmin)
+admin.site.register(FinancialScenario, ReadOnlyLifecycleAdmin)
 
 
 @admin.register(Approval)

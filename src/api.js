@@ -185,6 +185,36 @@ export function rejectStageApproval(
   });
 }
 
+export function listFinancialScenarios(opportunityId) {
+  const query = new URLSearchParams({ opportunity: opportunityId });
+  return api(`/api/financial-scenarios/?${query.toString()}`);
+}
+
+export function createFinancialScenario(values) {
+  return api("/api/financial-scenarios/", {
+    method: "POST",
+    body: values,
+  });
+}
+
+export function updateFinancialScenario(scenarioId, values) {
+  return api(`/api/financial-scenarios/${scenarioId}/`, {
+    method: "PATCH",
+    body: values,
+  });
+}
+
+export function financialScenarioAction(
+  scenarioId,
+  action,
+  values = {},
+) {
+  return api(`/api/financial-scenarios/${scenarioId}/${action}/`, {
+    method: "POST",
+    body: values,
+  });
+}
+
 export function fieldErrors(error) {
   const details = error?.details;
   if (!details || typeof details !== "object" || Array.isArray(details)) {

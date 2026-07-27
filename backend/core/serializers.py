@@ -7,6 +7,7 @@ from rest_framework import serializers
 from .models import (
     Approval,
     AuditEvent,
+    FinancialScenario,
     Invitation,
     Membership,
     Opportunity,
@@ -14,6 +15,24 @@ from .models import (
     Parcel,
     StageRecord,
     User,
+)
+from .financial_services import (
+    COMMON_INPUT_FIELDS,
+    INPUT_FIELDS,
+    MAX_AMORTIZATION_MONTHS,
+    MAX_CAP_RATE,
+    MAX_INTEREST_RATE,
+    MAX_MONEY,
+    MAX_PERCENTAGE,
+    MAX_UNITS,
+    OUTPUT_FIELDS,
+    RENT_INPUT_FIELDS,
+    SELL_INPUT_FIELDS,
+    allowed_financial_scenario_actions,
+    apply_scenario_calculation,
+    calculate_financial_scenario,
+    finance_stage_has_effective_scenario_approval,
+    scenario_input_values,
 )
 from .approval_services import (
     latest_stage_approval,
@@ -384,7 +403,14 @@ class StageRecordSerializer(serializers.ModelSerializer):
         return stage_requires_approval(instance)
 
     def get_approval_state(self, instance):
-        return stage_approval_state(instance)
+        state = stage_approval_state(instance)
+        if (
+            instance.key == "finance_project"
+            and state == "approved"
+            and not finance_stage_has_effective_scenario_approval(instance)
+        ):
+            return "editing"
+        return state
 
     def get_approval(self, instance):
         approval = latest_stage_approval(instance)
@@ -410,6 +436,14 @@ class StageRecordSerializer(serializers.ModelSerializer):
             return []
 
         state = stage_approval_state(instance)
+        if instance.key == "finance_project":
+            if finance_stage_has_effective_scenario_approval(instance):
+                return ["edit", "advance"]
+            if state == "approved":
+                return ["edit"]
+            if state in {"editing", "rejected", "stale"}:
+                return ["edit"]
+            return []
         if state == "not_required":
             return ["edit", "advance"]
         if state in {"editing", "rejected", "stale"}:
@@ -436,6 +470,7 @@ class OpportunitySerializer(serializers.ModelSerializer):
             "description",
             "status",
             "current_stage",
+            "selected_financial_scenario",
             "parcel",
             "stages",
             "created_by_email",
@@ -446,6 +481,7 @@ class OpportunitySerializer(serializers.ModelSerializer):
             "id",
             "status",
             "current_stage",
+            "selected_financial_scenario",
             "stages",
             "created_by_email",
             "created_at",
@@ -484,6 +520,333 @@ class OpportunitySerializer(serializers.ModelSerializer):
                 setattr(parcel, attribute, value)
             parcel.save()
         return instance
+
+
+class FinancialScenarioSerializer(serializers.ModelSerializer):
+    status_label = serializers.CharField(
+        source="get_status_display",
+        read_only=True,
+    )
+    is_selected = serializers.SerializerMethodField()
+    created_by_email = serializers.EmailField(
+        source="created_by.email",
+        read_only=True,
+    )
+    updated_by_email = serializers.EmailField(
+        source="updated_by.email",
+        read_only=True,
+    )
+    submitted_by_email = serializers.EmailField(
+        source="submitted_by.email",
+        read_only=True,
+        allow_null=True,
+    )
+    decided_by_email = serializers.EmailField(
+        source="decided_by.email",
+        read_only=True,
+        allow_null=True,
+    )
+    allowed_actions = serializers.SerializerMethodField()
+
+    PROTECTED_REQUEST_FIELDS = {
+        "id",
+        "organization",
+        "lineage_id",
+        "version",
+        "revised_from",
+        "status",
+        "status_label",
+        "is_selected",
+        "formula_version",
+        "calculation_hash",
+        *OUTPUT_FIELDS,
+        "created_by",
+        "created_by_email",
+        "updated_by",
+        "updated_by_email",
+        "submitted_by",
+        "submitted_by_email",
+        "submitted_at",
+        "decided_by",
+        "decided_by_email",
+        "decided_at",
+        "decision_comment",
+        "created_at",
+        "updated_at",
+        "allowed_actions",
+    }
+
+    class Meta:
+        model = FinancialScenario
+        fields = [
+            "id",
+            "opportunity",
+            "name",
+            "strategy",
+            "lineage_id",
+            "version",
+            "revised_from",
+            "status",
+            "status_label",
+            "is_selected",
+            "formula_version",
+            "calculation_hash",
+            *INPUT_FIELDS,
+            *OUTPUT_FIELDS,
+            "created_by_email",
+            "updated_by_email",
+            "submitted_by_email",
+            "submitted_at",
+            "decided_by_email",
+            "decided_at",
+            "decision_comment",
+            "created_at",
+            "updated_at",
+            "allowed_actions",
+        ]
+        read_only_fields = [
+            "id",
+            "lineage_id",
+            "version",
+            "revised_from",
+            "status",
+            "status_label",
+            "is_selected",
+            "formula_version",
+            "calculation_hash",
+            *OUTPUT_FIELDS,
+            "created_by_email",
+            "updated_by_email",
+            "submitted_by_email",
+            "submitted_at",
+            "decided_by_email",
+            "decided_at",
+            "decision_comment",
+            "created_at",
+            "updated_at",
+            "allowed_actions",
+        ]
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        request = self.context.get("request")
+        if request and request.user.is_authenticated:
+            try:
+                organization = request.user.membership.organization
+            except Membership.DoesNotExist:
+                self.fields["opportunity"].queryset = Opportunity.objects.none()
+            else:
+                self.fields["opportunity"].queryset = Opportunity.objects.filter(
+                    organization=organization,
+                )
+        else:
+            self.fields["opportunity"].queryset = Opportunity.objects.none()
+
+    def to_internal_value(self, data):
+        protected = sorted(self.PROTECTED_REQUEST_FIELDS.intersection(data))
+        if protected:
+            raise serializers.ValidationError(
+                {
+                    field: "This field is calculated or managed by the server."
+                    for field in protected
+                }
+            )
+        if self.instance is not None and "opportunity" in data:
+            raise serializers.ValidationError(
+                {"opportunity": "A scenario cannot move to another opportunity."}
+            )
+        return super().to_internal_value(data)
+
+    def validate_name(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("Enter a scenario name.")
+        return value
+
+    def validate(self, attrs):
+        instance = self.instance
+        strategy = attrs.get(
+            "strategy",
+            instance.strategy if instance else None,
+        )
+        if strategy not in {
+            FinancialScenario.Strategy.RENT,
+            FinancialScenario.Strategy.SELL,
+        }:
+            raise serializers.ValidationError(
+                {"strategy": "Choose rent or sell."}
+            )
+
+        effective = {
+            field: attrs.get(
+                field,
+                getattr(instance, field) if instance else None,
+            )
+            for field in INPUT_FIELDS
+        }
+        required = list(COMMON_INPUT_FIELDS)
+        required.extend(
+            RENT_INPUT_FIELDS
+            if strategy == FinancialScenario.Strategy.RENT
+            else SELL_INPUT_FIELDS
+        )
+        missing = [field for field in required if effective[field] is None]
+        if missing:
+            raise serializers.ValidationError(
+                {field: "This field is required." for field in missing}
+            )
+
+        irrelevant = (
+            SELL_INPUT_FIELDS
+            if strategy == FinancialScenario.Strategy.RENT
+            else RENT_INPUT_FIELDS
+        )
+        supplied_irrelevant = [
+            field
+            for field in irrelevant
+            if field in attrs and attrs[field] is not None
+        ]
+        if supplied_irrelevant:
+            label = "sell" if strategy == FinancialScenario.Strategy.RENT else "rent"
+            raise serializers.ValidationError(
+                {
+                    field: f"This {label} input does not apply to this strategy."
+                    for field in supplied_irrelevant
+                }
+            )
+
+        nonnegative_fields = [
+            "land_cost",
+            "hard_cost_per_unit",
+            "infrastructure_cost",
+            "other_project_costs",
+        ]
+        if strategy == FinancialScenario.Strategy.RENT:
+            nonnegative_fields.extend(
+                ["monthly_rent_per_unit", "loan_amount"]
+            )
+        else:
+            nonnegative_fields.append("sale_price_per_unit")
+        errors = {}
+        for field in nonnegative_fields:
+            if not Decimal("0") <= effective[field] <= MAX_MONEY:
+                errors[field] = (
+                    "Enter an amount from 0 through 10,000,000,000."
+                )
+
+        if not 1 <= effective["number_of_units"] <= MAX_UNITS:
+            errors["number_of_units"] = (
+                "Enter a unit count between 1 and 100,000."
+            )
+        percentage_fields = ["soft_cost_percentage"]
+        if strategy == FinancialScenario.Strategy.RENT:
+            percentage_fields.extend(
+                [
+                    "vacancy_rate",
+                    "operating_expense_percentage",
+                ]
+            )
+        else:
+            percentage_fields.append("selling_cost_percentage")
+        for field in percentage_fields:
+            if not Decimal("0") <= effective[field] <= MAX_PERCENTAGE:
+                errors[field] = "Enter a percentage from 0 through 100."
+        if strategy == FinancialScenario.Strategy.RENT:
+            if not Decimal("0") <= effective["interest_rate"] <= MAX_INTEREST_RATE:
+                errors["interest_rate"] = (
+                    "Enter an interest rate from 0 through 50."
+                )
+            if not Decimal("0") < effective["cap_rate"] <= MAX_CAP_RATE:
+                errors["cap_rate"] = (
+                    "Enter a cap rate greater than 0 and no more than 50."
+                )
+            if not (
+                1
+                <= effective["amortization_months"]
+                <= MAX_AMORTIZATION_MONTHS
+            ):
+                errors["amortization_months"] = (
+                    "Enter an amortization term from 1 through 600 months."
+                )
+        if errors:
+            raise serializers.ValidationError(errors)
+
+        if instance:
+            if instance.status == FinancialScenario.Status.APPROVED:
+                raise serializers.ValidationError(
+                    {
+                        "scenario": (
+                            "Approved scenarios are immutable. Create a revision."
+                        )
+                    }
+                )
+            if instance.status == FinancialScenario.Status.SUBMITTED:
+                raise serializers.ValidationError(
+                    {
+                        "scenario": (
+                            "Submitted scenarios cannot be edited while awaiting "
+                            "a decision."
+                        )
+                    }
+                )
+        return attrs
+
+    def create(self, validated_data):
+        request = self.context["request"]
+        opportunity = validated_data.pop("opportunity")
+        inputs = scenario_input_values(
+            validated_data,
+            validated_data["strategy"],
+        )
+        calculated = calculate_financial_scenario(
+            validated_data["strategy"],
+            inputs,
+        )
+        return FinancialScenario.objects.create(
+            organization=opportunity.organization,
+            opportunity=opportunity,
+            created_by=request.user,
+            updated_by=request.user,
+            **validated_data,
+            **{
+                field: value
+                for field, value in inputs.items()
+                if field not in validated_data
+            },
+            **calculated,
+        )
+
+    def update(self, instance, validated_data):
+        return apply_scenario_calculation(
+            instance,
+            validated_data,
+            actor=self.context["request"].user,
+        )
+
+    def get_is_selected(self, instance):
+        return (
+            instance.opportunity.selected_financial_scenario_id
+            == instance.id
+        )
+
+    def get_allowed_actions(self, instance):
+        request = self.context.get("request")
+        if not request or not request.user.is_authenticated:
+            return []
+        try:
+            membership = request.user.membership
+        except Membership.DoesNotExist:
+            return []
+        return allowed_financial_scenario_actions(instance, membership)
+
+
+class FinancialScenarioNameSerializer(serializers.Serializer):
+    name = serializers.CharField(
+        max_length=200,
+        required=False,
+        allow_blank=False,
+        trim_whitespace=True,
+    )
 
 
 class AuditEventSerializer(serializers.ModelSerializer):

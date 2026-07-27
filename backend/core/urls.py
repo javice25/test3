@@ -5,6 +5,7 @@ from .views import (
     AcceptInvitationView,
     AuditEventViewSet,
     CsrfView,
+    FinancialScenarioViewSet,
     ForgotPasswordView,
     InvitationViewSet,
     LoginView,
@@ -23,6 +24,11 @@ router = DefaultRouter()
 router.register("memberships", MembershipViewSet, basename="membership")
 router.register("invitations", InvitationViewSet, basename="invitation")
 router.register("opportunities", OpportunityViewSet, basename="opportunity")
+router.register(
+    "financial-scenarios",
+    FinancialScenarioViewSet,
+    basename="financial-scenario",
+)
 router.register("audit-events", AuditEventViewSet, basename="audit-event")
 
 urlpatterns = [

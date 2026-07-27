@@ -163,6 +163,168 @@ function makeOpportunity(overrides = {}) {
   };
 }
 
+const RENT_INPUTS = {
+  land_cost: "500000.00",
+  number_of_units: 20,
+  hard_cost_per_unit: "200000.00",
+  infrastructure_cost: "500000.00",
+  soft_cost_percentage: "10.0000",
+  other_project_costs: "100000.00",
+  monthly_rent_per_unit: "2500.00",
+  vacancy_rate: "5.0000",
+  operating_expense_percentage: "30.0000",
+  cap_rate: "5.0000",
+  loan_amount: "4000000.00",
+  interest_rate: "6.0000",
+  amortization_months: 360,
+};
+
+const RENT_OUTPUTS = {
+  total_project_cost: "5500000.00",
+  gross_annual_rent: "600000.00",
+  effective_gross_income: "570000.00",
+  noi: "399000.00",
+  stabilized_value: "7980000.00",
+  annual_debt_service: "287784.25",
+  dscr: "1.3865",
+  projected_profit: "2480000.00",
+  margin: "31.0777",
+  return_on_cost: "45.0909",
+  ltv: "50.1253",
+  ltc: "72.7273",
+  gross_sell_out: null,
+  net_sell_out: null,
+};
+
+const SELL_INPUTS = {
+  land_cost: "500000.00",
+  number_of_units: 20,
+  hard_cost_per_unit: "180000.00",
+  infrastructure_cost: "400000.00",
+  soft_cost_percentage: "10.0000",
+  other_project_costs: "100000.00",
+  sale_price_per_unit: "350000.00",
+  selling_cost_percentage: "5.0000",
+};
+
+const SELL_OUTPUTS = {
+  total_project_cost: "4960000.00",
+  gross_annual_rent: null,
+  effective_gross_income: null,
+  noi: null,
+  stabilized_value: null,
+  annual_debt_service: null,
+  dscr: null,
+  gross_sell_out: "7000000.00",
+  net_sell_out: "6650000.00",
+  projected_profit: "1690000.00",
+  margin: "25.4135",
+  return_on_cost: "34.0726",
+  ltv: null,
+  ltc: null,
+};
+
+function makeFinancialScenario(overrides = {}) {
+  const strategy = overrides.strategy ?? "rent";
+  const inputs = strategy === "rent" ? RENT_INPUTS : SELL_INPUTS;
+  const outputs = strategy === "rent" ? RENT_OUTPUTS : SELL_OUTPUTS;
+  const status = overrides.status ?? "draft";
+  return {
+    id: overrides.id ?? `scenario-${strategy}`,
+    opportunity: overrides.opportunity ?? "opportunity-one",
+    name:
+      overrides.name ??
+      (strategy === "rent" ? "Rental base case" : "For-sale base case"),
+    strategy,
+    lineage_id: overrides.lineage_id ?? `lineage-${strategy}`,
+    version: overrides.version ?? 1,
+    revised_from: overrides.revised_from ?? null,
+    status,
+    status_label:
+      status === "submitted"
+        ? "Submitted for approval"
+        : status[0].toUpperCase() + status.slice(1),
+    is_selected: overrides.is_selected ?? false,
+    formula_version: overrides.formula_version ?? "paid-beta-v1",
+    calculation_hash: `hash-${overrides.id ?? strategy}`,
+    ...inputs,
+    ...outputs,
+    ...overrides.inputs,
+    ...overrides.outputs,
+    created_by_email:
+      overrides.created_by_email ?? USERS.team_member.email,
+    updated_by_email:
+      overrides.updated_by_email ?? USERS.team_member.email,
+    submitted_by_email:
+      overrides.submitted_by_email ??
+      (status === "submitted" || status === "approved"
+        ? USERS.team_member.email
+        : null),
+    decided_by_email:
+      overrides.decided_by_email ??
+      (status === "approved" || status === "rejected"
+        ? USERS.owner.email
+        : null),
+    created_at: overrides.created_at ?? NOW,
+    updated_at: overrides.updated_at ?? LATER,
+    submitted_at:
+      overrides.submitted_at ??
+      (status === "submitted" || status === "approved" ? LATER : null),
+    decided_at:
+      overrides.decided_at ??
+      (status === "approved" || status === "rejected" ? LATER : null),
+    decision_comment:
+      overrides.decision_comment ??
+      (status === "rejected" ? "Revise the financing assumptions." : ""),
+    allowed_actions: [],
+  };
+}
+
+function financialAllowedActions(state, scenario) {
+  const opportunity = state.opportunities.find(
+    (item) => item.id === scenario.opportunity,
+  );
+  if (
+    state.role === "viewer" ||
+    !opportunity ||
+    !["active", "completed"].includes(opportunity.status)
+  ) {
+    return [];
+  }
+  if (
+    scenario.status === "approved" &&
+    scenario.is_selected &&
+    opportunity.current_stage >= 4 &&
+    (opportunity.status === "completed" ||
+      opportunity.current_stage > 4)
+  ) {
+    return ["revise"];
+  }
+  if (opportunity.status !== "active") return [];
+  if (opportunity.current_stage !== 4) {
+    return [];
+  }
+  if (scenario.status === "submitted") {
+    return state.role === "owner" ? ["approve", "reject"] : [];
+  }
+  if (scenario.status === "approved") {
+    return ["duplicate", "revise"];
+  }
+  return [
+    "edit",
+    "duplicate",
+    ...(scenario.is_selected ? [] : ["select"]),
+    ...(scenario.is_selected ? ["submit"] : []),
+  ];
+}
+
+function serializeFinancialScenario(state, scenario) {
+  return {
+    ...scenario,
+    allowed_actions: financialAllowedActions(state, scenario),
+  };
+}
+
 function allowedActions(state, opportunity, stage) {
   if (
     state.role === "viewer" ||
@@ -251,6 +413,9 @@ async function installApiMock(page, options = {}) {
     opportunities: (options.opportunities ?? []).map((item) =>
       makeOpportunity(item),
     ),
+    financialScenarios: (options.financialScenarios ?? []).map((item) =>
+      makeFinancialScenario(item),
+    ),
     calls: [],
   };
 
@@ -332,6 +497,294 @@ async function installApiMock(page, options = {}) {
         route,
         serializeOpportunity(state, opportunity),
         201,
+      );
+    }
+
+    if (path === "/api/financial-scenarios/" && method === "GET") {
+      const opportunityId = url.searchParams.get("opportunity");
+      const matching = state.financialScenarios.filter(
+        (scenario) =>
+          !opportunityId || scenario.opportunity === opportunityId,
+      );
+      return fulfillJson(
+        route,
+        matching.map((scenario) =>
+          serializeFinancialScenario(state, scenario),
+        ),
+      );
+    }
+
+    if (path === "/api/financial-scenarios/" && method === "POST") {
+      if (state.role === "viewer") {
+        return fulfillJson(
+          route,
+          { detail: "Viewers cannot create financial scenarios." },
+          403,
+        );
+      }
+      const opportunity = state.opportunities.find(
+        (item) => item.id === body.opportunity,
+      );
+      if (!opportunity || opportunity.current_stage !== 4) {
+        return fulfillJson(
+          route,
+          { detail: "Finance Project must be the current stage." },
+          409,
+        );
+      }
+      const scenario = makeFinancialScenario({
+        id: `scenario-${state.financialScenarios.length + 1}`,
+        opportunity: body.opportunity,
+        name: body.name,
+        strategy: body.strategy,
+        created_by_email: state.user.email,
+        updated_by_email: state.user.email,
+        inputs: body,
+      });
+      state.financialScenarios.push(scenario);
+      return fulfillJson(
+        route,
+        serializeFinancialScenario(state, scenario),
+        201,
+      );
+    }
+
+    const financialDetailMatch = path.match(
+      /^\/api\/financial-scenarios\/([^/]+)\/$/,
+    );
+    if (financialDetailMatch) {
+      const scenario = state.financialScenarios.find(
+        (item) => item.id === financialDetailMatch[1],
+      );
+      if (!scenario) {
+        return fulfillJson(route, { detail: "Not found." }, 404);
+      }
+      if (method === "GET") {
+        return fulfillJson(
+          route,
+          serializeFinancialScenario(state, scenario),
+        );
+      }
+      if (method === "PATCH") {
+        if (
+          !financialAllowedActions(state, scenario).includes("edit")
+        ) {
+          return fulfillJson(
+            route,
+            { detail: "This scenario cannot be edited." },
+            409,
+          );
+        }
+        const outputs =
+          body.strategy === "rent" ? RENT_OUTPUTS : SELL_OUTPUTS;
+        Object.assign(scenario, body, outputs, {
+          updated_by_email: state.user.email,
+          updated_at: LATER,
+        });
+        return fulfillJson(
+          route,
+          serializeFinancialScenario(state, scenario),
+        );
+      }
+    }
+
+    const financialActionMatch = path.match(
+      /^\/api\/financial-scenarios\/([^/]+)\/(duplicate|revise|select|submit|approve|reject)\/$/,
+    );
+    if (financialActionMatch && method === "POST") {
+      const [, scenarioId, action] = financialActionMatch;
+      if (options.financialActionDelayMs) {
+        await new Promise((resolve) =>
+          setTimeout(resolve, options.financialActionDelayMs),
+        );
+      }
+      const scenario = state.financialScenarios.find(
+        (item) => item.id === scenarioId,
+      );
+      if (!scenario) {
+        return fulfillJson(route, { detail: "Not found." }, 404);
+      }
+      if (!financialAllowedActions(state, scenario).includes(action)) {
+        return fulfillJson(
+          route,
+          { detail: "This scenario action is not allowed." },
+          403,
+        );
+      }
+      const opportunity = state.opportunities.find(
+        (item) => item.id === scenario.opportunity,
+      );
+      const financeStage = opportunity?.stages[3];
+
+      if (action === "duplicate" || action === "revise") {
+        const reopensCompletedFinance =
+          action === "revise" &&
+          (opportunity.status === "completed" ||
+            opportunity.current_stage > 4);
+        if (reopensCompletedFinance) {
+          opportunity.current_stage = 4;
+          opportunity.status = "active";
+          opportunity.stages.forEach((stage, index) => {
+            if (index < 3) {
+              stage.status = "completed";
+            } else if (index === 3) {
+              stage.status = "current";
+              stage.completed_at = null;
+              stage.approval_state = "stale";
+              stage.approval = {
+                ...(stage.approval || approvalSummary("approved")),
+                status: "stale",
+                approval_state: "stale",
+                stale_at: LATER,
+                stale_reason:
+                  "An approved financial scenario was revised after Finance Project was completed.",
+              };
+            } else {
+              stage.status = "locked";
+              stage.reached_at = null;
+              stage.completed_at = null;
+            }
+          });
+          state.financialScenarios
+            .filter(
+              (item) => item.opportunity === scenario.opportunity,
+            )
+            .forEach((item) => {
+              item.is_selected = false;
+            });
+        }
+        const created = {
+          ...scenario,
+          id: `scenario-${state.financialScenarios.length + 1}`,
+          name:
+            body.name ??
+            (action === "duplicate"
+              ? `${scenario.name} copy`
+              : scenario.name),
+          lineage_id:
+            action === "revise"
+              ? scenario.lineage_id
+              : `lineage-${state.financialScenarios.length + 1}`,
+          version: action === "revise" ? scenario.version + 1 : 1,
+          revised_from: action === "revise" ? scenario.id : null,
+          status: "draft",
+          status_label: "Draft",
+          is_selected: false,
+          created_by_email: state.user.email,
+          updated_by_email: state.user.email,
+          submitted_by_email: null,
+          decided_by_email: null,
+          submitted_at: null,
+          decided_at: null,
+          decision_comment: "",
+          created_at: LATER,
+          updated_at: LATER,
+          allowed_actions: [],
+        };
+        state.financialScenarios.push(created);
+        return fulfillJson(
+          route,
+          serializeFinancialScenario(state, created),
+          201,
+        );
+      }
+
+      if (action === "select") {
+        state.financialScenarios
+          .filter((item) => item.opportunity === scenario.opportunity)
+          .forEach((item) => {
+            item.is_selected = item.id === scenario.id;
+          });
+        if (
+          financeStage &&
+          ["approved", "requested"].includes(
+            financeStage.approval_state,
+          )
+        ) {
+          financeStage.approval_state = "stale";
+          financeStage.approval = {
+            ...(financeStage.approval || {}),
+            approval_state: "stale",
+            stale_at: LATER,
+            stale_reason: "The selected financial scenario changed.",
+          };
+        }
+      }
+
+      if (action === "submit") {
+        scenario.status = "submitted";
+        scenario.status_label = "Submitted for approval";
+        scenario.submitted_by_email = state.user.email;
+        scenario.submitted_at = LATER;
+        if (financeStage) {
+          financeStage.approval_state = "requested";
+          financeStage.approval = approvalSummary("requested", {
+            id: `approval-finance-${scenario.id}`,
+            requested_by_email: state.user.email,
+          });
+        }
+      }
+
+      if (action === "approve") {
+        const selfApproval =
+          scenario.submitted_by_email === state.user.email;
+        if (selfApproval && body.confirm_self_approval !== true) {
+          return fulfillJson(
+            route,
+            {
+              confirm_self_approval: [
+                "Confirm that you are approving your own submission.",
+              ],
+            },
+            400,
+          );
+        }
+        scenario.status = "approved";
+        scenario.status_label = "Approved";
+        scenario.decided_by_email = state.user.email;
+        scenario.decided_at = LATER;
+        scenario.decision_comment = body.comment ?? "";
+        if (financeStage) {
+          financeStage.approval_state = "approved";
+          financeStage.approval = approvalSummary("approved", {
+            id: `approval-finance-${scenario.id}`,
+            requested_by_email: scenario.submitted_by_email,
+            decided_by_email: state.user.email,
+            comment: scenario.decision_comment,
+            is_self_approval: selfApproval,
+            self_approval_confirmed:
+              selfApproval && body.confirm_self_approval === true,
+          });
+        }
+      }
+
+      if (action === "reject") {
+        if (!String(body.comment || "").trim()) {
+          return fulfillJson(
+            route,
+            { comment: ["A rejection comment is required."] },
+            400,
+          );
+        }
+        scenario.status = "rejected";
+        scenario.status_label = "Changes requested";
+        scenario.decided_by_email = state.user.email;
+        scenario.decided_at = LATER;
+        scenario.decision_comment = body.comment.trim();
+        if (financeStage) {
+          financeStage.approval_state = "rejected";
+          financeStage.approval = approvalSummary("rejected", {
+            requested_by_email: scenario.submitted_by_email,
+            decided_by_email: state.user.email,
+            comment: scenario.decision_comment,
+          });
+        }
+      }
+
+      scenario.updated_at = LATER;
+      return fulfillJson(
+        route,
+        serializeFinancialScenario(state, scenario),
       );
     }
 
@@ -609,6 +1062,52 @@ function approvalCalls(state, action) {
 
 function advanceCalls(state) {
   return state.calls.filter((call) => call.path.endsWith("/advance/"));
+}
+
+function financialCalls(state, action = "") {
+  return state.calls.filter(
+    (call) =>
+      call.path.startsWith("/api/financial-scenarios/") &&
+      (!action || call.path.endsWith(`/${action}/`)),
+  );
+}
+
+async function fillCommonFinancialInputs(page, values = RENT_INPUTS) {
+  await page.getByLabel("Land cost").fill(values.land_cost);
+  await page
+    .getByLabel("Number of units")
+    .fill(String(values.number_of_units));
+  await page
+    .getByLabel("Hard cost per unit")
+    .fill(values.hard_cost_per_unit);
+  await page
+    .getByLabel("Infrastructure cost")
+    .fill(values.infrastructure_cost);
+  await page
+    .getByLabel("Soft-cost percentage")
+    .fill(values.soft_cost_percentage);
+  await page
+    .getByLabel("Other project costs")
+    .fill(values.other_project_costs);
+}
+
+async function fillRentFinancialInputs(page) {
+  await fillCommonFinancialInputs(page, RENT_INPUTS);
+  await page
+    .getByLabel("Monthly rent per unit")
+    .fill(RENT_INPUTS.monthly_rent_per_unit);
+  await page.getByLabel("Vacancy rate").fill(RENT_INPUTS.vacancy_rate);
+  await page
+    .getByLabel("Operating-expense percentage")
+    .fill(RENT_INPUTS.operating_expense_percentage);
+  await page.getByLabel("Cap rate").fill(RENT_INPUTS.cap_rate);
+  await page.getByLabel("Loan amount").fill(RENT_INPUTS.loan_amount);
+  await page
+    .getByLabel("Interest rate")
+    .fill(RENT_INPUTS.interest_rate);
+  await page
+    .getByLabel("Amortization months")
+    .fill(String(RENT_INPUTS.amortization_months));
 }
 
 test("registration, verification, and password recovery remain available", async ({
@@ -895,10 +1394,10 @@ test("owner rejection requires a comment, never advances, and can be resubmitted
   const state = await installApiMock(page, {
     opportunities: [
       {
-        current_stage: 4,
-        approval_states: { 4: "requested" },
+        current_stage: 3,
+        approval_states: { 3: "requested" },
         approval_overrides: {
-          4: { requested_by_email: USERS.team_member.email },
+          3: { requested_by_email: USERS.team_member.email },
         },
       },
     ],
@@ -906,10 +1405,10 @@ test("owner rejection requires a comment, never advances, and can be resubmitted
   await openOnlyOpportunity(page);
 
   await page
-    .getByRole("button", { name: "Reject Finance Project" })
+    .getByRole("button", { name: "Reject Acquire Land" })
     .click();
   const dialog = page.getByRole("dialog", {
-    name: "Reject Finance Project",
+    name: "Reject Acquire Land",
   });
   const confirm = dialog.getByRole("button", { name: "Confirm rejection" });
   await expect(confirm).toBeDisabled();
@@ -926,7 +1425,7 @@ test("owner rejection requires a comment, never advances, and can be resubmitted
     page.getByText("Attach the updated lender term comparison."),
   ).toBeVisible();
   await expect(
-    page.getByRole("button", { name: /5\. Develop Infrastructure/ }),
+    page.getByRole("button", { name: /4\. Finance Project/ }),
   ).toBeDisabled();
   expect(advanceCalls(state)).toHaveLength(0);
 
@@ -939,7 +1438,7 @@ test("owner rejection requires a comment, never advances, and can be resubmitted
   ).toBeVisible();
   await page
     .getByRole("button", {
-      name: "Resubmit Finance Project for approval",
+      name: "Resubmit Acquire Land for approval",
     })
     .click();
   await expect(page.getByTestId("approval-status")).toHaveText(
@@ -1166,6 +1665,802 @@ test("stage nine requires approval before separate workflow completion", async (
   ).toBeVisible();
   expect(state.opportunities[0].status).toBe("completed");
   expect(advanceCalls(state)[0].body.from_stage).toBe(9);
+});
+
+test("rent scenario starts blank and displays only server-calculated results", async ({
+  page,
+}) => {
+  const browserErrors = watchBrowserErrors(page);
+  const state = await installApiMock(page, {
+    opportunities: [
+      { current_stage: 4, approval_states: { 4: "editing" } },
+    ],
+  });
+  await openOnlyOpportunity(page);
+
+  await expect(page.getByTestId("financial-stage")).toBeVisible();
+  await expect(page.getByTestId("approval-panel")).toHaveCount(0);
+  await expect(
+    page.getByText("Projected assumptions—not guaranteed results"),
+  ).toBeVisible();
+  const formulaNote = page
+    .getByRole("note")
+    .filter({ hasText: "Paid Beta formula v1" });
+  await expect(formulaNote).toContainText(
+    "soft costs from total hard construction cost only: units × hard cost per unit",
+  );
+  await expect(formulaNote).toContainText(
+    "Rental operating expenses apply to effective gross income",
+  );
+  await expect(formulaNote).toContainText(
+    "Rental projected profit is stabilized value minus total project cost",
+  );
+  await expect(formulaNote).toContainText(
+    "rental margin uses stabilized value, while for-sale margin uses net sell-out",
+  );
+  await expect(formulaNote).toContainText(
+    "Return on cost is projected profit divided by total project cost",
+  );
+  await page.getByRole("button", { name: "New scenario" }).click();
+
+  await expect(
+    page.getByRole("heading", { name: "Create a financial scenario" }),
+  ).toBeFocused();
+  await expect(page.getByLabel("Scenario name")).toHaveValue("");
+  await expect(page.getByLabel("Strategy")).toHaveValue("");
+  await expect(page.getByLabel("Land cost")).toHaveValue("");
+  await page.getByLabel("Scenario name").fill("Rental base case");
+  await page.getByLabel("Strategy").selectOption("rent");
+  await expect(page.getByLabel("Monthly rent per unit")).toHaveValue("");
+  await expect(page.getByLabel("Number of units")).toHaveAttribute(
+    "min",
+    "1",
+  );
+  await expect(page.getByLabel("Number of units")).toHaveAttribute(
+    "max",
+    "100000",
+  );
+  await expect(page.getByLabel("Land cost")).toHaveAttribute("min", "0");
+  await expect(page.getByLabel("Land cost")).toHaveAttribute(
+    "max",
+    "10000000000",
+  );
+  await expect(page.getByLabel("Monthly rent per unit")).toHaveAttribute(
+    "max",
+    "10000000000",
+  );
+  await expect(page.getByLabel("Vacancy rate")).toHaveAttribute(
+    "min",
+    "0",
+  );
+  await expect(page.getByLabel("Vacancy rate")).toHaveAttribute(
+    "max",
+    "100",
+  );
+  await expect(page.getByLabel("Interest rate")).toHaveAttribute("min", "0");
+  await expect(page.getByLabel("Interest rate")).toHaveAttribute(
+    "max",
+    "50",
+  );
+  await expect(page.getByLabel("Cap rate")).toHaveAttribute("min", "0.0001");
+  await expect(page.getByLabel("Cap rate")).toHaveAttribute("max", "50");
+  await expect(page.getByLabel("Amortization months")).toHaveAttribute(
+    "min",
+    "1",
+  );
+  await expect(page.getByLabel("Amortization months")).toHaveAttribute(
+    "max",
+    "600",
+  );
+  await fillRentFinancialInputs(page);
+  await page
+    .getByRole("button", { name: "Save and calculate on server" })
+    .click();
+
+  const card = page.getByTestId("scenario-scenario-1");
+  await expect(card).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "New scenario" }),
+  ).toBeFocused();
+  await expect(card.getByText("$5,500,000.00")).toBeVisible();
+  await expect(card.getByText("$399,000.00")).toBeVisible();
+  await expect(card.getByText("1.3865")).toBeVisible();
+  await expect(card.getByText("31.08%")).toBeVisible();
+  const createCall = financialCalls(state).find(
+    (call) =>
+      call.method === "POST" &&
+      call.path === "/api/financial-scenarios/",
+  );
+  expect(createCall.body).toMatchObject({
+    opportunity: "opportunity-one",
+    name: "Rental base case",
+    strategy: "rent",
+    land_cost: RENT_INPUTS.land_cost,
+    number_of_units: String(RENT_INPUTS.number_of_units),
+    amortization_months: String(RENT_INPUTS.amortization_months),
+  });
+  expect(createCall.body).not.toHaveProperty("sale_price_per_unit");
+
+  await card
+    .getByRole("button", { name: "Edit Rental base case" })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Edit Rental base case" }),
+  ).toBeFocused();
+  await page.getByLabel("Scenario name").fill("Rental revised case");
+  await page.getByLabel("Land cost").fill("510000.00");
+  await page
+    .getByRole("button", { name: "Save and calculate on server" })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Rental revised case" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Edit Rental revised case" }),
+  ).toBeFocused();
+  const updateCall = financialCalls(state).find(
+    (call) => call.method === "PATCH",
+  );
+  expect(updateCall.body).toMatchObject({
+    name: "Rental revised case",
+    land_cost: "510000.00",
+  });
+  expect(updateCall.body).not.toHaveProperty("opportunity");
+
+  await card
+    .getByRole("button", { name: "Duplicate Rental revised case" })
+    .click();
+  const duplicatedCard = page.getByTestId("scenario-scenario-2");
+  await expect(duplicatedCard).toBeVisible();
+  await expect(
+    duplicatedCard.getByRole("heading", {
+      name: "Rental revised case copy",
+    }),
+  ).toBeVisible();
+  await expect(duplicatedCard.getByText("Version 1")).toBeVisible();
+  await expect(
+    duplicatedCard.locator(".scenario-badge", { hasText: "PROJECTED" }),
+  ).toBeVisible();
+  await expect(
+    duplicatedCard.locator(".scenario-badge", { hasText: "SELECTED" }),
+  ).toHaveCount(0);
+  expect(financialCalls(state, "duplicate")).toHaveLength(1);
+  expect(state.financialScenarios[0].lineage_id).not.toBe(
+    state.financialScenarios[1].lineage_id,
+  );
+  await expectNoBrokenValues(page);
+  expect(browserErrors).toEqual([]);
+});
+
+test("for-sale scenario collects only applicable assumptions and renders server outputs", async ({
+  page,
+}) => {
+  const state = await installApiMock(page, {
+    opportunities: [
+      { current_stage: 4, approval_states: { 4: "editing" } },
+    ],
+  });
+  await openOnlyOpportunity(page);
+  await page.getByRole("button", { name: "New scenario" }).click();
+  await page.getByLabel("Scenario name").fill("For-sale base case");
+  await page.getByLabel("Strategy").selectOption("sell");
+  await expect(page.getByLabel("Sale price per unit")).toHaveValue("");
+  await expect(page.getByLabel("Sale price per unit")).toHaveAttribute(
+    "max",
+    "10000000000",
+  );
+  await expect(page.getByLabel("Monthly rent per unit")).toHaveCount(0);
+  await fillCommonFinancialInputs(page, SELL_INPUTS);
+  await page
+    .getByLabel("Sale price per unit")
+    .fill(SELL_INPUTS.sale_price_per_unit);
+  await page
+    .getByLabel("Selling-cost percentage")
+    .fill(SELL_INPUTS.selling_cost_percentage);
+  await page
+    .getByRole("button", { name: "Save and calculate on server" })
+    .click();
+
+  const card = page.getByTestId("scenario-scenario-1");
+  await expect(card.getByText("$7,000,000.00")).toBeVisible();
+  await expect(card.getByText("$6,650,000.00")).toBeVisible();
+  await expect(card.getByText("$1,690,000.00")).toBeVisible();
+  const createCall = financialCalls(state).find(
+    (call) =>
+      call.method === "POST" &&
+      call.path === "/api/financial-scenarios/",
+  );
+  expect(createCall.body).toMatchObject({
+    strategy: "sell",
+    sale_price_per_unit: SELL_INPUTS.sale_price_per_unit,
+    selling_cost_percentage: SELL_INPUTS.selling_cost_percentage,
+  });
+  expect(createCall.body).not.toHaveProperty("monthly_rent_per_unit");
+  await expectNoBrokenValues(page);
+});
+
+test("rent and for-sale scenarios retain distinct projected selected and approved labels in comparison", async ({
+  page,
+}) => {
+  const browserErrors = watchBrowserErrors(page);
+  const state = await installApiMock(page, {
+    opportunities: [
+      { current_stage: 4, approval_states: { 4: "approved" } },
+    ],
+    financialScenarios: [
+      { id: "rent-projection", strategy: "rent", status: "draft" },
+      {
+        id: "sell-approved",
+        strategy: "sell",
+        status: "approved",
+        is_selected: true,
+      },
+    ],
+  });
+  await openOnlyOpportunity(page);
+
+  const rentCard = page.getByTestId("scenario-rent-projection");
+  const sellCard = page.getByTestId("scenario-sell-approved");
+  await expect(
+    page.getByRole("article", { name: "Rental base case" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("article", { name: "For-sale base case" }),
+  ).toBeVisible();
+  await expect(
+    rentCard.locator(".scenario-badge", { hasText: "PROJECTED" }),
+  ).toBeVisible();
+  await expect(
+    sellCard.locator(".scenario-badge", { hasText: "APPROVED" }),
+  ).toBeVisible();
+  await expect(
+    sellCard.locator(".scenario-badge", { hasText: "SELECTED" }),
+  ).toBeVisible();
+  await expect(rentCard.getByText("$7,980,000.00")).toBeVisible();
+  await expect(sellCard.getByText("$6,650,000.00")).toBeVisible();
+
+  await rentCard
+    .getByRole("button", {
+      name: "Add Rental base case to comparison",
+    })
+    .click();
+  await sellCard
+    .getByRole("button", {
+      name: "Add For-sale base case to comparison",
+    })
+    .click();
+  const comparison = page.getByRole("region", {
+    name: "Scenario comparison",
+  });
+  await expect(comparison).toBeVisible();
+  await expect(comparison.getByRole("row", { name: /DSCR/ })).toContainText(
+    "1.3865",
+  );
+  await expect(comparison.getByRole("row", { name: /DSCR/ })).toContainText(
+    "N/A",
+  );
+  await expect(
+    comparison.getByRole("row", { name: /Net sell-out/ }),
+  ).toContainText("$6,650,000.00");
+  await page
+    .getByRole("button", {
+      name: "Save progress and continue to Develop Infrastructure",
+    })
+    .click();
+  await expect(page.locator(".topbar-title")).toHaveText(
+    "Develop Infrastructure",
+  );
+  expect(advanceCalls(state)).toHaveLength(1);
+  expect(advanceCalls(state)[0].body.from_stage).toBe(4);
+  await expectNoBrokenValues(page);
+  expect(browserErrors).toEqual([]);
+});
+
+test("selecting a zero-debt projection stales finance approval and renders DSCR as N/A", async ({
+  page,
+}) => {
+  const state = await installApiMock(page, {
+    opportunities: [
+      { current_stage: 4, approval_states: { 4: "approved" } },
+    ],
+    financialScenarios: [
+      {
+        id: "approved-sale",
+        strategy: "sell",
+        status: "approved",
+        is_selected: true,
+      },
+      {
+        id: "zero-debt-rent",
+        strategy: "rent",
+        status: "draft",
+        is_selected: false,
+        inputs: { loan_amount: "0.00" },
+        outputs: {
+          annual_debt_service: "0.00",
+          dscr: null,
+          ltv: "0.0000",
+          ltc: "0.0000",
+        },
+      },
+    ],
+  });
+  await openOnlyOpportunity(page);
+
+  await expect(
+    page.getByRole("button", {
+      name: "Save progress and continue to Develop Infrastructure",
+    }),
+  ).toBeVisible();
+  const zeroDebtCard = page.getByTestId("scenario-zero-debt-rent");
+  await expect(
+    zeroDebtCard.locator(".scenario-output", { hasText: "DSCR" }),
+  ).toContainText("N/A");
+  await zeroDebtCard
+    .getByRole("button", { name: "Select Rental base case" })
+    .click();
+
+  await expect(
+    zeroDebtCard.locator(".scenario-badge", { hasText: "SELECTED" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "Finance Project approval gate" }),
+  ).toContainText("Submission stale");
+  await expect(
+    page.getByRole("button", {
+      name: "Save progress and continue to Develop Infrastructure",
+    }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: /5\. Develop Infrastructure/ }),
+  ).toBeDisabled();
+  expect(advanceCalls(state)).toHaveLength(0);
+  await expectNoBrokenValues(page);
+});
+
+test("owner rejects resubmits self-approves and revises without editing an approved scenario", async ({
+  page,
+}) => {
+  const state = await installApiMock(page, {
+    opportunities: [
+      { current_stage: 4, approval_states: { 4: "requested" } },
+    ],
+    financialScenarios: [
+      {
+        id: "finance-review",
+        status: "submitted",
+        is_selected: true,
+        submitted_by_email: USERS.team_member.email,
+      },
+    ],
+  });
+  await openOnlyOpportunity(page);
+
+  const card = page.getByTestId("scenario-finance-review");
+  await expect(card.getByText("Submitted for approval")).toBeVisible();
+  await card
+    .getByRole("button", {
+      name: "Reject Rental base case scenario",
+    })
+    .click();
+  let dialog = page.getByRole("dialog", {
+    name: "Reject Rental base case financial scenario",
+  });
+  const rejectConfirm = dialog.getByRole("button", {
+    name: "Confirm rejection",
+  });
+  await expect(rejectConfirm).toBeDisabled();
+  await dialog
+    .getByLabel("Rejection comment")
+    .fill("Use the revised lender assumptions.");
+  await rejectConfirm.click();
+
+  await expect(card.getByText("Changes requested")).toBeVisible();
+  await expect(
+    card.getByText("Use the revised lender assumptions."),
+  ).toBeVisible();
+  await card
+    .getByRole("button", {
+      name: "Submit Rental base case for approval",
+    })
+    .click();
+  await expect(card.getByText("Submitted for approval")).toBeVisible();
+
+  await card
+    .getByRole("button", {
+      name: "Approve Rental base case scenario",
+    })
+    .click();
+  dialog = page.getByRole("dialog", {
+    name: "Approve Rental base case financial scenario",
+  });
+  const approveConfirm = dialog.getByRole("button", {
+    name: "Confirm approval",
+  });
+  await expect(approveConfirm).toBeDisabled();
+  await dialog
+    .getByRole("checkbox", {
+      name: "I understand I am approving my own submission.",
+    })
+    .check();
+  await dialog
+    .getByLabel(/decision comment/i)
+    .fill("Approved as the selected finance case.");
+  await approveConfirm.click();
+
+  await expect(card.getByText("Approved", { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("button", {
+      name: "Save progress and continue to Develop Infrastructure",
+    }),
+  ).toBeVisible();
+  await expect(
+    card.getByRole("button", { name: "Edit Rental base case" }),
+  ).toHaveCount(0);
+  await card
+    .getByRole("button", { name: "Revise Rental base case" })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Edit Rental base case" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Back to scenarios" }).click();
+  await expect(page.locator(".scenario-card")).toHaveCount(2);
+  await expect(page.getByText("Version 2")).toBeVisible();
+
+  expect(financialCalls(state, "reject")).toHaveLength(1);
+  expect(financialCalls(state, "submit")).toHaveLength(1);
+  expect(financialCalls(state, "approve")[0].body).toMatchObject({
+    comment: "Approved as the selected finance case.",
+    confirm_self_approval: true,
+  });
+  expect(financialCalls(state, "revise")).toHaveLength(1);
+  expect(
+    financialCalls(state).filter((call) => call.method === "PATCH"),
+  ).toHaveLength(0);
+});
+
+test("revising an approved scenario after Finance completion reopens Stage 4 and relocks downstream stages", async ({
+  page,
+}) => {
+  const browserErrors = watchBrowserErrors(page);
+  const state = await installApiMock(page, {
+    opportunities: [
+      {
+        current_stage: 7,
+        approval_states: { 4: "approved", 6: "approved" },
+      },
+    ],
+    financialScenarios: [
+      {
+        id: "completed-finance",
+        status: "approved",
+        is_selected: true,
+        submitted_by_email: USERS.owner.email,
+        created_by_email: USERS.owner.email,
+      },
+    ],
+  });
+  await openOnlyOpportunity(page);
+
+  await expect(page.locator(".topbar-title")).toHaveText("Sell or Rent");
+  await page.getByRole("button", { name: /^4\. Finance Project/ }).click();
+  await expect(
+    page.getByText(
+      "Revising an approved scenario reopens Finance Project, marks the prior finance approval stale, and relocks Stages 5–9 until a new scenario is selected and approved.",
+    ),
+  ).toBeVisible();
+
+  const approvedCard = page.getByTestId("scenario-completed-finance");
+  await approvedCard
+    .getByRole("button", { name: "Revise Rental base case" })
+    .click();
+
+  await expect(
+    page.getByRole("heading", { name: "Edit Rental base case" }),
+  ).toBeVisible();
+  expect(state.opportunities[0].current_stage).toBe(4);
+  expect(state.opportunities[0].stages[3]).toMatchObject({
+    status: "current",
+    approval_state: "stale",
+  });
+  for (const stage of state.opportunities[0].stages.slice(4)) {
+    expect(stage.status).toBe("locked");
+  }
+  expect(state.financialScenarios[0]).toMatchObject({
+    id: "completed-finance",
+    status: "approved",
+    is_selected: false,
+  });
+  expect(state.financialScenarios[1]).toMatchObject({
+    version: 2,
+    revised_from: "completed-finance",
+    status: "draft",
+    is_selected: false,
+  });
+  await expect(
+    page.getByRole("button", { name: /^5\. Develop Infrastructure/ }),
+  ).toBeDisabled();
+
+  await page.getByLabel("Land cost").fill("525000.00");
+  await page
+    .getByRole("button", { name: "Save and calculate on server" })
+    .click();
+
+  const revisedCard = page.getByTestId("scenario-scenario-2");
+  await expect(revisedCard.getByText("Version 2")).toBeVisible();
+  await expect(
+    page.locator(".scenario-badge.selected-badge"),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("region", { name: "Finance Project approval gate" }),
+  ).toContainText("Submission stale");
+  await expect(
+    page.getByRole("button", {
+      name: "Save progress and continue to Develop Infrastructure",
+    }),
+  ).toHaveCount(0);
+
+  await revisedCard
+    .getByRole("button", { name: "Select Rental base case" })
+    .click();
+  await revisedCard
+    .getByRole("button", {
+      name: "Submit Rental base case for approval",
+    })
+    .click();
+  await revisedCard
+    .getByRole("button", {
+      name: "Approve Rental base case scenario",
+    })
+    .click();
+  const dialog = page.getByRole("dialog", {
+    name: "Approve Rental base case financial scenario",
+  });
+  await dialog
+    .getByRole("checkbox", {
+      name: "I understand I am approving my own submission.",
+    })
+    .check();
+  await dialog.getByRole("button", { name: "Confirm approval" }).click();
+
+  await expect(
+    page.getByRole("button", {
+      name: "Save progress and continue to Develop Infrastructure",
+    }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", {
+      name: "Save progress and continue to Develop Infrastructure",
+    })
+    .click();
+  await expect(page.locator(".topbar-title")).toHaveText(
+    "Develop Infrastructure",
+  );
+  expect(state.financialScenarios).toHaveLength(2);
+  expect(financialCalls(state, "revise")).toHaveLength(1);
+  expect(advanceCalls(state).at(-1)?.body.from_stage).toBe(4);
+  expect(browserErrors).toEqual([]);
+});
+
+test("financial decision conflict closes the dialog refreshes state and preserves the message", async ({
+  page,
+}) => {
+  const state = await installApiMock(page, {
+    opportunities: [
+      { current_stage: 4, approval_states: { 4: "requested" } },
+    ],
+    financialScenarios: [
+      {
+        id: "conflict-review",
+        status: "submitted",
+        is_selected: true,
+        submitted_by_email: USERS.team_member.email,
+      },
+    ],
+  });
+  await openOnlyOpportunity(page);
+  const card = page.getByTestId("scenario-conflict-review");
+  await card
+    .getByRole("button", {
+      name: "Approve Rental base case scenario",
+    })
+    .click();
+  const dialog = page.getByRole("dialog", {
+    name: "Approve Rental base case financial scenario",
+  });
+  await expect(dialog).toBeVisible();
+
+  await page.route(
+    "**/api/financial-scenarios/conflict-review/approve/",
+    async (route) => {
+      const scenario = state.financialScenarios[0];
+      scenario.status = "approved";
+      scenario.status_label = "Approved";
+      scenario.decided_by_email = USERS.owner.email;
+      scenario.decided_at = LATER;
+      const stage = state.opportunities[0].stages[3];
+      stage.approval_state = "approved";
+      stage.approval = approvalSummary("approved", {
+        requested_by_email: USERS.team_member.email,
+        decided_by_email: USERS.owner.email,
+      });
+      await fulfillJson(
+        route,
+        {
+          detail:
+            "This scenario was already decided in another session. Review the refreshed state.",
+        },
+        409,
+      );
+    },
+    { times: 1 },
+  );
+
+  await dialog
+    .getByRole("button", { name: "Confirm approval" })
+    .click();
+  await expect(dialog).toHaveCount(0);
+  await expect(card.getByText("Approved", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText(
+      "This scenario was already decided in another session. Review the refreshed state.",
+    ),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", {
+      name: "Save progress and continue to Develop Infrastructure",
+    }),
+  ).toBeVisible();
+});
+
+test("team member can select and submit a scenario but cannot decide it", async ({
+  page,
+}) => {
+  const state = await installApiMock(page, {
+    role: "team_member",
+    financialActionDelayMs: 400,
+    opportunities: [
+      { current_stage: 4, approval_states: { 4: "editing" } },
+    ],
+    financialScenarios: [
+      { id: "team-scenario", status: "draft", is_selected: false },
+    ],
+  });
+  await openOnlyOpportunity(page);
+
+  const card = page.getByTestId("scenario-team-scenario");
+  const selectButton = card.getByRole("button", {
+    name: "Select Rental base case",
+  });
+  await selectButton.click();
+  await expect(
+    card.getByRole("button", { name: "Edit Rental base case" }),
+  ).toBeDisabled();
+  await expect(
+    card.getByRole("button", { name: "Duplicate Rental base case" }),
+  ).toBeDisabled();
+  await expect(page.getByRole("button", { name: "New scenario" })).toBeDisabled();
+  await expect(
+    card.getByRole("button", {
+      name: "Add Rental base case to comparison",
+    }),
+  ).toBeEnabled();
+  await selectButton.click({ force: true });
+  await expect(
+    card.locator(".scenario-badge", { hasText: "SELECTED" }),
+  ).toBeVisible();
+  expect(financialCalls(state, "select")).toHaveLength(1);
+  await card
+    .getByRole("button", {
+      name: "Submit Rental base case for approval",
+    })
+    .click();
+  await expect(card.getByText("Submitted for approval")).toBeVisible();
+  await expect(
+    card.getByRole("button", {
+      name: "Approve Rental base case scenario",
+    }),
+  ).toHaveCount(0);
+  await expect(
+    card.getByRole("button", {
+      name: "Reject Rental base case scenario",
+    }),
+  ).toHaveCount(0);
+  expect(financialCalls(state, "select")).toHaveLength(1);
+  expect(financialCalls(state, "submit")).toHaveLength(1);
+  expect(financialCalls(state, "approve")).toHaveLength(0);
+});
+
+test("viewer can compare financial scenarios but all scenario mutations remain hidden", async ({
+  page,
+}) => {
+  const state = await installApiMock(page, {
+    role: "viewer",
+    opportunities: [
+      { current_stage: 4, approval_states: { 4: "approved" } },
+    ],
+    financialScenarios: [
+      {
+        id: "viewer-rent",
+        status: "approved",
+        is_selected: true,
+      },
+      { id: "viewer-sell", strategy: "sell", status: "draft" },
+    ],
+  });
+  await openOnlyOpportunity(page);
+
+  await expect(page.getByRole("button", { name: "New scenario" })).toHaveCount(
+    0,
+  );
+  await expect(
+    page.locator(".scenario-card-actions button:not(.comparison-toggle)"),
+  ).toHaveCount(0);
+  await page
+    .getByTestId("scenario-viewer-rent")
+    .getByRole("button", {
+      name: "Add Rental base case to comparison",
+    })
+    .click();
+  await page
+    .getByTestId("scenario-viewer-sell")
+    .getByRole("button", {
+      name: "Add For-sale base case to comparison",
+    })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Scenario comparison" }),
+  ).toBeVisible();
+  expect(state.calls.filter((call) => call.method !== "GET")).toHaveLength(0);
+});
+
+test("financial scenario controls remain usable on mobile without horizontal overflow", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const browserErrors = watchBrowserErrors(page);
+  await installApiMock(page, {
+    opportunities: [
+      { current_stage: 4, approval_states: { 4: "editing" } },
+    ],
+    financialScenarios: [
+      { id: "mobile-rent", status: "draft", is_selected: true },
+    ],
+  });
+  await openOnlyOpportunity(page);
+
+  await expect(page.getByTestId("scenario-mobile-rent")).toBeVisible();
+  await page
+    .getByTestId("scenario-mobile-rent")
+    .getByRole("button", {
+      name: "Add Rental base case to comparison",
+    })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Scenario comparison" }),
+  ).toBeVisible();
+  let dimensions = await page.evaluate(() => ({
+    viewport: window.innerWidth,
+    documentWidth: document.documentElement.scrollWidth,
+  }));
+  expect(dimensions.documentWidth).toBeLessThanOrEqual(
+    dimensions.viewport + 1,
+  );
+
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await expect(page.getByTestId("scenario-mobile-rent")).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Scenario comparison" }),
+  ).toBeVisible();
+  dimensions = await page.evaluate(() => ({
+    viewport: window.innerWidth,
+    documentWidth: document.documentElement.scrollWidth,
+  }));
+  expect(dimensions.documentWidth).toBeLessThanOrEqual(
+    dimensions.viewport + 1,
+  );
+  await expectNoBrokenValues(page);
+  expect(browserErrors).toEqual([]);
 });
 
 test("approval controls remain usable on mobile and tablet without browser errors", async ({

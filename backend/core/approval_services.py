@@ -8,7 +8,7 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from .exceptions import ApprovalConflict
-from .models import Approval, Opportunity, StageRecord
+from .models import Approval, FinancialScenario, Opportunity, StageRecord
 from .services import record_audit
 
 APPROVAL_GATE_STAGE_KEYS = frozenset(
@@ -54,7 +54,7 @@ def _json_value(value):
 
 def approval_material_snapshot(opportunity, stage_record):
     parcel = opportunity.parcel
-    return {
+    snapshot = {
         "schema_version": 1,
         "organization_id": str(opportunity.organization_id),
         "opportunity_id": str(opportunity.pk),
@@ -73,6 +73,21 @@ def approval_material_snapshot(opportunity, stage_record):
             "data": _json_value(stage_record.data),
         },
     }
+    if stage_record.key == "finance_project":
+        scenario = opportunity.selected_financial_scenario
+        snapshot["financial_scenario"] = (
+            {
+                "id": str(scenario.pk),
+                "lineage_id": str(scenario.lineage_id),
+                "version": scenario.version,
+                "strategy": scenario.strategy,
+                "formula_version": scenario.formula_version,
+                "calculation_hash": scenario.calculation_hash,
+            }
+            if scenario
+            else None
+        )
+    return snapshot
 
 
 def approval_material_digest(opportunity, stage_record):
@@ -113,6 +128,7 @@ def latest_stage_approval(stage_record, *, for_update=False):
         "requested_by",
         "decided_by",
         "staled_by",
+        "financial_scenario",
     )
     if for_update:
         queryset = queryset.select_for_update(of=("self",))
@@ -163,6 +179,37 @@ def mark_approval_stale(
     approval.save(
         update_fields=["stale_at", "staled_by", "stale_reason"]
     )
+    scenario = approval.financial_scenario
+    if (
+        scenario
+        and scenario.status == FinancialScenario.Status.SUBMITTED
+    ):
+        scenario.status = FinancialScenario.Status.DRAFT
+        scenario.submitted_by = None
+        scenario.submitted_at = None
+        scenario.updated_by = actor
+        scenario.save(
+            update_fields=[
+                "status",
+                "submitted_by",
+                "submitted_at",
+                "updated_by",
+                "updated_at",
+            ]
+        )
+        record_audit(
+            organization=scenario.organization,
+            actor=actor,
+            event_type="financial_scenario.reopened",
+            target=scenario,
+            description=(
+                f"{scenario.name} reopened after its submission became stale."
+            ),
+            metadata={
+                "opportunity_id": str(scenario.opportunity_id),
+                "approval_id": str(approval.pk),
+            },
+        )
     record_audit(
         organization=approval.organization,
         actor=actor,
@@ -251,8 +298,36 @@ def stale_stage_data_approvals(stage_record, *, actor, changed_fields):
     ]
 
 
-def submit_stage_approval(opportunity, stage_record, *, actor):
+def submit_stage_approval(
+    opportunity,
+    stage_record,
+    *,
+    actor,
+    financial_scenario=None,
+):
     ensure_current_gated_stage(opportunity, stage_record)
+    if stage_record.key == "finance_project":
+        if financial_scenario is None:
+            raise ApprovalConflict(
+                "financial_scenario_required",
+                "Submit the selected financial scenario for approval.",
+            )
+        if (
+            financial_scenario.organization_id
+            != opportunity.organization_id
+            or financial_scenario.opportunity_id != opportunity.id
+            or opportunity.selected_financial_scenario_id
+            != financial_scenario.id
+        ):
+            raise ApprovalConflict(
+                "financial_scenario_mismatch",
+                "Only this opportunity's selected scenario can be submitted.",
+            )
+    elif financial_scenario is not None:
+        raise ApprovalConflict(
+            "financial_scenario_not_allowed",
+            "Financial scenarios only apply to Finance Project.",
+        )
     latest = latest_stage_approval(stage_record, for_update=True)
     if latest and not latest.stale_at:
         if latest.status == Approval.Status.REQUESTED:
@@ -274,6 +349,7 @@ def submit_stage_approval(opportunity, stage_record, *, actor):
             organization=opportunity.organization,
             opportunity=opportunity,
             stage_record=stage_record,
+            financial_scenario=financial_scenario,
             attempt=highest_attempt + 1,
             material_digest=approval_material_digest(
                 opportunity,
@@ -423,6 +499,17 @@ def reject_stage(approval, *, actor, comment):
 def approval_for_advance(opportunity, stage_record, *, actor):
     if not stage_requires_approval(stage_record):
         return None, None
+    if stage_record.key == "finance_project":
+        from .financial_services import effective_finance_approval
+
+        return (
+            effective_finance_approval(
+                opportunity,
+                stage_record,
+                actor=actor,
+            ),
+            None,
+        )
     approval = latest_stage_approval(stage_record, for_update=True)
     if not approval:
         raise ApprovalConflict(

@@ -52,3 +52,40 @@ def parcel_payload(
             "notes": "Entered manually.",
         },
     }
+
+
+def rent_scenario_payload(opportunity_id, *, name="Base Rent"):
+    return {
+        "opportunity": str(opportunity_id),
+        "name": name,
+        "strategy": "rent",
+        "land_cost": "100000.00",
+        "number_of_units": 10,
+        "hard_cost_per_unit": "200000.00",
+        "infrastructure_cost": "300000.00",
+        "soft_cost_percentage": "10.0000",
+        "other_project_costs": "70000.00",
+        "monthly_rent_per_unit": "3000.00",
+        "vacancy_rate": "5.0000",
+        "operating_expense_percentage": "30.0000",
+        "cap_rate": "6.0000",
+        "loan_amount": "2000000.00",
+        "interest_rate": "6.0000",
+        "amortization_months": 360,
+    }
+
+
+def sell_scenario_payload(opportunity_id, *, name="Base Sell"):
+    return {
+        "opportunity": str(opportunity_id),
+        "name": name,
+        "strategy": "sell",
+        "land_cost": "100000.00",
+        "number_of_units": 10,
+        "hard_cost_per_unit": "200000.00",
+        "infrastructure_cost": "300000.00",
+        "soft_cost_percentage": "10.0000",
+        "other_project_costs": "70000.00",
+        "sale_price_per_unit": "400000.00",
+        "selling_cost_percentage": "6.0000",
+    }

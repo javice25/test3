@@ -22,7 +22,12 @@ from core.models import (
     StageTransition,
 )
 
-from .helpers import parcel_payload, verified_user, workspace_for
+from .helpers import (
+    parcel_payload,
+    rent_scenario_payload,
+    verified_user,
+    workspace_for,
+)
 
 
 EXPECTED_GATE_KEYS = {
@@ -111,11 +116,47 @@ class ApprovalWorkflowTests(APITestCase):
             format="json",
         )
 
+    def approve_financial_scenario(self, opportunity):
+        created = self.client.post(
+            reverse("financial-scenario-list"),
+            rent_scenario_payload(
+                opportunity.pk,
+                name=f"{opportunity.name} Finance",
+            ),
+            format="json",
+        )
+        self.assertEqual(
+            created.status_code,
+            status.HTTP_201_CREATED,
+            created.data,
+        )
+        scenario_id = created.data["id"]
+        selected = self.client.post(
+            reverse("financial-scenario-select", args=[scenario_id]),
+            {},
+            format="json",
+        )
+        self.assertEqual(selected.status_code, status.HTTP_200_OK, selected.data)
+        submitted = self.client.post(
+            reverse("financial-scenario-submit", args=[scenario_id]),
+            {},
+            format="json",
+        )
+        self.assertEqual(submitted.status_code, status.HTTP_200_OK, submitted.data)
+        approved = self.client.post(
+            reverse("financial-scenario-approve", args=[scenario_id]),
+            {"comment": "", "confirm_self_approval": True},
+            format="json",
+        )
+        self.assertEqual(approved.status_code, status.HTTP_200_OK, approved.data)
+
     def advance_to(self, target_sequence, opportunity=None):
         opportunity = opportunity or self.opportunity
         response = self.detail(opportunity)
         for sequence in range(opportunity.current_stage, target_sequence):
-            if sequence in GATED_SEQUENCES:
+            if sequence == 4:
+                self.approve_financial_scenario(opportunity)
+            elif sequence in GATED_SEQUENCES:
                 submitted = self.submit(sequence, opportunity)
                 self.assertEqual(
                     submitted.status_code,

@@ -24,7 +24,7 @@ STAGE_DEFINITIONS = (
 
 class ApprovalWorkflowMigrationTests(TransactionTestCase):
     migrate_from = [("core", "0003_stage_approval_workflow")]
-    migrate_to = [("core", "0004_reset_pre_beta_opportunities")]
+    migrate_to = [("core", "0005_financial_scenarios")]
 
     def setUp(self):
         super().setUp()

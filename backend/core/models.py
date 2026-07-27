@@ -205,6 +205,13 @@ class Opportunity(models.Model):
         null=True,
         related_name="created_opportunities",
     )
+    selected_financial_scenario = models.ForeignKey(
+        "FinancialScenario",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="selected_for_opportunities",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -219,6 +226,19 @@ class Opportunity(models.Model):
 
     def __str__(self):
         return self.name
+
+    def save(self, *args, **kwargs):
+        if self.selected_financial_scenario_id:
+            scenario = self.selected_financial_scenario
+            if scenario.organization_id != self.organization_id:
+                raise ValidationError(
+                    "Selected scenario must belong to the same organization."
+                )
+            if self.pk and scenario.opportunity_id != self.pk:
+                raise ValidationError(
+                    "Selected scenario must belong to this opportunity."
+                )
+        super().save(*args, **kwargs)
 
 
 class Parcel(models.Model):
@@ -360,6 +380,13 @@ class Approval(models.Model):
         on_delete=models.PROTECT,
         related_name="approvals",
     )
+    financial_scenario = models.ForeignKey(
+        "FinancialScenario",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="stage_approvals",
+    )
     attempt = models.PositiveSmallIntegerField()
     material_digest = models.CharField(max_length=64)
     status = models.CharField(
@@ -437,6 +464,29 @@ class Approval(models.Model):
                 raise ValidationError(
                     "Approval stage must belong to the approval opportunity."
                 )
+            if self.stage_record.key == "finance_project":
+                if not self.financial_scenario_id:
+                    raise ValidationError(
+                        "Finance Project approvals require a financial scenario."
+                    )
+                if (
+                    self.financial_scenario.organization_id
+                    != self.organization_id
+                ):
+                    raise ValidationError(
+                        "Approval scenario must belong to the same organization."
+                    )
+                if (
+                    self.financial_scenario.opportunity_id
+                    != self.opportunity_id
+                ):
+                    raise ValidationError(
+                        "Approval scenario must belong to the same opportunity."
+                    )
+            elif self.financial_scenario_id:
+                raise ValidationError(
+                    "Financial scenarios can only be linked to Finance Project."
+                )
             if any(
                 [
                     self.decided_at,
@@ -458,6 +508,7 @@ class Approval(models.Model):
             "organization_id",
             "opportunity_id",
             "stage_record_id",
+            "financial_scenario_id",
             "attempt",
             "material_digest",
             "requested_by_id",
@@ -534,6 +585,378 @@ class Approval(models.Model):
             f"{self.opportunity.name}: {self.stage_record.name} "
             f"attempt {self.attempt}"
         )
+
+
+class ImmutableFinancialScenarioQuerySet(models.QuerySet):
+    def update(self, **kwargs):
+        raise ValidationError(
+            "Financial scenarios cannot be updated in bulk."
+        )
+
+    def delete(self):
+        raise ValidationError("Financial scenarios cannot be deleted.")
+
+
+class FinancialScenario(models.Model):
+    class Strategy(models.TextChoices):
+        RENT = "rent", "Rent"
+        SELL = "sell", "Sell"
+
+    class Status(models.TextChoices):
+        DRAFT = "draft", "Draft"
+        SUBMITTED = "submitted", "Submitted"
+        APPROVED = "approved", "Approved"
+        REJECTED = "rejected", "Rejected"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.PROTECT,
+        related_name="financial_scenarios",
+    )
+    opportunity = models.ForeignKey(
+        Opportunity,
+        on_delete=models.PROTECT,
+        related_name="financial_scenarios",
+    )
+    name = models.CharField(max_length=200)
+    strategy = models.CharField(max_length=10, choices=Strategy.choices)
+    lineage_id = models.UUIDField(default=uuid.uuid4, editable=False)
+    version = models.PositiveIntegerField(default=1)
+    revised_from = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="revisions",
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.DRAFT,
+    )
+    formula_version = models.CharField(max_length=50)
+    calculation_hash = models.CharField(max_length=64)
+
+    land_cost = models.DecimalField(max_digits=20, decimal_places=2)
+    number_of_units = models.PositiveIntegerField()
+    hard_cost_per_unit = models.DecimalField(max_digits=20, decimal_places=2)
+    infrastructure_cost = models.DecimalField(max_digits=20, decimal_places=2)
+    soft_cost_percentage = models.DecimalField(max_digits=7, decimal_places=4)
+    other_project_costs = models.DecimalField(max_digits=20, decimal_places=2)
+
+    monthly_rent_per_unit = models.DecimalField(
+        max_digits=20,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    vacancy_rate = models.DecimalField(
+        max_digits=7,
+        decimal_places=4,
+        null=True,
+        blank=True,
+    )
+    operating_expense_percentage = models.DecimalField(
+        max_digits=7,
+        decimal_places=4,
+        null=True,
+        blank=True,
+    )
+    cap_rate = models.DecimalField(
+        max_digits=7,
+        decimal_places=4,
+        null=True,
+        blank=True,
+    )
+    loan_amount = models.DecimalField(
+        max_digits=20,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    interest_rate = models.DecimalField(
+        max_digits=7,
+        decimal_places=4,
+        null=True,
+        blank=True,
+    )
+    amortization_months = models.PositiveIntegerField(null=True, blank=True)
+
+    sale_price_per_unit = models.DecimalField(
+        max_digits=20,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    selling_cost_percentage = models.DecimalField(
+        max_digits=7,
+        decimal_places=4,
+        null=True,
+        blank=True,
+    )
+
+    total_project_cost = models.DecimalField(max_digits=30, decimal_places=2)
+    gross_annual_rent = models.DecimalField(
+        max_digits=30,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    effective_gross_income = models.DecimalField(
+        max_digits=30,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    noi = models.DecimalField(
+        max_digits=30,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    stabilized_value = models.DecimalField(
+        max_digits=30,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    annual_debt_service = models.DecimalField(
+        max_digits=30,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    dscr = models.DecimalField(
+        max_digits=24,
+        decimal_places=4,
+        null=True,
+        blank=True,
+    )
+    projected_profit = models.DecimalField(max_digits=30, decimal_places=2)
+    margin = models.DecimalField(
+        max_digits=24,
+        decimal_places=4,
+        null=True,
+        blank=True,
+    )
+    return_on_cost = models.DecimalField(
+        max_digits=24,
+        decimal_places=4,
+        null=True,
+        blank=True,
+    )
+    ltv = models.DecimalField(
+        max_digits=24,
+        decimal_places=4,
+        null=True,
+        blank=True,
+    )
+    ltc = models.DecimalField(
+        max_digits=24,
+        decimal_places=4,
+        null=True,
+        blank=True,
+    )
+    gross_sell_out = models.DecimalField(
+        max_digits=30,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    net_sell_out = models.DecimalField(
+        max_digits=30,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="created_financial_scenarios",
+    )
+    updated_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="updated_financial_scenarios",
+    )
+    submitted_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="submitted_financial_scenarios",
+    )
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    decided_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="decided_financial_scenarios",
+    )
+    decided_at = models.DateTimeField(null=True, blank=True)
+    decision_comment = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    objects = ImmutableFinancialScenarioQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["-updated_at", "-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["organization", "lineage_id", "version"],
+                name="unique_financial_scenario_version",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(version__gte=1),
+                name="financial_scenario_version_at_least_one",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(number_of_units__gte=1),
+                name="financial_scenario_units_at_least_one",
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(status="rejected", decision_comment=""),
+                name="rejected_financial_scenario_has_comment",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["organization", "opportunity", "-updated_at"],
+                name="financial_scenario_tenant_idx",
+            ),
+            models.Index(
+                fields=["organization", "lineage_id", "-version"],
+                name="financial_scenario_lineage_idx",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        if self._state.adding:
+            if self.status != self.Status.DRAFT:
+                raise ValidationError("New financial scenarios must begin as drafts.")
+            if self.opportunity.organization_id != self.organization_id:
+                raise ValidationError(
+                    "Scenario organization must match its opportunity."
+                )
+            if self.revised_from_id:
+                if self.revised_from.organization_id != self.organization_id:
+                    raise ValidationError(
+                        "A revision must remain in the same organization."
+                    )
+                if self.revised_from.opportunity_id != self.opportunity_id:
+                    raise ValidationError(
+                        "A revision must remain with the same opportunity."
+                    )
+                if self.revised_from.lineage_id != self.lineage_id:
+                    raise ValidationError(
+                        "A revision must remain in the same lineage."
+                    )
+            return super().save(*args, **kwargs)
+
+        original = type(self).objects.get(pk=self.pk)
+        if original.status == self.Status.APPROVED:
+            raise ValidationError(
+                "Approved financial scenarios are immutable. Create a revision."
+            )
+        identity_fields = (
+            "organization_id",
+            "opportunity_id",
+            "lineage_id",
+            "version",
+            "revised_from_id",
+            "created_by_id",
+            "created_at",
+        )
+        if any(
+            getattr(self, field) != getattr(original, field)
+            for field in identity_fields
+        ):
+            raise ValidationError("Scenario identity and authorship are immutable.")
+        if original.status == self.Status.SUBMITTED:
+            if self.status == self.Status.DRAFT:
+                reopened_fields = {
+                    "status",
+                    "submitted_by_id",
+                    "submitted_at",
+                    "updated_by_id",
+                    "updated_at",
+                }
+                changed_fields = {
+                    field.attname
+                    for field in self._meta.fields
+                    if getattr(self, field.attname)
+                    != getattr(original, field.attname)
+                }
+                if not changed_fields.issubset(reopened_fields):
+                    raise ValidationError(
+                        "A stale submission must reopen before assumptions change."
+                    )
+                if self.submitted_by_id or self.submitted_at:
+                    raise ValidationError(
+                        "A reopened submission cannot retain pending metadata."
+                    )
+                return super().save(*args, **kwargs)
+            editable_decision_fields = {
+                "status",
+                "decided_by_id",
+                "decided_at",
+                "decision_comment",
+                "updated_by_id",
+                "updated_at",
+            }
+            changed_fields = {
+                field.attname
+                for field in self._meta.fields
+                if getattr(self, field.attname) != getattr(original, field.attname)
+            }
+            if not changed_fields.issubset(editable_decision_fields):
+                raise ValidationError(
+                    "Submitted scenario assumptions and calculations are immutable."
+                )
+            if self.status not in {
+                self.Status.APPROVED,
+                self.Status.REJECTED,
+            }:
+                raise ValidationError(
+                    "A submitted scenario can only be approved or rejected."
+                )
+            if not self.decided_by_id or not self.decided_at:
+                raise ValidationError(
+                    "A scenario decision requires an owner and timestamp."
+                )
+            if (
+                self.status == self.Status.REJECTED
+                and not self.decision_comment.strip()
+            ):
+                raise ValidationError("A rejection comment is required.")
+        elif original.status in {
+            self.Status.DRAFT,
+            self.Status.REJECTED,
+        }:
+            if self.status not in {
+                self.Status.DRAFT,
+                self.Status.SUBMITTED,
+            }:
+                raise ValidationError(
+                    "Editable scenarios must be submitted before a decision."
+                )
+            if self.status == self.Status.SUBMITTED and (
+                not self.submitted_by_id or not self.submitted_at
+            ):
+                raise ValidationError(
+                    "A submitted scenario requires an author and timestamp."
+                )
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Financial scenarios cannot be deleted.")
+
+    def __str__(self):
+        return f"{self.opportunity.name}: {self.name} v{self.version}"
 
 
 class StageTransition(models.Model):

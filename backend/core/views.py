@@ -37,9 +37,21 @@ from .approval_services import (
     stale_material_approvals,
     submit_stage_approval,
 )
+from .exceptions import ApprovalConflict
+from .financial_services import (
+    approve_financial_scenario,
+    duplicate_financial_scenario,
+    ensure_finance_stage_current,
+    finance_stage_for,
+    reject_financial_scenario,
+    revise_financial_scenario,
+    select_financial_scenario,
+    submit_financial_scenario,
+)
 from .models import (
     Approval,
     AuditEvent,
+    FinancialScenario,
     Invitation,
     Membership,
     Opportunity,
@@ -58,6 +70,8 @@ from .serializers import (
     ApprovalApproveSerializer,
     ApprovalRejectSerializer,
     AuditEventSerializer,
+    FinancialScenarioNameSerializer,
+    FinancialScenarioSerializer,
     InvitationSerializer,
     MembershipSerializer,
     OpportunitySerializer,
@@ -527,6 +541,7 @@ class OpportunityViewSet(viewsets.ModelViewSet):
             "requested_by",
             "decided_by",
             "staled_by",
+            "financial_scenario",
         ).order_by("-attempt", "-requested_at")
         stage_queryset = StageRecord.objects.prefetch_related(
             Prefetch(
@@ -537,7 +552,11 @@ class OpportunityViewSet(viewsets.ModelViewSet):
         )
         queryset = (
             Opportunity.objects.filter(organization=membership.organization)
-            .select_related("parcel", "created_by")
+            .select_related(
+                "parcel",
+                "created_by",
+                "selected_financial_scenario",
+            )
             .prefetch_related(
                 Prefetch("stages", queryset=stage_queryset)
             )
@@ -662,6 +681,12 @@ class OpportunityViewSet(viewsets.ModelViewSet):
             pk,
             sequence,
         )
+        if stage_record.key == "finance_project":
+            raise ApprovalConflict(
+                "financial_scenario_required",
+                "Submit the selected financial scenario from the financial "
+                "scenario workspace.",
+            )
         submit_stage_approval(
             opportunity,
             stage_record,
@@ -688,6 +713,12 @@ class OpportunityViewSet(viewsets.ModelViewSet):
             pk,
             sequence,
         )
+        if stage_record.key == "finance_project":
+            raise ApprovalConflict(
+                "financial_scenario_decision_required",
+                "Approve the selected financial scenario from the financial "
+                "scenario workspace.",
+            )
         approval = latest_requested_approval(opportunity, stage_record)
         if not ensure_approval_material_current(
             approval,
@@ -732,6 +763,12 @@ class OpportunityViewSet(viewsets.ModelViewSet):
             pk,
             sequence,
         )
+        if stage_record.key == "finance_project":
+            raise ApprovalConflict(
+                "financial_scenario_decision_required",
+                "Reject the selected financial scenario from the financial "
+                "scenario workspace.",
+            )
         approval = latest_requested_approval(opportunity, stage_record)
         if not ensure_approval_material_current(
             approval,
@@ -851,6 +888,263 @@ class OpportunityViewSet(viewsets.ModelViewSet):
             },
         )
         return self._refreshed_response(request, opportunity)
+
+
+class FinancialScenarioViewSet(viewsets.ModelViewSet):
+    serializer_class = FinancialScenarioSerializer
+    permission_classes = [IsAuthenticated, VerifiedUser, OpportunityAccess]
+    http_method_names = [
+        "get",
+        "post",
+        "patch",
+        "head",
+        "options",
+    ]
+
+    def get_queryset(self):
+        membership = request_membership(self.request)
+        if not membership:
+            return FinancialScenario.objects.none()
+        queryset = (
+            FinancialScenario.objects.filter(
+                organization=membership.organization,
+            )
+            .select_related(
+                "opportunity",
+                "opportunity__selected_financial_scenario",
+                "created_by",
+                "updated_by",
+                "submitted_by",
+                "decided_by",
+                "revised_from",
+            )
+        )
+        opportunity_id = self.request.query_params.get("opportunity")
+        if opportunity_id:
+            queryset = queryset.filter(opportunity_id=opportunity_id)
+        if self.action in {
+            "update",
+            "partial_update",
+            "duplicate",
+            "revise",
+            "select",
+            "submit",
+            "approve",
+            "reject",
+        }:
+            queryset = queryset.select_for_update(of=("self",))
+        return queryset
+
+    def _response(self, request, scenario, *, status_code=status.HTTP_200_OK):
+        refreshed = self.get_queryset().get(pk=scenario.pk)
+        return Response(
+            FinancialScenarioSerializer(
+                refreshed,
+                context={"request": request},
+            ).data,
+            status=status_code,
+        )
+
+    def _lock_opportunity_and_stage(self, request, scenario):
+        membership = request.user.membership
+        opportunity = get_object_or_404(
+            Opportunity.objects.select_for_update().filter(
+                organization=membership.organization,
+            ),
+            pk=scenario.opportunity_id,
+        )
+        stage_record = finance_stage_for(opportunity, for_update=True)
+        scenario.opportunity = opportunity
+        return opportunity, stage_record
+
+    @transaction.atomic
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        opportunity = get_object_or_404(
+            Opportunity.objects.select_for_update().filter(
+                organization=request.user.membership.organization,
+            ),
+            pk=serializer.validated_data["opportunity"].pk,
+        )
+        ensure_finance_stage_current(opportunity)
+        serializer.validated_data["opportunity"] = opportunity
+        scenario = serializer.save()
+        record_audit(
+            organization=scenario.organization,
+            actor=request.user,
+            event_type="financial_scenario.created",
+            target=scenario,
+            description=f"{scenario.name} financial scenario created.",
+            metadata={
+                "opportunity_id": str(opportunity.pk),
+                "strategy": scenario.strategy,
+                "formula_version": scenario.formula_version,
+                "calculation_hash": scenario.calculation_hash,
+            },
+        )
+        return self._response(
+            request,
+            scenario,
+            status_code=status.HTTP_201_CREATED,
+        )
+
+    @transaction.atomic
+    def update(self, request, *args, **kwargs):
+        partial = kwargs.pop("partial", False)
+        scenario = self.get_object()
+        opportunity, _ = self._lock_opportunity_and_stage(
+            request,
+            scenario,
+        )
+        ensure_finance_stage_current(opportunity)
+        before_hash = scenario.calculation_hash
+        serializer = self.get_serializer(
+            scenario,
+            data=request.data,
+            partial=partial,
+        )
+        serializer.is_valid(raise_exception=True)
+        scenario = serializer.save()
+        record_audit(
+            organization=scenario.organization,
+            actor=request.user,
+            event_type="financial_scenario.updated",
+            target=scenario,
+            description=f"{scenario.name} assumptions recalculated.",
+            metadata={
+                "opportunity_id": str(opportunity.pk),
+                "calculation_hash_before": before_hash,
+                "calculation_hash_after": scenario.calculation_hash,
+                "formula_version": scenario.formula_version,
+            },
+        )
+        return self._response(request, scenario)
+
+    @action(detail=True, methods=["post"])
+    @transaction.atomic
+    def duplicate(self, request, pk=None):
+        name_serializer = FinancialScenarioNameSerializer(data=request.data)
+        name_serializer.is_valid(raise_exception=True)
+        scenario = self.get_object()
+        opportunity, _ = self._lock_opportunity_and_stage(
+            request,
+            scenario,
+        )
+        ensure_finance_stage_current(opportunity)
+        duplicated = duplicate_financial_scenario(
+            scenario,
+            actor=request.user,
+            name=name_serializer.validated_data.get("name"),
+        )
+        return self._response(
+            request,
+            duplicated,
+            status_code=status.HTTP_201_CREATED,
+        )
+
+    @action(detail=True, methods=["post"])
+    @transaction.atomic
+    def revise(self, request, pk=None):
+        name_serializer = FinancialScenarioNameSerializer(data=request.data)
+        name_serializer.is_valid(raise_exception=True)
+        scenario = self.get_object()
+        _, stage_record = self._lock_opportunity_and_stage(
+            request,
+            scenario,
+        )
+        revision = revise_financial_scenario(
+            scenario,
+            actor=request.user,
+            finance_stage=stage_record,
+            name=name_serializer.validated_data.get("name"),
+        )
+        return self._response(
+            request,
+            revision,
+            status_code=status.HTTP_201_CREATED,
+        )
+
+    @action(detail=True, methods=["post"])
+    @transaction.atomic
+    def select(self, request, pk=None):
+        scenario = self.get_object()
+        opportunity, stage_record = self._lock_opportunity_and_stage(
+            request,
+            scenario,
+        )
+        select_financial_scenario(
+            scenario,
+            opportunity=opportunity,
+            stage_record=stage_record,
+            actor=request.user,
+        )
+        return self._response(request, scenario)
+
+    @action(detail=True, methods=["post"])
+    @transaction.atomic
+    def submit(self, request, pk=None):
+        scenario = self.get_object()
+        opportunity, stage_record = self._lock_opportunity_and_stage(
+            request,
+            scenario,
+        )
+        submit_financial_scenario(
+            scenario,
+            opportunity=opportunity,
+            stage_record=stage_record,
+            actor=request.user,
+        )
+        return self._response(request, scenario)
+
+    @action(
+        detail=True,
+        methods=["post"],
+        permission_classes=[IsAuthenticated, VerifiedUser, OwnerOnly],
+    )
+    @transaction.atomic
+    def approve(self, request, pk=None):
+        decision = ApprovalApproveSerializer(data=request.data)
+        decision.is_valid(raise_exception=True)
+        scenario = self.get_object()
+        opportunity, stage_record = self._lock_opportunity_and_stage(
+            request,
+            scenario,
+        )
+        approve_financial_scenario(
+            scenario,
+            opportunity=opportunity,
+            stage_record=stage_record,
+            actor=request.user,
+            comment=decision.validated_data["comment"],
+            confirm_self_approval=decision.validated_data[
+                "confirm_self_approval"
+            ],
+        )
+        return self._response(request, scenario)
+
+    @action(
+        detail=True,
+        methods=["post"],
+        permission_classes=[IsAuthenticated, VerifiedUser, OwnerOnly],
+    )
+    @transaction.atomic
+    def reject(self, request, pk=None):
+        decision = ApprovalRejectSerializer(data=request.data)
+        decision.is_valid(raise_exception=True)
+        scenario = self.get_object()
+        opportunity, stage_record = self._lock_opportunity_and_stage(
+            request,
+            scenario,
+        )
+        reject_financial_scenario(
+            scenario,
+            opportunity=opportunity,
+            stage_record=stage_record,
+            actor=request.user,
+            comment=decision.validated_data["comment"],
+        )
+        return self._response(request, scenario)
 
 
 class AuditEventViewSet(viewsets.ReadOnlyModelViewSet):

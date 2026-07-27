@@ -29,9 +29,13 @@ import {
 import {
   api,
   approveStageApproval,
+  createFinancialScenario,
   fieldErrors,
+  financialScenarioAction,
+  listFinancialScenarios,
   rejectStageApproval,
   submitStageApproval,
+  updateFinancialScenario,
 } from "./api.js";
 
 const STAGES = [
@@ -412,6 +416,317 @@ function money(value) {
     currency: "USD",
     maximumFractionDigits: 0,
   }).format(number);
+}
+
+const FINANCIAL_MONEY_MAX = "10000000000";
+
+const FINANCIAL_COMMON_INPUTS = [
+  {
+    key: "land_cost",
+    label: "Land cost",
+    hint: "USD · $0–$10 billion",
+    min: "0",
+    max: FINANCIAL_MONEY_MAX,
+    step: "0.01",
+  },
+  {
+    key: "number_of_units",
+    label: "Number of units",
+    min: "1",
+    max: "100000",
+    step: "1",
+  },
+  {
+    key: "hard_cost_per_unit",
+    label: "Hard cost per unit",
+    hint: "USD · $0–$10 billion",
+    min: "0",
+    max: FINANCIAL_MONEY_MAX,
+    step: "0.01",
+  },
+  {
+    key: "infrastructure_cost",
+    label: "Infrastructure cost",
+    hint: "USD · $0–$10 billion",
+    min: "0",
+    max: FINANCIAL_MONEY_MAX,
+    step: "0.01",
+  },
+  {
+    key: "soft_cost_percentage",
+    label: "Soft-cost percentage",
+    hint: "0–100%",
+    min: "0",
+    max: "100",
+    step: "0.0001",
+  },
+  {
+    key: "other_project_costs",
+    label: "Other project costs",
+    hint: "USD · $0–$10 billion",
+    min: "0",
+    max: FINANCIAL_MONEY_MAX,
+    step: "0.01",
+  },
+];
+
+const FINANCIAL_RENT_INPUTS = [
+  {
+    key: "monthly_rent_per_unit",
+    label: "Monthly rent per unit",
+    hint: "USD · $0–$10 billion",
+    min: "0",
+    max: FINANCIAL_MONEY_MAX,
+    step: "0.01",
+  },
+  {
+    key: "vacancy_rate",
+    label: "Vacancy rate",
+    hint: "0–100%",
+    min: "0",
+    max: "100",
+    step: "0.0001",
+  },
+  {
+    key: "operating_expense_percentage",
+    label: "Operating-expense percentage",
+    hint: "0–100%",
+    min: "0",
+    max: "100",
+    step: "0.0001",
+  },
+  {
+    key: "cap_rate",
+    label: "Cap rate",
+    hint: "Above 0%, up to 50%",
+    min: "0.0001",
+    max: "50",
+    step: "0.0001",
+  },
+  {
+    key: "loan_amount",
+    label: "Loan amount",
+    hint: "USD · $0–$10 billion",
+    min: "0",
+    max: FINANCIAL_MONEY_MAX,
+    step: "0.01",
+  },
+  {
+    key: "interest_rate",
+    label: "Interest rate",
+    hint: "0–50%",
+    min: "0",
+    max: "50",
+    step: "0.0001",
+  },
+  {
+    key: "amortization_months",
+    label: "Amortization months",
+    min: "1",
+    max: "600",
+    step: "1",
+  },
+];
+
+const FINANCIAL_SELL_INPUTS = [
+  {
+    key: "sale_price_per_unit",
+    label: "Sale price per unit",
+    hint: "USD · $0–$10 billion",
+    min: "0",
+    max: FINANCIAL_MONEY_MAX,
+    step: "0.01",
+  },
+  {
+    key: "selling_cost_percentage",
+    label: "Selling-cost percentage",
+    hint: "0–100%",
+    min: "0",
+    max: "100",
+    step: "0.0001",
+  },
+];
+
+const FINANCIAL_RENT_OUTPUTS = [
+  ["total_project_cost", "Total project cost", "money"],
+  ["gross_annual_rent", "Gross annual rent", "money"],
+  ["effective_gross_income", "Effective gross income", "money"],
+  ["noi", "NOI", "money"],
+  ["stabilized_value", "Stabilized value", "money"],
+  ["annual_debt_service", "Annual debt service", "money"],
+  ["dscr", "DSCR", "ratio"],
+  ["projected_profit", "Projected profit", "money"],
+  ["margin", "Margin", "percent"],
+  ["return_on_cost", "Return on cost", "percent"],
+  ["ltv", "LTV", "percent"],
+  ["ltc", "LTC", "percent"],
+];
+
+const FINANCIAL_SELL_OUTPUTS = [
+  ["total_project_cost", "Total project cost", "money"],
+  ["gross_sell_out", "Gross sell-out", "money"],
+  ["net_sell_out", "Net sell-out", "money"],
+  ["projected_profit", "Projected profit", "money"],
+  ["margin", "Margin", "percent"],
+  ["return_on_cost", "Return on cost", "percent"],
+];
+
+const EMPTY_FINANCIAL_SCENARIO = {
+  name: "",
+  strategy: "",
+  ...Object.fromEntries(
+    [
+      ...FINANCIAL_COMMON_INPUTS,
+      ...FINANCIAL_RENT_INPUTS,
+      ...FINANCIAL_SELL_INPUTS,
+    ].map(({ key }) => [key, ""]),
+  ),
+};
+
+function decimalParts(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const text = String(value).trim();
+  const match = text.match(/^(-?)(\d+)(?:\.(\d+))?$/);
+  if (!match) return null;
+  return {
+    negative: match[1] === "-",
+    whole: match[2].replace(/^0+(?=\d)/, ""),
+    fraction: match[3] || "",
+  };
+}
+
+function roundedDecimal(value, digits) {
+  const parts = decimalParts(value);
+  if (!parts) return null;
+  const retained = parts.fraction.padEnd(digits + 1, "0");
+  const scale = 10n ** BigInt(digits);
+  let scaled =
+    BigInt(parts.whole) * scale +
+    BigInt((retained.slice(0, digits) || "0").padEnd(digits, "0"));
+  if (retained[digits] >= "5") scaled += 1n;
+  const absolute = scaled.toString().padStart(digits + 1, "0");
+  return {
+    negative: parts.negative && scaled !== 0n,
+    whole: digits === 0 ? absolute : absolute.slice(0, -digits) || "0",
+    fraction: digits === 0 ? "" : absolute.slice(-digits),
+  };
+}
+
+function displayDecimal(
+  value,
+  { digits = 2, prefix = "", suffix = "", trim = false } = {},
+) {
+  const rounded = roundedDecimal(value, digits);
+  if (!rounded) return "N/A";
+  const grouped = rounded.whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  const fraction = trim
+    ? rounded.fraction.replace(/0+$/, "")
+    : rounded.fraction;
+  return `${rounded.negative ? "-" : ""}${prefix}${grouped}${
+    fraction ? `.${fraction}` : ""
+  }${suffix}`;
+}
+
+function formatFinancialValue(value, type) {
+  if (type === "money") {
+    return displayDecimal(value, { digits: 2, prefix: "$" });
+  }
+  if (type === "percent") {
+    return displayDecimal(value, {
+      digits: 2,
+      suffix: "%",
+      trim: true,
+    });
+  }
+  return displayDecimal(value, { digits: 4, trim: true });
+}
+
+function financialScenarioStatus(source) {
+  return String(source?.approval_state || source?.status || "draft")
+    .trim()
+    .toLowerCase();
+}
+
+function normalizeFinancialScenario(payload) {
+  const source = unwrap(payload, "financial_scenario") || {};
+  const inputs = source.inputs || {};
+  const outputs = source.outputs || source.calculated_outputs || {};
+  const values = {};
+  for (const { key } of [
+    ...FINANCIAL_COMMON_INPUTS,
+    ...FINANCIAL_RENT_INPUTS,
+    ...FINANCIAL_SELL_INPUTS,
+  ]) {
+    values[key] = source[key] ?? inputs[key] ?? "";
+  }
+  const normalizedOutputs = {};
+  for (const [key] of [
+    ...FINANCIAL_RENT_OUTPUTS,
+    ...FINANCIAL_SELL_OUTPUTS,
+  ]) {
+    normalizedOutputs[key] = source[key] ?? outputs[key] ?? null;
+  }
+
+  return {
+    id: source.id ?? source.uuid,
+    opportunity: source.opportunity ?? source.opportunity_id,
+    name: source.name || "Untitled scenario",
+    strategy: String(source.strategy || "").toLowerCase(),
+    status: financialScenarioStatus(source),
+    isSelected: Boolean(source.is_selected ?? source.selected),
+    formulaVersion: source.formula_version || "Not recorded",
+    version: source.version ?? source.version_number ?? 1,
+    lineageId: source.lineage_id ?? source.lineage ?? null,
+    authorEmail:
+      source.created_by_email ??
+      source.author_email ??
+      source.created_by?.email ??
+      "",
+    submittedByEmail:
+      source.submitted_by_email ?? source.submitted_by?.email ?? "",
+    decidedByEmail:
+      source.decided_by_email ?? source.approved_by_email ?? "",
+    createdAt: source.created_at ?? null,
+    updatedAt: source.updated_at ?? null,
+    submittedAt: source.submitted_at ?? null,
+    decidedAt: source.decided_at ?? source.approved_at ?? null,
+    comment: source.comment ?? source.decision_comment ?? "",
+    allowedActions: Array.isArray(source.allowed_actions)
+      ? source.allowed_actions.map((action) => String(action).toLowerCase())
+      : [],
+    values,
+    outputs: normalizedOutputs,
+    raw: source,
+  };
+}
+
+function financialScenarioList(payload) {
+  const source = Array.isArray(payload)
+    ? payload
+    : payload?.results ||
+      payload?.financial_scenarios ||
+      payload?.scenarios ||
+      payload?.data?.results ||
+      payload?.data ||
+      [];
+  return Array.isArray(source)
+    ? source.map(normalizeFinancialScenario)
+    : [];
+}
+
+function financialScenarioPayload(values, opportunityId) {
+  const fields = [
+    ...FINANCIAL_COMMON_INPUTS,
+    ...(values.strategy === "rent"
+      ? FINANCIAL_RENT_INPUTS
+      : FINANCIAL_SELL_INPUTS),
+  ];
+  return {
+    opportunity: opportunityId,
+    name: values.name.trim(),
+    strategy: values.strategy,
+    ...Object.fromEntries(fields.map(({ key }) => [key, values[key]])),
+  };
 }
 
 function formatDate(value) {
@@ -1873,6 +2188,11 @@ function OpportunityWorkspace({
     }
   };
 
+  const refreshOpportunity = async () => {
+    const payload = await api(`/api/opportunities/${record.id}/`);
+    return applyOpportunity(payload);
+  };
+
   const goTo = (index) => {
     if (index > record.reachedStage) return;
     setSelectedStage(index);
@@ -2096,6 +2416,20 @@ function OpportunityWorkspace({
                 onAdvance={advance}
                 onEdit={onEdit}
               />
+            ) : selectedStage === 3 ? (
+              <FinancialScenarioStage
+                opportunity={record}
+                stageRecord={selectedStageRecord}
+                role={role}
+                user={user}
+                readOnly={readOnly}
+                isCurrent={selectedStage === record.currentStage}
+                workflowComplete={record.status === "completed"}
+                workflowBusy={pendingAction}
+                workflowError={error}
+                onAdvance={advance}
+                onWorkflowRefresh={refreshOpportunity}
+              />
             ) : (
               <PhasePlaceholder
                 stageIndex={selectedStage}
@@ -2236,6 +2570,942 @@ function FindStage({
       )}
       {!isCurrent && <CompletedStageNotice />}
     </div>
+  );
+}
+
+const FINANCIAL_STATUS_LABELS = {
+  draft: "Draft",
+  submitted: "Submitted for approval",
+  approved: "Approved",
+  rejected: "Changes requested",
+};
+
+function financialStatusLabel(status) {
+  return FINANCIAL_STATUS_LABELS[status] || "Status unavailable";
+}
+
+function scenarioAllows(scenario, action) {
+  return Boolean(scenario?.allowedActions?.includes(action));
+}
+
+function FinancialScenarioStage({
+  opportunity,
+  stageRecord,
+  role,
+  user,
+  readOnly,
+  isCurrent,
+  workflowComplete,
+  workflowBusy,
+  workflowError,
+  onAdvance,
+  onWorkflowRefresh,
+}) {
+  const [scenarios, setScenarios] = useState([]);
+  const [status, setStatus] = useState("loading");
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState("");
+  const [editor, setEditor] = useState(null);
+  const [editorError, setEditorError] = useState("");
+  const [editorFieldErrors, setEditorFieldErrors] = useState({});
+  const [comparisonIds, setComparisonIds] = useState([]);
+  const [decision, setDecision] = useState(null);
+  const mutationLockRef = useRef(false);
+  const editorReturnFocusRef = useRef(null);
+  const owner = isOwnerRole(role);
+  const canCreate = isCurrent && !workflowComplete && !readOnly;
+  const mutationsDisabled = Boolean(pending || workflowBusy);
+
+  const loadScenarios = async ({
+    quiet = false,
+    preserveError = false,
+  } = {}) => {
+    if (!quiet) setStatus("loading");
+    if (!preserveError) setError("");
+    try {
+      const payload = await listFinancialScenarios(opportunity.id);
+      setScenarios(financialScenarioList(payload));
+      setStatus("ready");
+    } catch (requestError) {
+      setError(requestError.message);
+      setStatus("error");
+    }
+  };
+
+  useEffect(() => {
+    loadScenarios();
+  }, [opportunity.id]);
+
+  const refreshAfterMutation = async () => {
+    await loadScenarios({ quiet: true });
+    try {
+      await onWorkflowRefresh();
+    } catch (requestError) {
+      setError(requestError.message);
+    }
+  };
+
+  const rememberEditorTrigger = () => {
+    const element = document.activeElement;
+    editorReturnFocusRef.current = {
+      element,
+      key: element?.dataset?.financialFocus || "",
+    };
+  };
+
+  const restoreEditorTrigger = () => {
+    const remembered = editorReturnFocusRef.current;
+    window.requestAnimationFrame(() => {
+      const replacement = remembered?.key
+        ? [...document.querySelectorAll("[data-financial-focus]")].find(
+            (element) =>
+              element.dataset.financialFocus === remembered.key,
+          )
+        : null;
+      const target = remembered?.element?.isConnected
+        ? remembered.element
+        : replacement;
+      target?.focus();
+    });
+  };
+
+  const openCreate = () => {
+    if (mutationsDisabled) return;
+    rememberEditorTrigger();
+    setEditor({
+      mode: "create",
+      scenario: null,
+      values: { ...EMPTY_FINANCIAL_SCENARIO },
+    });
+    setEditorError("");
+    setEditorFieldErrors({});
+  };
+
+  const openEdit = (scenario) => {
+    if (
+      mutationsDisabled ||
+      readOnly ||
+      scenario.status === "approved" ||
+      !scenarioAllows(scenario, "edit")
+    ) {
+      return;
+    }
+    rememberEditorTrigger();
+    setEditor({
+      mode: "edit",
+      scenario,
+      values: {
+        ...EMPTY_FINANCIAL_SCENARIO,
+        ...scenario.values,
+        name: scenario.name,
+        strategy: scenario.strategy,
+      },
+    });
+    setEditorError("");
+    setEditorFieldErrors({});
+  };
+
+  const saveScenario = async (values) => {
+    if (mutationLockRef.current) return;
+    mutationLockRef.current = true;
+    setPending("save");
+    setEditorError("");
+    setEditorFieldErrors({});
+    try {
+      const payload = financialScenarioPayload(values, opportunity.id);
+      if (editor.mode === "create") {
+        await createFinancialScenario(payload);
+      } else {
+        const { opportunity: _opportunity, ...updatePayload } = payload;
+        await updateFinancialScenario(editor.scenario.id, updatePayload);
+      }
+      await refreshAfterMutation();
+      setEditor(null);
+      restoreEditorTrigger();
+    } catch (requestError) {
+      setEditorError(requestError.message);
+      setEditorFieldErrors(fieldErrors(requestError));
+    } finally {
+      mutationLockRef.current = false;
+      setPending("");
+    }
+  };
+
+  const runAction = async (scenario, action, values = {}) => {
+    if (
+      mutationLockRef.current ||
+      mutationsDisabled ||
+      readOnly ||
+      !scenarioAllows(scenario, action)
+    ) {
+      return null;
+    }
+    if (["approve", "reject"].includes(action) && !owner) return null;
+    mutationLockRef.current = true;
+    setPending(`${action}:${scenario.id}`);
+    setError("");
+    try {
+      const payload = await financialScenarioAction(
+        scenario.id,
+        action,
+        values,
+      );
+      const returned = normalizeFinancialScenario(payload);
+      await refreshAfterMutation();
+      if (action === "revise" && returned.id) {
+        setEditor({
+          mode: "edit",
+          scenario: returned,
+          values: {
+            ...EMPTY_FINANCIAL_SCENARIO,
+            ...returned.values,
+            name: returned.name,
+            strategy: returned.strategy,
+          },
+        });
+        setEditorError("");
+        setEditorFieldErrors({});
+      }
+      return returned;
+    } catch (requestError) {
+      const conflictMessage = requestError.message;
+      setError(conflictMessage);
+      if (requestError.status === 409) {
+        setDecision(null);
+        await loadScenarios({ quiet: true, preserveError: true });
+        try {
+          await onWorkflowRefresh();
+        } catch {
+          // Keep the original conflict message visible.
+        }
+        setError(conflictMessage);
+      }
+      return null;
+    } finally {
+      mutationLockRef.current = false;
+      setPending("");
+    }
+  };
+
+  const reviseScenario = (scenario) => {
+    if (mutationsDisabled) return;
+    rememberEditorTrigger();
+    runAction(scenario, "revise");
+  };
+
+  const decideScenario = async ({
+    comment,
+    confirmSelfApproval,
+  }) => {
+    if (!decision) return;
+    const completed = await runAction(decision.scenario, decision.mode, {
+      comment,
+      confirm_self_approval: confirmSelfApproval,
+    });
+    if (completed) setDecision(null);
+  };
+
+  const toggleComparison = (scenarioId) => {
+    setComparisonIds((current) =>
+      current.includes(scenarioId)
+        ? current.filter((id) => id !== scenarioId)
+        : [...current, scenarioId],
+    );
+  };
+
+  const compared = comparisonIds
+    .map((id) => scenarios.find((scenario) => scenario.id === id))
+    .filter(Boolean);
+  const selectedScenario = scenarios.find((scenario) => scenario.isSelected);
+  const stageApprovalState = stageRecord?.approvalState || "editing";
+
+  if (editor) {
+    return (
+      <FinancialScenarioEditor
+        key={`${editor.mode}:${editor.scenario?.id || "new"}`}
+        mode={editor.mode}
+        values={editor.values}
+        errors={editorFieldErrors}
+        error={editorError}
+        busy={pending === "save"}
+        onCancel={() => {
+          if (!pending) {
+            setEditor(null);
+            restoreEditorTrigger();
+          }
+        }}
+        onSave={saveScenario}
+      />
+    );
+  }
+
+  return (
+    <div className="stage-page financial-stage" data-testid="financial-stage">
+      <div className="financial-heading">
+        <div>
+          <p className="stage-intro">
+            Build and compare server-calculated rent and for-sale projections
+            for this opportunity. The selected approved scenario controls the
+            Finance Project approval gate.
+          </p>
+        </div>
+        {canCreate && (
+          <button
+            className="primary-button"
+            type="button"
+            onClick={openCreate}
+            disabled={mutationsDisabled}
+            data-financial-focus="new-scenario"
+          >
+            <Plus size={16} /> New scenario
+          </button>
+        )}
+      </div>
+
+      <section className="financial-disclaimer" role="note">
+        <AlertTriangle size={17} />
+        <div>
+          <strong>Projected assumptions—not guaranteed results</strong>
+          <p>
+            Every assumption is user-entered and editable until approval.
+            Django calculates and stores all outputs using the scenario’s
+            displayed formula version. Paid Beta formula v1 calculates soft
+            costs from total hard construction cost only: units × hard cost
+            per unit. Rental operating expenses apply to effective gross
+            income. Rental projected profit is stabilized value minus total
+            project cost; rental margin uses stabilized value, while
+            for-sale margin uses net sell-out. Return on cost is projected
+            profit divided by total project cost.
+          </p>
+          <p>
+            Inputs are limited to 1–100,000 units, $0–$10 billion per
+            monetary field, 0–100% for general percentages, 0–50% interest,
+            more than 0% and no more than 50% cap rate, and 1–600
+            amortization months. Review every assumption before an Owner
+            approves it.
+          </p>
+        </div>
+      </section>
+
+      {!isCurrent &&
+        scenarios.some((scenario) =>
+          scenarioAllows(scenario, "revise"),
+        ) && (
+          <section className="financial-reset-notice" role="note">
+            <RefreshCcw size={17} />
+            <p>
+              Revising an approved scenario reopens Finance Project, marks
+              the prior finance approval stale, and relocks Stages 5–9 until
+              a new scenario is selected and approved.
+            </p>
+          </section>
+        )}
+
+      <section
+        className={`finance-gate finance-gate-${stageApprovalState}`}
+        aria-label="Finance Project approval gate"
+      >
+        <div>
+          <span className="mono">FINANCE PROJECT GATE</span>
+          <strong>{approvalStateLabel(stageApprovalState)}</strong>
+        </div>
+        <p>
+          {selectedScenario
+            ? `${selectedScenario.name} is selected. ${
+                selectedScenario.status === "approved"
+                  ? "Its approved decision is recorded."
+                  : "It remains a projection until Owner approval."
+              }`
+            : "Select a scenario before submitting it for Owner approval."}
+        </p>
+      </section>
+
+      <FormError message={error || workflowError} />
+
+      {status === "loading" && (
+        <InlineState title="Loading financial scenarios" loading />
+      )}
+      {status === "error" && (
+        <InlineState
+          title="Financial scenarios could not be loaded"
+          message={error}
+          actionLabel="Try again"
+          onAction={loadScenarios}
+        />
+      )}
+      {status === "ready" && scenarios.length === 0 && (
+        <InlineState
+          Icon={Landmark}
+          title="No financial scenarios yet"
+          message={
+            readOnly
+              ? "No saved financial projections are available to review."
+              : "Create a rent or for-sale scenario without relying on default assumptions."
+          }
+          actionLabel={canCreate ? "Create scenario" : undefined}
+          onAction={canCreate ? openCreate : undefined}
+        />
+      )}
+
+      {status === "ready" && scenarios.length > 0 && (
+        <>
+          <div className="scenario-list-heading">
+            <div>
+              <div className="card-eyebrow mono">SAVED PROJECTIONS</div>
+              <h1 className="disp">Financial scenarios</h1>
+            </div>
+            <span className="scenario-count mono">
+              {scenarios.length} SAVED
+            </span>
+          </div>
+          <div className="scenario-grid">
+            {scenarios.map((scenario) => (
+              <FinancialScenarioCard
+                key={scenario.id}
+                scenario={scenario}
+                owner={owner}
+                readOnly={readOnly}
+                busy={pending.endsWith(`:${scenario.id}`)}
+                mutationsDisabled={mutationsDisabled}
+                compared={comparisonIds.includes(scenario.id)}
+                onCompare={() => toggleComparison(scenario.id)}
+                onEdit={() => openEdit(scenario)}
+                onDuplicate={() => runAction(scenario, "duplicate")}
+                onRevise={() => reviseScenario(scenario)}
+                onSelect={() => runAction(scenario, "select")}
+                onSubmit={() => runAction(scenario, "submit")}
+                onApprove={() =>
+                  setDecision({ mode: "approve", scenario })
+                }
+                onReject={() =>
+                  setDecision({ mode: "reject", scenario })
+                }
+              />
+            ))}
+          </div>
+        </>
+      )}
+
+      {compared.length > 0 && (
+        <FinancialComparison
+          scenarios={compared}
+          onClear={() => setComparisonIds([])}
+        />
+      )}
+
+      {!readOnly &&
+        isCurrent &&
+        !workflowComplete &&
+        allows(stageRecord, "advance") && (
+          <button
+            className="advance-button"
+            type="button"
+            onClick={onAdvance}
+            disabled={Boolean(pending || workflowBusy)}
+          >
+            {workflowBusy === "advance" && (
+              <Loader2 className="spinner" size={16} />
+            )}
+            Save progress and continue to Develop Infrastructure
+            <ChevronRight size={16} />
+          </button>
+        )}
+      {!isCurrent && <CompletedStageNotice />}
+
+      {decision && (
+        <ApprovalDecisionDialog
+          mode={decision.mode}
+          stage={{
+            label: `${decision.scenario.name} financial scenario`,
+          }}
+          approval={{
+            requesterEmail:
+              decision.scenario.submittedByEmail ||
+              decision.scenario.authorEmail,
+          }}
+          user={user}
+          busy={pending === `${decision.mode}:${decision.scenario.id}`}
+          error={error}
+          onClose={() => {
+            if (!pending) setDecision(null);
+          }}
+          onConfirm={decideScenario}
+        />
+      )}
+    </div>
+  );
+}
+
+function FinancialScenarioEditor({
+  mode,
+  values: initialValues,
+  errors,
+  error,
+  busy,
+  onCancel,
+  onSave,
+}) {
+  const [values, setValues] = useState(initialValues);
+  const headingRef = useRef(null);
+  const update = (key) => (value) =>
+    setValues((current) => ({ ...current, [key]: value }));
+  const activeInputs =
+    values.strategy === "rent"
+      ? FINANCIAL_RENT_INPUTS
+      : values.strategy === "sell"
+        ? FINANCIAL_SELL_INPUTS
+        : [];
+
+  useEffect(() => {
+    headingRef.current?.focus();
+  }, []);
+
+  const submit = (event) => {
+    event.preventDefault();
+    onSave(values);
+  };
+
+  return (
+    <div className="financial-editor">
+      <button
+        className="back-button"
+        type="button"
+        onClick={onCancel}
+        disabled={busy}
+      >
+        <ArrowLeft size={15} /> Back to scenarios
+      </button>
+      <div className="card-eyebrow mono">
+        {mode === "create" ? "NEW PROJECTION" : "EDIT PROJECTION"}
+      </div>
+      <h1 ref={headingRef} className="disp" tabIndex="-1">
+        {mode === "create"
+          ? "Create a financial scenario"
+          : `Edit ${initialValues.name}`}
+      </h1>
+      <p className="stage-intro">
+        Begin with blank assumptions. Saving sends these inputs to Django,
+        which performs and stores every authoritative calculation.
+      </p>
+      <form className="financial-form" onSubmit={submit}>
+        <FormSection title="Scenario identity" eyebrow="01 · STRATEGY">
+          <div className="form-grid">
+            <TextInput
+              label="Scenario name"
+              value={values.name}
+              onChange={update("name")}
+              error={errors.name}
+              placeholder="Base case rental"
+              maxLength="160"
+              required
+            />
+            <label className="text-input" htmlFor="input-strategy">
+              <span className="field-label">STRATEGY</span>
+              <select
+                id="input-strategy"
+                value={values.strategy}
+                onChange={(event) => update("strategy")(event.target.value)}
+                aria-invalid={Boolean(errors.strategy)}
+                aria-describedby={
+                  errors.strategy ? "input-strategy-help" : undefined
+                }
+                required
+              >
+                <option value="">Select rent or for-sale</option>
+                <option value="rent">Rent</option>
+                <option value="sell">For-sale</option>
+              </select>
+              {errors.strategy && (
+                <span id="input-strategy-help" className="field-error">
+                  {errors.strategy}
+                </span>
+              )}
+            </label>
+          </div>
+        </FormSection>
+
+        <FormSection title="Common assumptions" eyebrow="02 · PROJECT COST">
+          <div className="form-grid financial-input-grid">
+            {FINANCIAL_COMMON_INPUTS.map((input) => (
+              <FinancialInput
+                key={input.key}
+                input={input}
+                value={values[input.key]}
+                error={errors[input.key]}
+                onChange={update(input.key)}
+              />
+            ))}
+          </div>
+        </FormSection>
+
+        {values.strategy && (
+          <FormSection
+            title={
+              values.strategy === "rent"
+                ? "Rental assumptions"
+                : "For-sale assumptions"
+            }
+            eyebrow={`03 · ${values.strategy === "rent" ? "OPERATIONS & DEBT" : "DISPOSITION"}`}
+          >
+            <div className="form-grid financial-input-grid">
+              {activeInputs.map((input) => (
+                <FinancialInput
+                  key={input.key}
+                  input={input}
+                  value={values[input.key]}
+                  error={errors[input.key]}
+                  onChange={update(input.key)}
+                />
+              ))}
+            </div>
+          </FormSection>
+        )}
+
+        <section className="financial-disclaimer compact" role="note">
+          <AlertTriangle size={16} />
+          <p>
+            These are editable projections, not promises, appraisals, lending
+            terms, or investment advice. No output is calculated in this
+            browser form.
+          </p>
+        </section>
+        <FormError message={error} />
+        <div className="form-actions">
+          <button
+            className="secondary-button"
+            type="button"
+            onClick={onCancel}
+            disabled={busy}
+          >
+            Cancel
+          </button>
+          <SubmitButton submitting={busy}>
+            Save and calculate on server
+          </SubmitButton>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function FinancialInput({ input, value, error, onChange }) {
+  return (
+    <TextInput
+      label={input.label}
+      type="number"
+      value={value}
+      onChange={onChange}
+      error={error}
+      hint={input.hint}
+      min={input.min}
+      max={input.max}
+      step={input.step}
+      inputMode="decimal"
+      required
+    />
+  );
+}
+
+function FinancialScenarioCard({
+  scenario,
+  owner,
+  readOnly,
+  busy,
+  mutationsDisabled,
+  compared,
+  onCompare,
+  onEdit,
+  onDuplicate,
+  onRevise,
+  onSelect,
+  onSubmit,
+  onApprove,
+  onReject,
+}) {
+  const outputs =
+    scenario.strategy === "rent"
+      ? FINANCIAL_RENT_OUTPUTS
+      : FINANCIAL_SELL_OUTPUTS;
+  const mutating = !readOnly;
+  const requester =
+    scenario.submittedByEmail || scenario.authorEmail || "Not recorded";
+  const headingId = `scenario-title-${scenario.id}`;
+
+  return (
+    <article
+      className={`scenario-card scenario-${scenario.status} ${
+        scenario.isSelected ? "selected" : ""
+      }`}
+      data-testid={`scenario-${scenario.id}`}
+      aria-labelledby={headingId}
+    >
+      <div className="scenario-card-header">
+        <div>
+          <div className="scenario-badges">
+            <span className={`scenario-badge status-${scenario.status}`}>
+              {scenario.status === "approved" ? "APPROVED" : "PROJECTED"}
+            </span>
+            {scenario.isSelected && (
+              <span className="scenario-badge selected-badge">SELECTED</span>
+            )}
+          </div>
+          <h2 id={headingId} className="disp">
+            {scenario.name}
+          </h2>
+          <p>
+            {scenario.strategy === "rent"
+              ? "Rental strategy"
+              : scenario.strategy === "sell"
+                ? "For-sale strategy"
+                : "Strategy not recorded"}
+            {" · "}Version {scenario.version}
+          </p>
+        </div>
+        <span
+          className={`approval-status approval-status-${scenario.status}`}
+          role="status"
+        >
+          {financialStatusLabel(scenario.status)}
+        </span>
+      </div>
+
+      <div className="scenario-meta">
+        <span>
+          <strong>Formula</strong> {scenario.formulaVersion}
+        </span>
+        <span>
+          <strong>Author</strong> {scenario.authorEmail || "Not recorded"}
+        </span>
+        <span>
+          <strong>Updated</strong> {formatDate(scenario.updatedAt)}
+        </span>
+      </div>
+
+      <div className="scenario-output-grid">
+        {outputs.map(([key, label, type]) => (
+          <div className="scenario-output" key={key}>
+            <span className="mono">{label.toUpperCase()}</span>
+            <strong>{formatFinancialValue(scenario.outputs[key], type)}</strong>
+          </div>
+        ))}
+      </div>
+
+      <details className="scenario-inputs">
+        <summary>Review saved assumptions</summary>
+        <div className="scenario-input-grid">
+          {[
+            ...FINANCIAL_COMMON_INPUTS,
+            ...(scenario.strategy === "rent"
+              ? FINANCIAL_RENT_INPUTS
+              : FINANCIAL_SELL_INPUTS),
+          ].map(({ key, label, hint }) => (
+            <div key={key}>
+              <span>{label}</span>
+              <strong>
+                {displayDecimal(scenario.values[key], {
+                  digits: 4,
+                  trim: true,
+                  prefix: hint?.startsWith("USD") ? "$" : "",
+                  suffix: hint?.includes("%") ? "%" : "",
+                })}
+              </strong>
+            </div>
+          ))}
+        </div>
+      </details>
+
+      {(scenario.submittedAt || scenario.decidedAt || scenario.comment) && (
+        <div className="scenario-decision-record">
+          {scenario.submittedAt && (
+            <span>
+              Submitted by {requester} on{" "}
+              {formatDateTime(scenario.submittedAt)}
+            </span>
+          )}
+          {scenario.decidedAt && (
+            <span>
+              Decided by {scenario.decidedByEmail || "Owner"} on{" "}
+              {formatDateTime(scenario.decidedAt)}
+            </span>
+          )}
+          {scenario.comment && (
+            <p>
+              <strong>Decision comment:</strong> {scenario.comment}
+            </p>
+          )}
+        </div>
+      )}
+
+      <div className="scenario-card-actions">
+        <button
+          className={`comparison-toggle ${compared ? "active" : ""}`}
+          type="button"
+          aria-pressed={compared}
+          aria-label={
+            compared
+              ? `Remove ${scenario.name} from comparison`
+              : `Add ${scenario.name} to comparison`
+          }
+          onClick={onCompare}
+        >
+          {compared ? <Check size={14} /> : <Plus size={14} />}
+          {compared ? "In comparison" : "Compare"}
+        </button>
+        {mutating && scenarioAllows(scenario, "edit") && (
+          <button
+            className="secondary-button"
+            type="button"
+            aria-label={`Edit ${scenario.name}`}
+            onClick={onEdit}
+            disabled={mutationsDisabled}
+            data-financial-focus={`edit-${scenario.id}`}
+          >
+            <Pencil size={14} /> Edit
+          </button>
+        )}
+        {mutating && scenarioAllows(scenario, "duplicate") && (
+          <button
+            className="secondary-button"
+            type="button"
+            aria-label={`Duplicate ${scenario.name}`}
+            onClick={onDuplicate}
+            disabled={mutationsDisabled}
+          >
+            Duplicate
+          </button>
+        )}
+        {mutating && scenarioAllows(scenario, "revise") && (
+          <button
+            className="secondary-button"
+            type="button"
+            aria-label={`Revise ${scenario.name}`}
+            onClick={onRevise}
+            disabled={mutationsDisabled}
+            data-financial-focus={`revise-${scenario.id}`}
+          >
+            <RefreshCcw size={14} /> Revise
+          </button>
+        )}
+        {mutating &&
+          !scenario.isSelected &&
+          scenarioAllows(scenario, "select") && (
+          <button
+            className="secondary-button"
+            type="button"
+            aria-label={`Select ${scenario.name}`}
+            onClick={onSelect}
+            disabled={mutationsDisabled}
+          >
+            <ShieldCheck size={14} /> Select
+          </button>
+        )}
+        {mutating && scenarioAllows(scenario, "submit") && (
+          <button
+            className="primary-button"
+            type="button"
+            aria-label={`Submit ${scenario.name} for approval`}
+            onClick={onSubmit}
+            disabled={mutationsDisabled}
+          >
+            <Send size={14} /> Submit for approval
+          </button>
+        )}
+        {mutating && owner && scenarioAllows(scenario, "approve") && (
+          <button
+            className="primary-button"
+            type="button"
+            aria-label={`Approve ${scenario.name} scenario`}
+            onClick={onApprove}
+            disabled={mutationsDisabled}
+          >
+            <Check size={14} /> Approve scenario
+          </button>
+        )}
+        {mutating && owner && scenarioAllows(scenario, "reject") && (
+          <button
+            className="secondary-button reject-button"
+            type="button"
+            aria-label={`Reject ${scenario.name} scenario`}
+            onClick={onReject}
+            disabled={mutationsDisabled}
+          >
+            <X size={14} /> Reject scenario
+          </button>
+        )}
+        {busy && <Loader2 className="spinner" size={16} aria-label="Saving" />}
+      </div>
+    </article>
+  );
+}
+
+function FinancialComparison({ scenarios, onClear }) {
+  const rows = [
+    ...FINANCIAL_RENT_OUTPUTS,
+    ...FINANCIAL_SELL_OUTPUTS.filter(
+      ([key]) =>
+        !FINANCIAL_RENT_OUTPUTS.some(([rentKey]) => rentKey === key),
+    ),
+  ];
+
+  return (
+    <section className="scenario-comparison" aria-labelledby="comparison-title">
+      <div className="scenario-comparison-heading">
+        <div>
+          <div className="card-eyebrow mono">SIDE-BY-SIDE PROJECTIONS</div>
+          <h2 id="comparison-title" className="disp">
+            Scenario comparison
+          </h2>
+        </div>
+        <button className="secondary-button" type="button" onClick={onClear}>
+          Clear comparison
+        </button>
+      </div>
+      <div className="comparison-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Metric</th>
+              {scenarios.map((scenario) => (
+                <th scope="col" key={scenario.id}>
+                  {scenario.name}
+                  <span>
+                    {scenario.strategy === "rent" ? "Rent" : "For-sale"} · v
+                    {scenario.version}
+                  </span>
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(([key, label, type]) => (
+              <tr key={key}>
+                <th scope="row">{label}</th>
+                {scenarios.map((scenario) => {
+                  const applicable =
+                    scenario.strategy === "rent"
+                      ? FINANCIAL_RENT_OUTPUTS.some(
+                          ([outputKey]) => outputKey === key,
+                        )
+                      : FINANCIAL_SELL_OUTPUTS.some(
+                          ([outputKey]) => outputKey === key,
+                        );
+                  return (
+                    <td key={scenario.id}>
+                      {applicable
+                        ? formatFinancialValue(
+                            scenario.outputs[key],
+                            type,
+                          )
+                        : "N/A"}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
   );
 }
 
