@@ -8,6 +8,7 @@ from .models import (
     AuditEvent,
     Comment,
     Document,
+    ExportRecord,
     FinancialScenario,
     Invitation,
     Job,
@@ -199,6 +200,44 @@ class DocumentAdmin(ReadOnlyLifecycleAdmin):
         "organization",
         "opportunity",
         "created_by",
+    ]
+
+
+@admin.register(ExportRecord)
+class ExportRecordAdmin(ReadOnlyLifecycleAdmin):
+    exclude = ["storage_key", "request_snapshot"]
+    list_display = [
+        "export_type",
+        "status",
+        "organization",
+        "opportunity",
+        "requested_by",
+        "approved_at",
+        "created_at",
+        "expires_at",
+    ]
+    list_filter = [
+        "export_type",
+        "file_format",
+        "status",
+        "approved_at",
+        "created_at",
+        "expires_at",
+    ]
+    search_fields = [
+        "filename",
+        "sha256",
+        "requested_by__email",
+        "approved_by__email",
+        "organization__name",
+        "opportunity__name",
+    ]
+    ordering = ["-created_at"]
+    list_select_related = [
+        "organization",
+        "opportunity",
+        "requested_by",
+        "approved_by",
     ]
 
 

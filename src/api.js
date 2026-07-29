@@ -318,6 +318,31 @@ export function listOpportunitySearch(filters = {}) {
   return api(queryPath("/api/opportunities/search/", filters));
 }
 
+export function listExports(filters = {}) {
+  return api(queryPath("/api/exports/", filters));
+}
+
+export function createExport(values) {
+  return api("/api/exports/", {
+    method: "POST",
+    body: values,
+  });
+}
+
+export function getExport(exportId) {
+  return api(`/api/exports/${encodeURIComponent(exportId)}/`);
+}
+
+export function exportAction(exportId, action, values = {}) {
+  return api(
+    `/api/exports/${encodeURIComponent(exportId)}/${encodeURIComponent(action)}/`,
+    {
+      method: "POST",
+      body: values,
+    },
+  );
+}
+
 export function listMemberships() {
   return api("/api/memberships/");
 }
@@ -405,16 +430,13 @@ function downloadFilename(response, fallback) {
   return candidate.split(/[\\/]/).pop() || "document";
 }
 
-export async function downloadDocument(documentId, fallbackFilename) {
+async function downloadPrivateFile(path, fallbackFilename) {
   let response;
   try {
-    response = await fetch(
-      `/api/documents/${encodeURIComponent(documentId)}/download/`,
-      {
-        credentials: "include",
-        headers: { Accept: "application/octet-stream" },
-      },
-    );
+    response = await fetch(path, {
+      credentials: "include",
+      headers: { Accept: "application/octet-stream" },
+    });
   } catch {
     throw new ApiError(
       "BuildSight could not reach the server. Check your connection and try again.",
@@ -451,6 +473,20 @@ export async function downloadDocument(documentId, fallbackFilename) {
     link.remove();
     window.setTimeout(() => URL.revokeObjectURL(objectUrl), 0);
   }
+}
+
+export function downloadDocument(documentId, fallbackFilename) {
+  return downloadPrivateFile(
+    `/api/documents/${encodeURIComponent(documentId)}/download/`,
+    fallbackFilename,
+  );
+}
+
+export function downloadExport(exportId, fallbackFilename) {
+  return downloadPrivateFile(
+    `/api/exports/${encodeURIComponent(exportId)}/download/`,
+    fallbackFilename,
+  );
 }
 
 export function fieldErrors(error) {

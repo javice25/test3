@@ -12,6 +12,7 @@ import {
   ChevronRight,
   Download,
   Eye,
+  FileDown,
   FileText,
   Gauge,
   Handshake,
@@ -43,18 +44,23 @@ import {
   archiveDocument,
   createComment,
   createAiAnalysis,
+  createExport,
   createFinancialScenario,
   createTask,
   downloadDocument,
+  downloadExport,
+  exportAction,
   fieldErrors,
   financialScenarioAction,
   getAiAnalysis,
   getAiAnalysisUsage,
   getDashboardSummary,
   getDocument,
+  getExport,
   getUnreadNotificationCount,
   listAiAnalyses,
   listDocuments,
+  listExports,
   listFinancialScenarios,
   listComments,
   listMemberships,
@@ -76,6 +82,7 @@ const AI_VERIFICATION_NOTICE =
   "Zoning, title, market, legal, and regulatory information has not been independently verified.";
 const ACTIVE_AI_STATUSES = new Set(["queued", "running", "validating"]);
 const ACTIVE_DOCUMENT_SCAN_STATUSES = new Set(["pending", "scanning"]);
+const ACTIVE_EXPORT_STATUSES = new Set(["queued", "running"]);
 const DOCUMENT_ACCEPT =
   ".pdf,.docx,.xlsx,.csv,.jpg,.jpeg,.png";
 const DOCUMENT_EXTENSIONS = new Set([
@@ -88,6 +95,38 @@ const DOCUMENT_EXTENSIONS = new Set([
   "png",
 ]);
 const DOCUMENT_MAX_BYTES = 25 * 1024 * 1024;
+const PDF_REPORT_TYPES = [
+  {
+    value: "opportunity_summary",
+    label: "Opportunity summary",
+    description:
+      "Parcel, workflow, approval, and current opportunity information.",
+  },
+  {
+    value: "ai_analysis",
+    label: "AI analysis",
+    description:
+      "Selected validated analysis, assumptions, risks, and verification notice.",
+  },
+  {
+    value: "acquisition_summary",
+    label: "Acquisition summary",
+    description:
+      "Parcel diligence and the saved Acquire Land decision record.",
+  },
+  {
+    value: "approved_financial_scenario",
+    label: "Approved financial scenario",
+    description:
+      "The selected effective Finance approval and authoritative calculations.",
+  },
+  {
+    value: "project_status",
+    label: "Project status",
+    description:
+      "Current workflow, approvals, tasks, and recorded project progress.",
+  },
+];
 
 const STAGES = [
   { key: "find", label: "Find Land", sub: "Sourcing", Icon: MapPin },
@@ -990,6 +1029,142 @@ function documentList(payload) {
     : [];
 }
 
+function normalizeExport(payload) {
+  const source = unwrap(payload, "export") || {};
+  const rawJob =
+    source.job && typeof source.job === "object"
+      ? source.job
+      : source.generation_job && typeof source.generation_job === "object"
+        ? source.generation_job
+        : {};
+  const expired = source.is_expired === true;
+  const status = expired
+    ? "expired"
+    : String(source.status || rawJob.status || "queued").toLowerCase();
+  const type = String(
+    source.export_type || source.report_type || "opportunity_csv",
+  ).toLowerCase();
+  const typeDefinition = PDF_REPORT_TYPES.find((item) => item.value === type);
+  const format = String(
+    source.file_format ||
+      source.format ||
+      (type === "opportunity_csv" ? "csv" : "pdf"),
+  ).toLowerCase();
+  const progress = Math.max(
+    0,
+    Math.min(
+      100,
+      finiteValue(
+        rawJob.progress ?? source.progress,
+        status === "completed" ? 100 : 0,
+      ),
+    ),
+  );
+
+  return {
+    id: source.id ?? source.uuid,
+    type,
+    typeLabel:
+      source.export_type_label ||
+      source.report_type_label ||
+      (type === "opportunity_csv"
+        ? "Opportunity CSV"
+        : typeDefinition?.label || "Saved report"),
+    format,
+    status,
+    statusLabel:
+      source.status_label ||
+      (status === "expired"
+        ? "Expired"
+        : status.replaceAll("_", " ").replace(/\b\w/g, (letter) =>
+            letter.toUpperCase(),
+          )),
+    opportunity: source.opportunity ?? source.opportunity_id ?? null,
+    opportunityName:
+      source.opportunity_name ||
+      source.opportunity_details?.name ||
+      "",
+    requesterEmail:
+      source.requester_email ||
+      source.requested_by_email ||
+      source.created_by_email ||
+      "",
+    filename:
+      source.filename ||
+      source.original_filename ||
+      `${type.replaceAll("_", "-")}.${format || "pdf"}`,
+    sizeBytes: Math.max(
+      0,
+      finiteValue(source.size_bytes ?? source.file_size, 0),
+    ),
+    safeErrorCode:
+      source.safe_error_code || rawJob.safe_error_code || "",
+    safeErrorMessage:
+      source.safe_error_message || rawJob.safe_error_message || "",
+    createdAt: source.created_at ?? null,
+    updatedAt: source.updated_at ?? null,
+    startedAt: source.started_at ?? rawJob.started_at ?? null,
+    completedAt: source.completed_at ?? rawJob.completed_at ?? null,
+    failedAt: source.failed_at ?? rawJob.failed_at ?? null,
+    cancelledAt: source.cancelled_at ?? rawJob.cancelled_at ?? null,
+    expiresAt: source.expires_at ?? null,
+    viewerApprovedAt:
+      source.viewer_approved_at ?? source.approved_at ?? null,
+    approvedByEmail:
+      source.approved_by_email || source.viewer_approved_by_email || "",
+    isViewerApproved: Boolean(
+      source.is_approved ||
+        source.is_viewer_approved ||
+        source.viewer_approved_at ||
+        source.approved_at,
+    ),
+    sourceExport:
+      source.source_export ??
+      source.source_export_id ??
+      source.retry_of ??
+      null,
+    filterSnapshot:
+      source.filter_snapshot && typeof source.filter_snapshot === "object"
+        ? source.filter_snapshot
+        : source.filters && typeof source.filters === "object"
+          ? source.filters
+          : {},
+    idempotentReplay: source.idempotent_replay === true,
+    job: {
+      id: rawJob.id ?? source.job_id ?? null,
+      status: String(rawJob.status || status).toLowerCase(),
+      progress,
+      attempts: Math.max(
+        0,
+        Math.trunc(finiteValue(rawJob.attempts ?? source.attempts, 0)),
+      ),
+    },
+    allowedActions: Array.isArray(source.allowed_actions)
+      ? source.allowed_actions.map((action) => String(action).toLowerCase())
+      : [],
+  };
+}
+
+function exportList(payload) {
+  const source = Array.isArray(payload)
+    ? payload
+    : payload?.results ||
+      payload?.exports ||
+      payload?.data?.results ||
+      payload?.data ||
+      [];
+  return Array.isArray(source)
+    ? source
+        .map(normalizeExport)
+        .filter((item) => item.id)
+        .sort((left, right) => {
+          const leftTime = Date.parse(left.createdAt || "") || 0;
+          const rightTime = Date.parse(right.createdAt || "") || 0;
+          return rightTime - leftTime || String(right.id).localeCompare(String(left.id));
+        })
+    : [];
+}
+
 function groupDocuments(documents) {
   const groups = new Map();
   documents.forEach((document) => {
@@ -1298,6 +1473,13 @@ function aiIdempotencyKey(opportunityId, action) {
   return `${opportunityId}:${action}:${suffix}`;
 }
 
+function exportIdempotencyKey(scope, action) {
+  const suffix =
+    globalThis.crypto?.randomUUID?.() ||
+    `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return `${scope}:export:${action}:${suffix}`;
+}
+
 function financialScenarioPayload(values, opportunityId) {
   const fields = [
     ...FINANCIAL_COMMON_INPUTS,
@@ -1459,6 +1641,17 @@ function opportunityQueryParameters(values) {
   }
 
   return params;
+}
+
+function opportunityExportFilters(values) {
+  const normalized = normalizeOpportunityQuery(values);
+  const filters = opportunityQueryParameters(normalized);
+  delete filters.page;
+  return {
+    ...filters,
+    archive_state: normalized.archiveState,
+    ordering: normalized.ordering,
+  };
 }
 
 function writeOpportunityQueryUrl(values, mode = "replace") {
@@ -2595,6 +2788,7 @@ function OpportunityDashboard({
   onLogout,
 }) {
   const [searchDraft, setSearchDraft] = useState(query.q);
+  const [reportsOpen, setReportsOpen] = useState(false);
   const timezone = timezoneName(session.organization);
   const hasQuery = Object.entries(query).some(
     ([key, value]) =>
@@ -2624,11 +2818,20 @@ function OpportunityDashboard({
               development workflow.
             </p>
           </div>
-          {!readOnly && (
-            <button className="primary-button" type="button" onClick={onNew}>
-              <Plus size={17} /> New opportunity
+          <div className="dashboard-heading-actions">
+            <button
+              className="secondary-button"
+              type="button"
+              onClick={() => setReportsOpen(true)}
+            >
+              <FileDown size={17} /> Reports &amp; exports
             </button>
-          )}
+            {!readOnly && (
+              <button className="primary-button" type="button" onClick={onNew}>
+                <Plus size={17} /> New opportunity
+              </button>
+            )}
+          </div>
         </div>
 
         {readOnly && <ReadOnlyBanner />}
@@ -2769,6 +2972,14 @@ function OpportunityDashboard({
           </div>
         </section>
       </main>
+      {reportsOpen && (
+        <ReportExportDrawer
+          query={query}
+          resultCount={status === "ready" ? pagination.count : null}
+          canCreate={!readOnly}
+          onClose={() => setReportsOpen(false)}
+        />
+      )}
     </div>
   );
 }
@@ -4019,6 +4230,7 @@ function OpportunityWorkspace({
   const [decisionDialog, setDecisionDialog] = useState(null);
   const [documentsOpen, setDocumentsOpen] = useState(false);
   const [collaborationOpen, setCollaborationOpen] = useState(false);
+  const [reportsOpen, setReportsOpen] = useState(false);
   const [error, setError] = useState("");
   const mainRef = useRef(null);
 
@@ -4265,6 +4477,15 @@ function OpportunityWorkspace({
               <FileText size={15} />
               <span>Documents</span>
             </button>
+            <button
+              className="icon-button opportunity-reports-button"
+              type="button"
+              onClick={() => setReportsOpen(true)}
+              aria-label="Open opportunity reports"
+            >
+              <FileDown size={15} />
+              <span>Reports</span>
+            </button>
             {canEditParcel && (
               <button className="icon-button edit-opportunity" type="button" onClick={onEdit}>
                 <Pencil size={15} /> <span>Edit parcel</span>
@@ -4374,6 +4595,13 @@ function OpportunityWorkspace({
           user={user}
           readOnly={readOnly}
           onClose={() => setCollaborationOpen(false)}
+        />
+      )}
+      {reportsOpen && (
+        <ReportExportDrawer
+          opportunity={record}
+          canCreate={!isViewerRole(role)}
+          onClose={() => setReportsOpen(false)}
         />
       )}
       {decisionDialog && (
@@ -7560,6 +7788,699 @@ function DiscussionPanel({
         </form>
       )}
     </section>
+  );
+}
+
+function ReportExportDrawer({
+  opportunity = null,
+  query = OPPORTUNITY_QUERY_DEFAULTS,
+  resultCount = null,
+  canCreate,
+  onClose,
+}) {
+  const [savedExports, setSavedExports] = useState([]);
+  const [loadState, setLoadState] = useState("loading");
+  const [error, setError] = useState("");
+  const [pollError, setPollError] = useState("");
+  const [pollPaused, setPollPaused] = useState(false);
+  const [pollCycle, setPollCycle] = useState(0);
+  const [pending, setPending] = useState("");
+  const [reportType, setReportType] = useState(PDF_REPORT_TYPES[0].value);
+  const closeButtonRef = useRef(null);
+  const drawerRef = useRef(null);
+  const loadRequestRef = useRef(0);
+  const onCloseRef = useRef(onClose);
+  const requestAttemptKeysRef = useRef(new Map());
+  const pollFailuresRef = useRef(new Map());
+  const scopeKey = opportunity?.id || "workspace-csv";
+  const activeIds = savedExports
+    .filter((item) => ACTIVE_EXPORT_STATUSES.has(item.status))
+    .map((item) => item.id)
+    .sort()
+    .join(",");
+  const reportDefinition =
+    PDF_REPORT_TYPES.find((item) => item.value === reportType) ||
+    PDF_REPORT_TYPES[0];
+  const csvFilters = opportunity ? null : opportunityExportFilters(query);
+
+  const mergeSavedExport = (next) => {
+    setSavedExports((current) => {
+      const without = current.filter((item) => item.id !== next.id);
+      return [...without, next].sort((left, right) => {
+        const leftTime = Date.parse(left.createdAt || "") || 0;
+        const rightTime = Date.parse(right.createdAt || "") || 0;
+        return rightTime - leftTime ||
+          String(right.id).localeCompare(String(left.id));
+      });
+    });
+  };
+
+  const loadSavedExports = async ({
+    quiet = false,
+    preserveError = false,
+  } = {}) => {
+    const requestId = loadRequestRef.current + 1;
+    loadRequestRef.current = requestId;
+    if (!quiet) setLoadState("loading");
+    if (!preserveError) setError("");
+    try {
+      const payload = await listExports(
+        opportunity
+          ? { opportunity: opportunity.id }
+          : { export_type: "opportunity_csv" },
+      );
+      if (requestId !== loadRequestRef.current) return;
+      setSavedExports(exportList(payload));
+      setLoadState("ready");
+    } catch (requestError) {
+      if (requestId !== loadRequestRef.current) return;
+      setError(requestError.message);
+      if (!quiet) setLoadState("error");
+    }
+  };
+
+  useEffect(() => {
+    setSavedExports([]);
+    setReportType(PDF_REPORT_TYPES[0].value);
+    setPollError("");
+    setPollPaused(false);
+    requestAttemptKeysRef.current.clear();
+    pollFailuresRef.current.clear();
+    loadSavedExports();
+    return () => {
+      loadRequestRef.current += 1;
+    };
+  }, [scopeKey]);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    const previouslyFocused = document.activeElement;
+    closeButtonRef.current?.focus();
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onCloseRef.current();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const focusable = [
+        ...(drawerRef.current?.querySelectorAll(
+          'button:not([disabled]), select:not([disabled]), [href]:not([aria-disabled="true"]), [tabindex]:not([tabindex="-1"])',
+        ) || []),
+      ];
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      previouslyFocused?.focus?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!activeIds) return undefined;
+    let disposed = false;
+    let timer = null;
+    const poll = async () => {
+      const active = savedExports.filter((item) =>
+        ACTIVE_EXPORT_STATUSES.has(item.status),
+      );
+      const activeIdSet = new Set(active.map((item) => item.id));
+      for (const id of pollFailuresRef.current.keys()) {
+        if (!activeIdSet.has(id)) pollFailuresRef.current.delete(id);
+      }
+      const pollable = active.filter(
+        (item) => !pollFailuresRef.current.get(item.id)?.paused,
+      );
+      if (!pollable.length) {
+        setPollPaused(active.length > 0);
+        return;
+      }
+
+      const settled = await Promise.allSettled(
+        pollable.map(async (item) => ({
+          id: item.id,
+          payload: await getExport(item.id),
+        })),
+      );
+      if (disposed) return;
+
+      const refreshed = [];
+      let retryDelay = 800;
+      for (let index = 0; index < settled.length; index += 1) {
+        const result = settled[index];
+        const item = pollable[index];
+        if (result.status === "fulfilled") {
+          pollFailuresRef.current.delete(item.id);
+          refreshed.push(normalizeExport(result.value.payload));
+          continue;
+        }
+
+        const requestError = result.reason;
+        const prior = pollFailuresRef.current.get(item.id);
+        const failures = (prior?.failures || 0) + 1;
+        const paused =
+          [401, 403, 404].includes(Number(requestError?.status)) ||
+          failures >= 5;
+        pollFailuresRef.current.set(item.id, {
+          failures,
+          paused,
+          message: requestError?.message || "Export status could not be refreshed.",
+        });
+        if (!paused) {
+          retryDelay = Math.max(
+            retryDelay,
+            Math.min(1600 * 2 ** (failures - 1), 10000),
+          );
+        }
+      }
+
+      refreshed.forEach(mergeSavedExport);
+      const failedStates = active
+        .map((item) => pollFailuresRef.current.get(item.id))
+        .filter(Boolean);
+      setPollError(failedStates[0]?.message || "");
+      setPollPaused(failedStates.some((state) => state.paused));
+
+      const refreshedStillActive = refreshed.some((item) =>
+        ACTIVE_EXPORT_STATUSES.has(item.status),
+      );
+      const retryableFailures = failedStates.some(
+        (state) => !state.paused,
+      );
+      if (refreshedStillActive || retryableFailures) {
+        timer = window.setTimeout(poll, retryDelay);
+      } else if (!failedStates.length) {
+        await loadSavedExports({ quiet: true, preserveError: true });
+      }
+    };
+    timer = window.setTimeout(poll, 800);
+    return () => {
+      disposed = true;
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [activeIds, scopeKey, pollCycle]);
+
+  const create = async () => {
+    if (!canCreate || pending) return;
+    const exportType = opportunity ? reportType : "opportunity_csv";
+    const requestIdentity = JSON.stringify({
+      action: "create",
+      scope: scopeKey,
+      exportType,
+      opportunity: opportunity?.id || null,
+      filters: csvFilters || {},
+    });
+    let idempotencyKey =
+      requestAttemptKeysRef.current.get(requestIdentity);
+    if (!idempotencyKey) {
+      idempotencyKey = exportIdempotencyKey(scopeKey, exportType);
+      requestAttemptKeysRef.current.set(
+        requestIdentity,
+        idempotencyKey,
+      );
+    }
+    setPending("create");
+    setError("");
+    try {
+      const values = {
+        export_type: exportType,
+        idempotency_key: idempotencyKey,
+      };
+      if (opportunity) {
+        values.opportunity = opportunity.id;
+      } else {
+        values.filters = csvFilters;
+      }
+      const payload = await createExport(values);
+      const created = normalizeExport(payload);
+      if (created.id) mergeSavedExport(created);
+      setLoadState("ready");
+      requestAttemptKeysRef.current.delete(requestIdentity);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setPending("");
+    }
+  };
+
+  const runAction = async (item, action) => {
+    if (pending || !item.allowedActions.includes(action)) return;
+    const requestIdentity = JSON.stringify({
+      action,
+      scope: scopeKey,
+      exportId: item.id,
+    });
+    setPending(`${action}:${item.id}`);
+    setError("");
+    try {
+      let values = {};
+      if (action === "retry") {
+        let idempotencyKey =
+          requestAttemptKeysRef.current.get(requestIdentity);
+        if (!idempotencyKey) {
+          idempotencyKey = exportIdempotencyKey(
+            scopeKey,
+            `retry-${item.id}`,
+          );
+          requestAttemptKeysRef.current.set(
+            requestIdentity,
+            idempotencyKey,
+          );
+        }
+        values = { idempotency_key: idempotencyKey };
+      }
+      const payload = await exportAction(item.id, action, values);
+      const returned = normalizeExport(payload);
+      await loadSavedExports({ quiet: true });
+      if (returned.id) mergeSavedExport(returned);
+      requestAttemptKeysRef.current.delete(requestIdentity);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setPending("");
+    }
+  };
+
+  const download = async (item) => {
+    if (
+      pending ||
+      item.status !== "completed" ||
+      !item.allowedActions.includes("download")
+    )
+      return;
+    setPending(`download:${item.id}`);
+    setError("");
+    try {
+      await downloadExport(item.id, item.filename);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setPending("");
+    }
+  };
+
+  return (
+    <div
+      className="report-drawer-backdrop"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <section
+        ref={drawerRef}
+        className="report-drawer ui"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="report-drawer-title"
+      >
+        <header className="report-drawer-header">
+          <div>
+            <div className="card-eyebrow mono">
+              {opportunity ? "CLIENT-READY REPORTS" : "FILTERED PIPELINE EXPORT"}
+            </div>
+            <h1 id="report-drawer-title" className="disp">
+              Reports &amp; exports
+            </h1>
+            <p>
+              {opportunity
+                ? `${opportunity.name} · private PDF history`
+                : "Workspace opportunity CSV history"}
+            </p>
+          </div>
+          <button
+            ref={closeButtonRef}
+            className="dialog-close"
+            type="button"
+            onClick={onClose}
+            aria-label="Close reports and exports"
+          >
+            <X size={17} />
+          </button>
+        </header>
+
+        {canCreate ? (
+          <section
+            className="report-create-card"
+            aria-labelledby="report-create-title"
+          >
+            <div>
+              <div className="card-eyebrow mono">
+                {opportunity ? "CREATE PDF" : "CREATE CSV"}
+              </div>
+              <h2 id="report-create-title">
+                {opportunity
+                  ? reportDefinition.label
+                  : "Current opportunity results"}
+              </h2>
+              <p>
+                {opportunity
+                  ? reportDefinition.description
+                  : resultCount === null
+                    ? "The matching count is still loading. Current search, filters, archive scope, and sort order will be frozen by the server."
+                    : `${safeWholeNumber(resultCount)} matching ${
+                        safeWholeNumber(resultCount) === 1
+                          ? "opportunity"
+                          : "opportunities"
+                      } across every result page. Current search, filters, archive scope, and sort order will be frozen by the server.`}
+              </p>
+            </div>
+            {opportunity && (
+              <label className="report-type-field">
+                <span className="field-label">REPORT TYPE</span>
+                <select
+                  value={reportType}
+                  onChange={(event) => {
+                    setReportType(event.target.value);
+                    setError("");
+                  }}
+                  disabled={Boolean(pending)}
+                  aria-label="Report type"
+                >
+                  {PDF_REPORT_TYPES.map((item) => (
+                    <option key={item.value} value={item.value}>
+                      {item.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <button
+              className="primary-button"
+              type="button"
+              onClick={create}
+              disabled={Boolean(pending)}
+              aria-label={
+                opportunity
+                  ? `Create ${reportDefinition.label} PDF`
+                  : "Create opportunity CSV"
+              }
+            >
+              {pending === "create" ? (
+                <Loader2 className="spinner" size={16} />
+              ) : (
+                <FileDown size={16} />
+              )}
+              {opportunity ? "Create PDF" : "Create CSV"}
+            </button>
+          </section>
+        ) : (
+          <div className="report-viewer-note" role="note">
+            <Eye size={17} />
+            <p>
+              Viewers can download completed, unexpired exports after an
+              Organization Owner approves them. Creation, approval, retry, and
+              cancellation remain unavailable.
+            </p>
+          </div>
+        )}
+
+        <div className="report-value-note" role="note">
+          <ShieldCheck size={17} />
+          <p>
+            PDF reports label values as Projected, Approved, or Realized.
+            Generated files remain private and require an authorized download.
+          </p>
+        </div>
+
+        <FormError message={error || pollError} />
+        {pollPaused && activeIds && (
+          <button
+            className="secondary-button report-poll-retry"
+            type="button"
+            onClick={() => {
+              pollFailuresRef.current.clear();
+              setPollError("");
+              setPollPaused(false);
+              setPollCycle((current) => current + 1);
+            }}
+            disabled={Boolean(pending)}
+          >
+            <RefreshCcw size={15} />
+            Refresh export status
+          </button>
+        )}
+
+        <div className="report-drawer-content bs-scroll">
+          {loadState === "loading" && !savedExports.length ? (
+            <InlineState title="Loading saved exports" loading />
+          ) : loadState === "error" && !savedExports.length ? (
+            <InlineState
+              Icon={AlertTriangle}
+              title="Exports could not be loaded"
+              message={error}
+              actionLabel="Try again"
+              onAction={() => loadSavedExports()}
+            />
+          ) : !savedExports.length ? (
+            <div className="report-empty-state">
+              <FileDown size={25} />
+              <div>
+                <h2 className="disp">No exports saved yet</h2>
+                <p>
+                  Created exports and their background-job history will remain
+                  available here after refresh or sign-in.
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div className="report-list">
+              {savedExports.map((item) => (
+                <ReportExportCard
+                  key={item.id}
+                  item={item}
+                  pending={pending}
+                  onAction={runAction}
+                  onDownload={download}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function ReportExportCard({ item, pending, onAction, onDownload }) {
+  const active = ACTIVE_EXPORT_STATUSES.has(item.status);
+  const canDownload =
+    item.status === "completed" &&
+    item.allowedActions.includes("download");
+  const canApprove =
+    item.status === "completed" &&
+    item.allowedActions.includes("approve");
+  const canRetry = item.allowedActions.includes("retry");
+  const canCancel =
+    active && item.allowedActions.includes("cancel");
+  const timestamp =
+    item.completedAt ||
+    item.failedAt ||
+    item.cancelledAt ||
+    item.createdAt;
+
+  return (
+    <article
+      className={`report-card report-status-${item.status}`}
+      aria-label={`${item.typeLabel} export · ${item.statusLabel}`}
+      data-testid={`export-${item.id}`}
+    >
+      <header className="report-card-header">
+        <span className="report-file-icon">
+          <FileDown size={19} />
+        </span>
+        <div>
+          <span className="mono">
+            {item.format.toUpperCase()} · {item.opportunityName || "WORKSPACE"}
+          </span>
+          <h2>{item.typeLabel}</h2>
+          <p>
+            Requested by {item.requesterEmail || "a workspace member"}
+            {timestamp ? ` · ${formatDateTime(timestamp)}` : ""}
+            {item.sourceExport
+              ? ` · Retry of ${String(item.sourceExport).slice(0, 8)}`
+              : ""}
+          </p>
+        </div>
+        <span className={`report-status-badge status-${item.status}`}>
+          {active && <Loader2 className="spinner" size={13} />}
+          {item.statusLabel}
+        </span>
+      </header>
+
+      {active && (
+        <div className="report-job-progress" role="status">
+          <div>
+            <span>Background generation</span>
+            <strong>{item.job.progress}%</strong>
+          </div>
+          <div
+            className="report-progress-track"
+            role="progressbar"
+            aria-label={`${item.typeLabel} generation progress`}
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow={item.job.progress}
+          >
+            <span style={{ width: `${item.job.progress}%` }} />
+          </div>
+          <small>
+            Attempt {Math.max(1, item.job.attempts)} · safe to close or refresh
+            while the worker continues.
+          </small>
+        </div>
+      )}
+
+      {item.idempotentReplay && (
+        <div className="report-replay-state" role="status">
+          <Check size={17} />
+          <p>
+            The server reused the existing idempotent export request; no
+            duplicate record was created.
+          </p>
+        </div>
+      )}
+
+      {item.status === "completed" && (
+        <div className="report-complete-state" role="status">
+          <Check size={17} />
+          <div>
+            <strong>
+              Private file ready
+              {item.sizeBytes ? ` · ${fileSize(item.sizeBytes)}` : ""}
+            </strong>
+            <p>
+              {item.isViewerApproved
+                ? `Approved for Viewer access${
+                    item.approvedByEmail
+                      ? ` by ${item.approvedByEmail}`
+                      : ""
+                  }.`
+                : "Owner approval is still required before Viewers can access this export."}
+              {item.expiresAt
+                ? ` Download expires ${formatDateTime(item.expiresAt)}.`
+                : ""}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {item.status === "failed" && (
+        <div className="report-safe-error" role="alert">
+          <AlertTriangle size={17} />
+          <div>
+            <strong>Export failed safely</strong>
+            <p>
+              {item.safeErrorMessage ||
+                "The export could not be completed. No private file was released."}
+            </p>
+            {item.safeErrorCode && (
+              <span className="mono">ERROR CODE: {item.safeErrorCode}</span>
+            )}
+          </div>
+        </div>
+      )}
+
+      {item.status === "cancelled" && (
+        <div className="report-terminal-state" role="status">
+          <X size={17} />
+          <p>
+            Generation was cancelled safely. No downloadable file was
+            published.
+          </p>
+        </div>
+      )}
+
+      {item.status === "expired" && (
+        <div className="report-safe-error" role="alert">
+          <AlertTriangle size={17} />
+          <div>
+            <strong>Private download expired</strong>
+            <p>
+              This saved history remains available, but the file can no longer
+              be downloaded. Create or retry an export when permitted.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {(canDownload || canApprove || canRetry || canCancel) && (
+        <div className="report-card-actions">
+          {canDownload && (
+            <button
+              className="primary-button"
+              type="button"
+              onClick={() => onDownload(item)}
+              disabled={Boolean(pending)}
+            >
+              {pending === `download:${item.id}` ? (
+                <Loader2 className="spinner" size={16} />
+              ) : (
+                <Download size={16} />
+              )}
+              Download {item.format.toUpperCase()}
+            </button>
+          )}
+          {canApprove && (
+            <button
+              className="secondary-button"
+              type="button"
+              onClick={() => onAction(item, "approve")}
+              disabled={Boolean(pending)}
+            >
+              {pending === `approve:${item.id}` ? (
+                <Loader2 className="spinner" size={16} />
+              ) : (
+                <ShieldCheck size={16} />
+              )}
+              Approve for Viewers
+            </button>
+          )}
+          {canRetry && (
+            <button
+              className="secondary-button"
+              type="button"
+              onClick={() => onAction(item, "retry")}
+              disabled={Boolean(pending)}
+            >
+              {pending === `retry:${item.id}` ? (
+                <Loader2 className="spinner" size={16} />
+              ) : (
+                <RefreshCcw size={16} />
+              )}
+              Retry export
+            </button>
+          )}
+          {canCancel && (
+            <button
+              className="secondary-button"
+              type="button"
+              onClick={() => onAction(item, "cancel")}
+              disabled={Boolean(pending)}
+            >
+              {pending === `cancel:${item.id}` ? (
+                <Loader2 className="spinner" size={16} />
+              ) : (
+                <X size={16} />
+              )}
+              Cancel export
+            </button>
+          )}
+        </div>
+      )}
+    </article>
   );
 }
 

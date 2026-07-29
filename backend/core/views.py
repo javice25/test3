@@ -10,7 +10,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.paginator import EmptyPage, PageNotAnInteger, Paginator
 from django.db import IntegrityError, transaction
 from django.http import FileResponse
-from django.db.models import Prefetch
+from django.db.models import Prefetch, Q, Subquery
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.decorators import method_decorator
@@ -74,6 +74,14 @@ from .document_services import (
     open_clean_document,
     replace_document,
 )
+from .report_services import (
+    ExportConflict,
+    approve_export,
+    cancel_export,
+    create_export,
+    open_export,
+    retry_export,
+)
 from .dashboard_services import dashboard_payload
 from .collaboration_services import (
     CollaborationConflict,
@@ -91,6 +99,7 @@ from .models import (
     AuditEvent,
     Comment,
     Document,
+    ExportRecord,
     FinancialScenario,
     Invitation,
     Job,
@@ -123,6 +132,9 @@ from .serializers import (
     DocumentReplaceSerializer,
     DocumentSerializer,
     DocumentUploadSerializer,
+    ExportCreateSerializer,
+    ExportRecordSerializer,
+    ExportRetrySerializer,
     FinancialScenarioNameSerializer,
     FinancialScenarioSerializer,
     InvitationSerializer,
@@ -1930,6 +1942,336 @@ class DocumentViewSet(viewsets.ReadOnlyModelViewSet):
         return response
 
 
+class ExportRecordViewSet(viewsets.ReadOnlyModelViewSet):
+    serializer_class = ExportRecordSerializer
+    permission_classes = [IsAuthenticated, VerifiedUser, HasWorkspace]
+    http_method_names = ["get", "post", "head", "options"]
+
+    def _membership(self):
+        membership = request_membership(self.request)
+        if not membership:
+            raise NotFound("Workspace not found.")
+        return membership
+
+    def _audit_access_blocked(self, *, action, reason):
+        membership = request_membership(self.request)
+        if not membership:
+            return
+        AuditEvent.objects.create(
+            organization=membership.organization,
+            actor=self.request.user,
+            event_type="export.access_blocked",
+            object_type="core.exportrecord",
+            object_id="unresolved",
+            description=f"Blocked export {action} request.",
+            metadata={
+                "action": str(action)[:100],
+                "reason": str(reason)[:100],
+            },
+        )
+
+    def _base_queryset(self):
+        membership = self._membership()
+        organization = membership.organization
+        queryset = ExportRecord.objects.filter(
+            organization=organization,
+        ).filter(
+            Q(opportunity__isnull=True)
+            | Q(opportunity__organization=organization),
+            Q(job__isnull=True)
+            | Q(job__organization=organization),
+            Q(requested_by__membership__isnull=True)
+            | Q(
+                requested_by__membership__organization=organization,
+            ),
+            Q(job__isnull=True)
+            | Q(job__created_by__membership__isnull=True)
+            | Q(
+                job__created_by__membership__organization=organization,
+            ),
+            Q(retry_of__isnull=True)
+            | Q(retry_of__organization=organization),
+            Q(approved_at__isnull=True, approved_by__isnull=True)
+            | Q(
+                approved_at__isnull=False,
+                approved_by__membership__organization=organization,
+                approved_by__membership__role=Membership.Role.OWNER,
+            ),
+        ).select_related(
+            "opportunity",
+            "requested_by",
+            "approved_by",
+            "job__created_by",
+            "retry_of",
+        )
+        if membership.role == Membership.Role.VIEWER:
+            queryset = queryset.filter(
+                approved_at__isnull=False,
+                status=ExportRecord.Status.COMPLETED,
+                expires_at__gt=timezone.now(),
+            )
+        return queryset
+
+    def get_queryset(self):
+        queryset = self._base_queryset()
+        opportunity_id = self.request.query_params.get("opportunity")
+        if opportunity_id:
+            membership = self._membership()
+            try:
+                opportunity = Opportunity.objects.get(
+                    pk=opportunity_id,
+                    organization=membership.organization,
+                )
+            except (
+                Opportunity.DoesNotExist,
+                DjangoValidationError,
+                ValueError,
+            ):
+                self._audit_access_blocked(
+                    action="list",
+                    reason="opportunity_not_found",
+                )
+                raise NotFound("Export resource not found.") from None
+            queryset = queryset.filter(opportunity=opportunity)
+
+        export_type = self.request.query_params.get("export_type")
+        if export_type:
+            if export_type not in ExportRecord.Type.values:
+                raise serializers.ValidationError(
+                    {"export_type": "Select a valid export type."}
+                )
+            queryset = queryset.filter(export_type=export_type)
+
+        export_status = self.request.query_params.get("status")
+        if export_status:
+            if export_status not in ExportRecord.Status.values:
+                raise serializers.ValidationError(
+                    {"status": "Select a valid export status."}
+                )
+            queryset = queryset.filter(status=export_status)
+        return queryset
+
+    def get_object(self):
+        lookup_value = self.kwargs.get(self.lookup_field)
+        try:
+            export = self._base_queryset().get(pk=lookup_value)
+        except (
+            ExportRecord.DoesNotExist,
+            DjangoValidationError,
+            ValueError,
+        ):
+            self._audit_access_blocked(
+                action=getattr(self, "action", "retrieve"),
+                reason="not_found",
+            )
+            raise NotFound("Export not found.") from None
+        self.check_object_permissions(self.request, export)
+        return export
+
+    def _ensure_mutation_role(self, *, action):
+        membership = self._membership()
+        if membership.role == Membership.Role.VIEWER:
+            self._audit_access_blocked(
+                action=action,
+                reason="read_only_role",
+            )
+            raise PermissionDenied(
+                "Viewer accounts cannot create or change exports."
+            )
+        return membership
+
+    @staticmethod
+    def _conflict_response(conflict):
+        status_code = (
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+            if conflict.code in {
+                "export_row_limit_exceeded",
+                "export_snapshot_too_large",
+            }
+            else status.HTTP_409_CONFLICT
+        )
+        return Response(
+            {
+                "code": conflict.code,
+                "detail": conflict.message,
+                "status": status_code,
+            },
+            status=status_code,
+        )
+
+    def _response(
+        self,
+        export,
+        *,
+        status_code=status.HTTP_200_OK,
+        idempotent_replay=None,
+    ):
+        export = self._base_queryset().get(pk=export.pk)
+        data = ExportRecordSerializer(
+            export,
+            context={"request": self.request},
+        ).data
+        if idempotent_replay is not None:
+            data["idempotent_replay"] = idempotent_replay
+        return Response(data, status=status_code)
+
+    def create(self, request, *args, **kwargs):
+        membership = self._ensure_mutation_role(action="create")
+        request_serializer = ExportCreateSerializer(data=request.data)
+        request_serializer.is_valid(raise_exception=True)
+        data = request_serializer.validated_data
+        try:
+            export, created = create_export(
+                organization=membership.organization,
+                actor=request.user,
+                export_type=data["export_type"],
+                opportunity_id=data.get("opportunity"),
+                filters=data.get("filters", {}),
+                idempotency_key=data["idempotency_key"],
+            )
+        except IdempotencyConflict as conflict:
+            return self._conflict_response(conflict)
+        except ExportConflict as conflict:
+            if conflict.code == "invalid_export_tenant_graph":
+                self._audit_access_blocked(
+                    action="create",
+                    reason=conflict.code,
+                )
+            return self._conflict_response(conflict)
+        except serializers.ValidationError:
+            self._audit_access_blocked(
+                action="create",
+                reason="invalid_or_cross_workspace_request",
+            )
+            raise
+        except DjangoPermissionDenied:
+            self._audit_access_blocked(
+                action="create",
+                reason="access_denied",
+            )
+            raise PermissionDenied("Export access was denied.") from None
+        return self._response(
+            export,
+            status_code=(
+                status.HTTP_201_CREATED
+                if created
+                else status.HTTP_200_OK
+            ),
+            idempotent_replay=not created,
+        )
+
+    @action(detail=True, methods=["post"])
+    def retry(self, request, pk=None):
+        self._ensure_mutation_role(action="retry")
+        export = self.get_object()
+        request_serializer = ExportRetrySerializer(data=request.data)
+        request_serializer.is_valid(raise_exception=True)
+        try:
+            retried, created = retry_export(
+                export=export,
+                actor=request.user,
+                idempotency_key=request_serializer.validated_data[
+                    "idempotency_key"
+                ],
+            )
+        except IdempotencyConflict as conflict:
+            return self._conflict_response(conflict)
+        except ExportConflict as conflict:
+            return self._conflict_response(conflict)
+        except DjangoPermissionDenied:
+            self._audit_access_blocked(
+                action="retry",
+                reason="access_denied",
+            )
+            raise PermissionDenied("Export access was denied.") from None
+        return self._response(
+            retried,
+            status_code=(
+                status.HTTP_201_CREATED
+                if created
+                else status.HTTP_200_OK
+            ),
+            idempotent_replay=not created,
+        )
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        self._ensure_mutation_role(action="cancel")
+        export = self.get_object()
+        try:
+            cancel_export(export=export, actor=request.user)
+        except (ExportConflict, JobStateConflict) as conflict:
+            return self._conflict_response(conflict)
+        except DjangoPermissionDenied:
+            self._audit_access_blocked(
+                action="cancel",
+                reason="access_denied",
+            )
+            raise PermissionDenied("Export access was denied.") from None
+        return self._response(
+            ExportRecord.objects.get(pk=export.pk)
+        )
+
+    @action(detail=True, methods=["post"])
+    def approve(self, request, pk=None):
+        membership = self._ensure_mutation_role(action="approve")
+        if membership.role != Membership.Role.OWNER:
+            self._audit_access_blocked(
+                action="approve",
+                reason="owner_required",
+            )
+            raise PermissionDenied(
+                "Only the workspace Owner can approve exports."
+            )
+        export = self.get_object()
+        try:
+            export, _created = approve_export(
+                export=export,
+                actor=request.user,
+            )
+        except ExportConflict as conflict:
+            return self._conflict_response(conflict)
+        except DjangoPermissionDenied:
+            self._audit_access_blocked(
+                action="approve",
+                reason="access_denied",
+            )
+            raise PermissionDenied("Export access was denied.") from None
+        return self._response(export)
+
+    @action(detail=True, methods=["get"])
+    def download(self, request, pk=None):
+        export = self.get_object()
+        try:
+            download = open_export(
+                export=export,
+                actor=request.user,
+            )
+        except DjangoPermissionDenied:
+            self._audit_access_blocked(
+                action="download",
+                reason="access_denied",
+            )
+            raise PermissionDenied("Export access was denied.") from None
+        except ExportConflict as conflict:
+            self._audit_access_blocked(
+                action="download",
+                reason=conflict.code,
+            )
+            return self._conflict_response(conflict)
+        response = FileResponse(
+            download.stream,
+            as_attachment=True,
+            filename=download.filename,
+            content_type=download.content_type,
+        )
+        response["Content-Length"] = str(download.size_bytes)
+        response["Cache-Control"] = "private, no-store"
+        response["Pragma"] = "no-cache"
+        response["X-Content-Type-Options"] = "nosniff"
+        return response
+
+
 class CollaborationTenantMixin:
     resource_name = "collaboration"
 
@@ -2604,9 +2946,48 @@ class JobViewSet(viewsets.ReadOnlyModelViewSet):
         membership = request_membership(self.request)
         if not membership:
             return Job.objects.none()
-        return Job.objects.filter(
-            organization=membership.organization,
-        ).select_related("created_by")
+        queryset = (
+            Job.objects.filter(
+                organization=membership.organization,
+            )
+            .filter(
+                Q(created_by__membership__isnull=True)
+                | Q(
+                    created_by__membership__organization=(
+                        membership.organization
+                    ),
+                )
+            )
+            .select_related("created_by")
+        )
+        if membership.role == Membership.Role.VIEWER:
+            approved_export_job_ids = ExportRecord.objects.filter(
+                Q(opportunity__isnull=True)
+                | Q(opportunity__organization=membership.organization),
+                Q(retry_of__isnull=True)
+                | Q(retry_of__organization=membership.organization),
+                Q(requested_by__membership__isnull=True)
+                | Q(
+                    requested_by__membership__organization=(
+                        membership.organization
+                    ),
+                ),
+                organization=membership.organization,
+                approved_at__isnull=False,
+                approved_by__membership__organization=(
+                    membership.organization
+                ),
+                approved_by__membership__role=Membership.Role.OWNER,
+                status=ExportRecord.Status.COMPLETED,
+                expires_at__gt=timezone.now(),
+                job_id__isnull=False,
+                job__organization=membership.organization,
+            ).values("job_id")
+            queryset = queryset.filter(
+                ~Q(related_resource_type="export")
+                | Q(pk__in=Subquery(approved_export_job_ids))
+            )
+        return queryset
 
     def create(self, request, *args, **kwargs):
         membership = request_membership(request)

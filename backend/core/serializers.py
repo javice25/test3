@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 
 from django.contrib.auth import password_validation
 from django.db import IntegrityError, transaction
+from django.utils import timezone
 from rest_framework import serializers
 
 from .models import (
@@ -13,6 +14,7 @@ from .models import (
     AuditEvent,
     Comment,
     Document,
+    ExportRecord,
     FinancialScenario,
     Invitation,
     Job,
@@ -1927,6 +1929,13 @@ class JobCreateSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 "Use the document upload endpoint to create malware scan jobs."
             )
+        if value in {
+            Job.Type.PDF_GENERATION,
+            Job.Type.CSV_EXPORT,
+        }:
+            raise serializers.ValidationError(
+                "Use the reports and exports endpoint to create this job type."
+            )
         return value
 
     def validate(self, attrs):
@@ -2016,6 +2025,194 @@ class JobSerializer(serializers.ModelSerializer):
         }:
             return ["cancel"]
         return []
+
+
+class ExportCreateSerializer(serializers.Serializer):
+    ALLOWED_FIELDS = {
+        "export_type",
+        "opportunity",
+        "filters",
+        "idempotency_key",
+    }
+
+    export_type = serializers.ChoiceField(choices=ExportRecord.Type.choices)
+    opportunity = serializers.UUIDField(
+        required=False,
+        allow_null=True,
+        default=None,
+    )
+    filters = serializers.JSONField(
+        required=False,
+        default=dict,
+    )
+    idempotency_key = serializers.CharField(
+        max_length=255,
+        trim_whitespace=True,
+    )
+
+    def to_internal_value(self, data):
+        unexpected = sorted(set(data) - self.ALLOWED_FIELDS)
+        if unexpected:
+            raise serializers.ValidationError(
+                {
+                    field: "This field is not accepted."
+                    for field in unexpected
+                }
+            )
+        return super().to_internal_value(data)
+
+    def validate(self, attrs):
+        export_type = attrs["export_type"]
+        opportunity = attrs.get("opportunity")
+        filters = attrs.get("filters", {})
+        if export_type == ExportRecord.Type.OPPORTUNITY_CSV:
+            if opportunity:
+                raise serializers.ValidationError(
+                    {
+                        "opportunity": (
+                            "Opportunity CSV exports cover the active "
+                            "workspace search."
+                        )
+                    }
+                )
+        elif not opportunity:
+            raise serializers.ValidationError(
+                {"opportunity": "Choose an opportunity for this report."}
+            )
+        if (
+            export_type != ExportRecord.Type.OPPORTUNITY_CSV
+            and filters not in ({}, None)
+        ):
+            raise serializers.ValidationError(
+                {"filters": "PDF reports do not accept search filters."}
+            )
+        return attrs
+
+
+class ExportRetrySerializer(serializers.Serializer):
+    idempotency_key = serializers.CharField(
+        max_length=255,
+        trim_whitespace=True,
+    )
+
+
+class ExportRecordSerializer(serializers.ModelSerializer):
+    export_type_label = serializers.CharField(
+        source="get_export_type_display",
+        read_only=True,
+    )
+    file_format_label = serializers.CharField(
+        source="get_file_format_display",
+        read_only=True,
+    )
+    status_label = serializers.CharField(
+        source="get_status_display",
+        read_only=True,
+    )
+    requested_by_email = serializers.EmailField(
+        source="requested_by.email",
+        read_only=True,
+    )
+    approved_by_email = serializers.EmailField(
+        source="approved_by.email",
+        read_only=True,
+        allow_null=True,
+    )
+    opportunity_name = serializers.CharField(
+        source="opportunity.name",
+        read_only=True,
+        allow_null=True,
+    )
+    opportunity_code = serializers.CharField(
+        source="opportunity.code",
+        read_only=True,
+        allow_null=True,
+    )
+    is_approved = serializers.BooleanField(read_only=True)
+    is_expired = serializers.BooleanField(read_only=True)
+    job = JobSerializer(read_only=True)
+    allowed_actions = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ExportRecord
+        fields = [
+            "id",
+            "export_type",
+            "export_type_label",
+            "file_format",
+            "file_format_label",
+            "status",
+            "status_label",
+            "opportunity",
+            "opportunity_name",
+            "opportunity_code",
+            "requested_by_email",
+            "approved_by_email",
+            "approved_at",
+            "is_approved",
+            "is_expired",
+            "retry_of",
+            "filename",
+            "content_type",
+            "size_bytes",
+            "safe_error_code",
+            "safe_error_message",
+            "created_at",
+            "updated_at",
+            "started_at",
+            "completed_at",
+            "failed_at",
+            "cancelled_at",
+            "expires_at",
+            "expired_at",
+            "last_downloaded_at",
+            "job",
+            "allowed_actions",
+        ]
+        read_only_fields = fields
+
+    def get_allowed_actions(self, instance):
+        request = self.context.get("request")
+        if not request or not request.user.is_authenticated:
+            return []
+        try:
+            membership = request.user.membership
+        except Membership.DoesNotExist:
+            return []
+        if membership.organization_id != instance.organization_id:
+            return []
+        now = timezone.now()
+        completed_and_current = bool(
+            instance.status == ExportRecord.Status.COMPLETED
+            and instance.expires_at
+            and instance.expires_at > now
+        )
+        if membership.role == Membership.Role.VIEWER:
+            return (
+                ["download"]
+                if completed_and_current and instance.is_approved
+                else []
+            )
+        actions = []
+        if instance.status in {
+            ExportRecord.Status.QUEUED,
+            ExportRecord.Status.RUNNING,
+        }:
+            actions.append("cancel")
+        if instance.status in {
+            ExportRecord.Status.FAILED,
+            ExportRecord.Status.CANCELLED,
+            ExportRecord.Status.EXPIRED,
+        } or instance.is_expired:
+            actions.append("retry")
+        if completed_and_current:
+            actions.append("download")
+            if (
+                membership.role == Membership.Role.OWNER
+                and not instance.is_approved
+            ):
+                actions.append("approve")
+        return actions
 
 
 class AuditEventSerializer(serializers.ModelSerializer):

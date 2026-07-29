@@ -103,6 +103,29 @@ class BackgroundJobTaskTests(TestCase):
 
         self.assertEqual(len(mail.outbox), 0)
 
+    def test_csv_export_handler_is_registered_and_fails_closed_without_export(self):
+        self.assertEqual(set(JOB_HANDLERS), set(Job.Type.values))
+        job = self.make_job(
+            job_type=Job.Type.CSV_EXPORT,
+            key="invalid-generic-csv-export",
+        )
+
+        result = execute_job.apply(args=[str(job.pk)], throw=False)
+
+        self.assertTrue(result.failed())
+        job.refresh_from_db()
+        self.assertEqual(job.status, Job.Status.FAILED)
+        self.assertEqual(job.attempts, 1)
+        self.assertEqual(job.safe_error_code, "invalid_csv_export_job")
+        self.assertEqual(
+            job.safe_error_message,
+            "The CSV export job is invalid.",
+        )
+        self.assertEqual(
+            self.event_types(job),
+            ["job.created", "job.failed"],
+        )
+
     def test_execution_is_server_side_and_independent_of_a_browser(self):
         job = self.make_job(
             job_type=Job.Type.TRANSACTIONAL_EMAIL,

@@ -42,8 +42,8 @@ class BackgroundJobApiTests(APITestCase):
     def job_payload(
         self,
         *,
-        job_type=Job.Type.PDF_GENERATION,
-        idempotency_key="pdf-opportunity-101",
+        job_type=Job.Type.TRANSACTIONAL_EMAIL,
+        idempotency_key="generic-email-opportunity-101",
         related_resource_type="opportunity",
         related_resource_id="101",
     ):
@@ -117,9 +117,7 @@ class BackgroundJobApiTests(APITestCase):
             1,
         )
 
-        conflict_payload = self.job_payload(
-            job_type=Job.Type.TRANSACTIONAL_EMAIL,
-        )
+        conflict_payload = self.job_payload(related_resource_id="202")
         conflict = self.client.post(
             reverse("job-list"),
             conflict_payload,
@@ -223,6 +221,33 @@ class BackgroundJobApiTests(APITestCase):
                 idempotency_key="generic-malware-job"
             ).exists()
         )
+
+        for job_type, idempotency_key in [
+            (Job.Type.PDF_GENERATION, "generic-pdf-job"),
+            (Job.Type.CSV_EXPORT, "generic-csv-job"),
+        ]:
+            with self.subTest(job_type=job_type):
+                dedicated_export_endpoint = self.client.post(
+                    reverse("job-list"),
+                    self.job_payload(
+                        job_type=job_type,
+                        idempotency_key=idempotency_key,
+                    ),
+                    format="json",
+                )
+                self.assertEqual(
+                    dedicated_export_endpoint.status_code,
+                    status.HTTP_400_BAD_REQUEST,
+                )
+                self.assertIn(
+                    "job_type",
+                    dedicated_export_endpoint.data,
+                )
+                self.assertFalse(
+                    Job.objects.filter(
+                        idempotency_key=idempotency_key
+                    ).exists()
+                )
 
         invalid_type = self.client.post(
             reverse("job-list"),
@@ -355,10 +380,7 @@ class BackgroundJobApiTests(APITestCase):
     def test_worker_health_is_tenant_scoped_and_reports_unavailable_safely(self):
         self.create_job(idempotency_key="health-a")
         self.client.force_authenticate(self.owner_b)
-        self.create_job(
-            job_type=Job.Type.PDF_GENERATION,
-            idempotency_key="health-b",
-        )
+        self.create_job(idempotency_key="health-b")
 
         self.client.force_authenticate(self.owner_a)
         health = self.client.get(reverse("worker-health"))

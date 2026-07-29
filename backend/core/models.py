@@ -1156,6 +1156,7 @@ class Job(models.Model):
         TRANSACTIONAL_EMAIL = "transactional_email", "Transactional email"
         MALWARE_SCANNING = "malware_scanning", "Malware scanning"
         PDF_GENERATION = "pdf_generation", "PDF generation"
+        CSV_EXPORT = "csv_export", "CSV export"
 
     class Status(models.TextChoices):
         QUEUED = "queued", "Queued"
@@ -1874,6 +1875,506 @@ class Document(models.Model):
 
     def __str__(self):
         return f"{self.original_filename} v{self.version}"
+
+
+class ProtectedExportQuerySet(models.QuerySet):
+    def update(self, **kwargs):
+        if kwargs == {"job": None}:
+            return super().update(**kwargs)
+        raise ValidationError("Export records cannot be updated in bulk.")
+
+    def delete(self):
+        raise ValidationError("Export records cannot be deleted.")
+
+
+class ExportRecord(models.Model):
+    class Type(models.TextChoices):
+        OPPORTUNITY_CSV = "opportunity_csv", "Opportunity CSV"
+        OPPORTUNITY_SUMMARY = (
+            "opportunity_summary",
+            "Opportunity summary",
+        )
+        AI_ANALYSIS = "ai_analysis", "AI analysis"
+        ACQUISITION_SUMMARY = (
+            "acquisition_summary",
+            "Acquisition summary",
+        )
+        APPROVED_FINANCIAL_SCENARIO = (
+            "approved_financial_scenario",
+            "Approved financial scenario",
+        )
+        PROJECT_STATUS = "project_status", "Project status"
+
+    class FileFormat(models.TextChoices):
+        CSV = "csv", "CSV"
+        PDF = "pdf", "PDF"
+
+    class Status(models.TextChoices):
+        QUEUED = "queued", "Queued"
+        RUNNING = "running", "Running"
+        COMPLETED = "completed", "Completed"
+        FAILED = "failed", "Failed"
+        CANCELLED = "cancelled", "Cancelled"
+        EXPIRED = "expired", "Expired"
+
+    PDF_TYPES = {
+        Type.OPPORTUNITY_SUMMARY,
+        Type.AI_ANALYSIS,
+        Type.ACQUISITION_SUMMARY,
+        Type.APPROVED_FINANCIAL_SCENARIO,
+        Type.PROJECT_STATUS,
+    }
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.PROTECT,
+        related_name="exports",
+    )
+    opportunity = models.ForeignKey(
+        Opportunity,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="exports",
+    )
+    job = models.OneToOneField(
+        Job,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="export_record",
+    )
+    retry_of = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="retries",
+    )
+    export_type = models.CharField(max_length=50, choices=Type.choices)
+    file_format = models.CharField(
+        max_length=10,
+        choices=FileFormat.choices,
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.QUEUED,
+    )
+    requested_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="requested_exports",
+    )
+    approved_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="approved_exports",
+    )
+    idempotency_key = models.CharField(max_length=255)
+    request_fingerprint = models.CharField(max_length=64)
+    request_snapshot = models.JSONField(default=dict)
+    report_version = models.CharField(max_length=100)
+    filename = models.CharField(max_length=255, blank=True)
+    content_type = models.CharField(max_length=100, blank=True)
+    size_bytes = models.PositiveBigIntegerField(null=True, blank=True)
+    sha256 = models.CharField(max_length=64, blank=True)
+    storage_key = models.CharField(
+        max_length=500,
+        unique=True,
+        null=True,
+        blank=True,
+    )
+    safe_error_code = models.CharField(max_length=100, blank=True)
+    safe_error_message = models.CharField(max_length=500, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    failed_at = models.DateTimeField(null=True, blank=True)
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    expires_at = models.DateTimeField(null=True, blank=True)
+    expired_at = models.DateTimeField(null=True, blank=True)
+    last_downloaded_at = models.DateTimeField(null=True, blank=True)
+    approved_at = models.DateTimeField(null=True, blank=True)
+
+    objects = ProtectedExportQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["organization", "idempotency_key"],
+                name="unique_export_org_idempotency",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(size_bytes__isnull=True)
+                    | models.Q(size_bytes__gte=1)
+                ),
+                name="export_size_positive_or_null",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(
+                        approved_by__isnull=True,
+                        approved_at__isnull=True,
+                    )
+                    | models.Q(
+                        approved_by__isnull=False,
+                        approved_at__isnull=False,
+                    )
+                ),
+                name="export_approval_actor_and_time",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(
+                        export_type="opportunity_csv",
+                        file_format="csv",
+                        opportunity__isnull=True,
+                    )
+                    | models.Q(
+                        export_type__in=[
+                            "opportunity_summary",
+                            "ai_analysis",
+                            "acquisition_summary",
+                            "approved_financial_scenario",
+                            "project_status",
+                        ],
+                        file_format="pdf",
+                        opportunity__isnull=False,
+                    )
+                ),
+                name="export_type_scope_and_format",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    ~models.Q(status="completed")
+                    | models.Q(
+                        completed_at__isnull=False,
+                        expires_at__isnull=False,
+                        size_bytes__isnull=False,
+                        storage_key__isnull=False,
+                    )
+                    & ~models.Q(filename="")
+                    & ~models.Q(content_type="")
+                    & ~models.Q(sha256="")
+                ),
+                name="export_completed_has_file",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    ~models.Q(status="failed")
+                    | models.Q(failed_at__isnull=False)
+                    & ~models.Q(safe_error_code="")
+                ),
+                name="export_failed_has_error",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    ~models.Q(status="cancelled")
+                    | models.Q(cancelled_at__isnull=False)
+                ),
+                name="export_cancelled_has_time",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    ~models.Q(status="expired")
+                    | models.Q(
+                        completed_at__isnull=False,
+                        expires_at__isnull=False,
+                        expired_at__isnull=False,
+                        storage_key__isnull=True,
+                    )
+                ),
+                name="export_expired_has_cleanup",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["organization", "-created_at", "-id"],
+                name="export_org_created_id_idx",
+            ),
+            models.Index(
+                fields=["organization", "status", "-created_at"],
+                name="export_org_status_created_idx",
+            ),
+            models.Index(
+                fields=["organization", "opportunity", "-created_at"],
+                name="export_org_opp_created_idx",
+            ),
+            models.Index(
+                fields=["status", "expires_at"],
+                name="export_status_expires_idx",
+            ),
+            models.Index(
+                fields=["organization", "approved_at", "-created_at"],
+                name="export_org_approved_idx",
+            ),
+        ]
+
+    @property
+    def is_downloadable(self):
+        return bool(
+            self.status == self.Status.COMPLETED
+            and self.storage_key
+            and self.expires_at
+            and self.expires_at > timezone.now()
+        )
+
+    @property
+    def is_approved(self):
+        return self.approved_at is not None
+
+    @property
+    def is_expired(self):
+        return bool(
+            self.status == self.Status.EXPIRED
+            or (
+                self.status == self.Status.COMPLETED
+                and self.expires_at
+                and self.expires_at <= timezone.now()
+            )
+        )
+
+    def _validate_tenant_links(self):
+        if (
+            self.opportunity_id
+            and self.opportunity.organization_id != self.organization_id
+        ):
+            raise ValidationError(
+                "Export organization must match its opportunity."
+            )
+        if self.job_id:
+            expected_job_type = (
+                Job.Type.CSV_EXPORT
+                if self.file_format == self.FileFormat.CSV
+                else Job.Type.PDF_GENERATION
+            )
+            if self.job.organization_id != self.organization_id:
+                raise ValidationError(
+                    "Export job must belong to the same organization."
+                )
+            if self.job.job_type != expected_job_type:
+                raise ValidationError(
+                    "Export job type must match its file format."
+                )
+            if (
+                self.job.related_resource_type != "export"
+                or self.job.related_resource_id != str(self.pk)
+            ):
+                raise ValidationError(
+                    "Export job must reference this export."
+                )
+        if self.retry_of_id:
+            if self.retry_of.organization_id != self.organization_id:
+                raise ValidationError(
+                    "Retried export must belong to the same organization."
+                )
+            if self.retry_of.export_type != self.export_type:
+                raise ValidationError(
+                    "Retried export must use the same report type."
+                )
+            if self.retry_of.opportunity_id != self.opportunity_id:
+                raise ValidationError(
+                    "Retried export must keep the same opportunity."
+                )
+
+    def _validate_type_and_format(self):
+        if self.export_type == self.Type.OPPORTUNITY_CSV:
+            if (
+                self.file_format != self.FileFormat.CSV
+                or self.opportunity_id
+            ):
+                raise ValidationError(
+                    "Opportunity CSV exports are workspace scoped CSV files."
+                )
+        elif self.export_type in self.PDF_TYPES:
+            if (
+                self.file_format != self.FileFormat.PDF
+                or not self.opportunity_id
+            ):
+                raise ValidationError(
+                    "PDF reports require an opportunity."
+                )
+        else:
+            raise ValidationError("Select a valid export type.")
+
+    def save(self, *args, **kwargs):
+        self._validate_type_and_format()
+        self._validate_tenant_links()
+        if self._state.adding:
+            if not self.job_id:
+                raise ValidationError(
+                    "New export records require a background job."
+                )
+            if self.status != self.Status.QUEUED:
+                raise ValidationError("New exports must begin queued.")
+            if any(
+                [
+                    self.filename,
+                    self.content_type,
+                    self.size_bytes is not None,
+                    self.sha256,
+                    self.storage_key,
+                    self.safe_error_code,
+                    self.safe_error_message,
+                    self.started_at,
+                    self.completed_at,
+                    self.failed_at,
+                    self.cancelled_at,
+                    self.expires_at,
+                    self.expired_at,
+                    self.last_downloaded_at,
+                    self.approved_by_id,
+                    self.approved_at,
+                ]
+            ):
+                raise ValidationError(
+                    "New exports cannot contain lifecycle or file results."
+                )
+            return super().save(*args, **kwargs)
+
+        original = type(self).objects.get(pk=self.pk)
+        immutable_fields = (
+            "organization_id",
+            "opportunity_id",
+            "retry_of_id",
+            "export_type",
+            "file_format",
+            "requested_by_id",
+            "idempotency_key",
+            "request_fingerprint",
+            "request_snapshot",
+            "report_version",
+            "created_at",
+        )
+        if any(
+            getattr(self, field) != getattr(original, field)
+            for field in immutable_fields
+        ):
+            raise ValidationError(
+                "Export identity and request snapshot are immutable."
+            )
+        if self.job_id != original.job_id and self.job_id is not None:
+            raise ValidationError("An export job cannot be replaced.")
+        if original.approved_at and (
+            self.approved_at != original.approved_at
+            or self.approved_by_id != original.approved_by_id
+        ):
+            raise ValidationError("Export approval is immutable.")
+        if bool(self.approved_at) != bool(self.approved_by_id):
+            raise ValidationError(
+                "Export approval requires an owner and timestamp."
+            )
+        if self.approved_at:
+            try:
+                approver_membership = self.approved_by.membership
+            except Membership.DoesNotExist as exc:
+                raise ValidationError(
+                    "Export approval requires a workspace Owner."
+                ) from exc
+            if (
+                approver_membership.organization_id
+                != self.organization_id
+                or approver_membership.role != Membership.Role.OWNER
+            ):
+                raise ValidationError(
+                    "Export approval requires a workspace Owner."
+                )
+        if self.approved_at and self.status not in {
+            self.Status.COMPLETED,
+            self.Status.EXPIRED,
+        }:
+            raise ValidationError(
+                "Only completed exports can be approved."
+            )
+
+        status_transitions = {
+            self.Status.QUEUED: {
+                self.Status.RUNNING,
+                self.Status.FAILED,
+                self.Status.CANCELLED,
+            },
+            self.Status.RUNNING: {
+                self.Status.QUEUED,
+                self.Status.COMPLETED,
+                self.Status.FAILED,
+                self.Status.CANCELLED,
+            },
+            self.Status.COMPLETED: {self.Status.EXPIRED},
+            self.Status.FAILED: set(),
+            self.Status.CANCELLED: set(),
+            self.Status.EXPIRED: set(),
+        }
+        if (
+            self.status != original.status
+            and self.status not in status_transitions[original.status]
+        ):
+            raise ValidationError("Invalid export status transition.")
+
+        if original.status == self.Status.COMPLETED:
+            immutable_artifact_fields = (
+                "filename",
+                "content_type",
+                "size_bytes",
+                "sha256",
+                "completed_at",
+                "expires_at",
+            )
+            if any(
+                getattr(self, field) != getattr(original, field)
+                for field in immutable_artifact_fields
+            ):
+                raise ValidationError(
+                    "Completed export file metadata is immutable."
+                )
+            if self.status == self.Status.COMPLETED and (
+                self.storage_key != original.storage_key
+            ):
+                raise ValidationError(
+                    "A completed export file cannot be replaced."
+                )
+
+        if self.status == self.Status.COMPLETED and not all(
+            [
+                self.filename,
+                self.content_type,
+                self.size_bytes,
+                self.sha256,
+                self.storage_key,
+                self.completed_at,
+                self.expires_at,
+            ]
+        ):
+            raise ValidationError(
+                "Completed exports require private file metadata."
+            )
+        if self.status == self.Status.FAILED and (
+            not self.failed_at or not self.safe_error_code
+        ):
+            raise ValidationError("Failed exports require a safe error.")
+        if self.status == self.Status.CANCELLED and not self.cancelled_at:
+            raise ValidationError(
+                "Cancelled exports require a cancellation timestamp."
+            )
+        if self.status == self.Status.EXPIRED and (
+            not self.expired_at or self.storage_key
+        ):
+            raise ValidationError(
+                "Expired exports require cleanup and an expiry timestamp."
+            )
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Export records cannot be deleted.")
+
+    def __str__(self):
+        return f"{self.get_export_type_display()} ({self.status})"
 
 
 class ProtectedCollaborationQuerySet(models.QuerySet):

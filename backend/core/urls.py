@@ -9,6 +9,7 @@ from .views import (
     CsrfView,
     DashboardView,
     DocumentViewSet,
+    ExportRecordViewSet,
     FinancialScenarioViewSet,
     ForgotPasswordView,
     InvitationViewSet,
@@ -32,6 +33,7 @@ router = DefaultRouter()
 router.register("ai-analyses", AIAnalysisViewSet, basename="ai-analysis")
 router.register("comments", CommentViewSet, basename="comment")
 router.register("documents", DocumentViewSet, basename="document")
+router.register("exports", ExportRecordViewSet, basename="export")
 router.register("memberships", MembershipViewSet, basename="membership")
 router.register("invitations", InvitationViewSet, basename="invitation")
 router.register("opportunities", OpportunityViewSet, basename="opportunity")

@@ -333,6 +333,60 @@ DOCUMENT_S3_KEY_PREFIX = os.getenv(
     "buildsight-private-documents",
 )
 
+EXPORT_STORAGE_ADAPTER_CLASS = os.getenv(
+    "EXPORT_STORAGE_ADAPTER_CLASS",
+    "core.exports.storage.LocalExportStorageAdapter",
+)
+_export_storage_root = Path(
+    os.getenv(
+        "EXPORT_LOCAL_STORAGE_ROOT",
+        ".private-export-storage",
+    )
+)
+if not _export_storage_root.is_absolute():
+    _export_storage_root = PROJECT_ROOT / _export_storage_root
+EXPORT_LOCAL_STORAGE_ROOT = str(_export_storage_root.resolve())
+EXPORT_RETENTION_DAYS = env_int(
+    "EXPORT_RETENTION_DAYS",
+    30,
+    minimum=1,
+)
+EXPORT_CLEANUP_BATCH_SIZE = env_int(
+    "EXPORT_CLEANUP_BATCH_SIZE",
+    250,
+    minimum=1,
+)
+EXPORT_MAX_CSV_ROWS = env_int(
+    "EXPORT_MAX_CSV_ROWS",
+    10000,
+    minimum=1,
+)
+EXPORT_MAX_SNAPSHOT_BYTES = env_int(
+    "EXPORT_MAX_SNAPSHOT_BYTES",
+    10 * 1024 * 1024,
+    minimum=1000,
+)
+EXPORT_MAX_FILE_BYTES = env_int(
+    "EXPORT_MAX_FILE_BYTES",
+    25 * 1024 * 1024,
+    minimum=1024,
+)
+EXPORT_REPORT_VERSION = os.getenv(
+    "EXPORT_REPORT_VERSION",
+    "paid-beta-report-v1",
+).strip()
+if not EXPORT_REPORT_VERSION:
+    raise ImproperlyConfigured("EXPORT_REPORT_VERSION cannot be empty.")
+# Reserved provider-neutral S3-compatible configuration. The local adapter
+# never reads cloud credentials.
+EXPORT_S3_BUCKET = os.getenv("EXPORT_S3_BUCKET", "")
+EXPORT_S3_REGION = os.getenv("EXPORT_S3_REGION", "")
+EXPORT_S3_ENDPOINT_URL = os.getenv("EXPORT_S3_ENDPOINT_URL", "")
+EXPORT_S3_KEY_PREFIX = os.getenv(
+    "EXPORT_S3_KEY_PREFIX",
+    "buildsight-private-exports",
+)
+
 CELERY_BEAT_SCHEDULE = {
     "cleanup-expired-background-jobs": {
         "task": "core.cleanup_expired_jobs",
@@ -341,6 +395,10 @@ CELERY_BEAT_SCHEDULE = {
     "process-task-reminders": {
         "task": "core.process_task_reminders",
         "schedule": TASK_REMINDER_INTERVAL_SECONDS,
+    },
+    "cleanup-expired-exports": {
+        "task": "core.cleanup_expired_exports",
+        "schedule": 86400,
     },
 }
 

@@ -13,11 +13,11 @@ React interface demonstrates a deal moving through nine stages:
 8. Manage Assets
 9. Reinvest Profits
 
-This branch contains Paid Beta foundation work through Step 8. It combines the
+This branch contains Paid Beta foundation work through Step 9. It combines the
 existing React/Vite interface with Django REST Framework, PostgreSQL,
 approval-gated financial scenarios, a persistent Celery job queue, and
 versioned server-side parcel analysis, private opportunity documents, and
-organization-scoped collaboration and reporting.
+organization-scoped collaboration, reporting, and private exports.
 
 ## Paid Beta foundation status
 
@@ -53,6 +53,12 @@ Included:
   and overdue-task queues, AI allowance usage, and recent opportunity activity
 - Server-side opportunity search, filtering, deterministic sorting, and
   12-record page-number pagination with browser URL persistence
+- Persistent, tenant-isolated opportunity CSV exports that freeze the active
+  Step 8 search, filters, and ordering when requested
+- Background-generated Opportunity Summary, AI Analysis, Acquisition Summary,
+  Approved Financial Scenario, and Project Status PDF reports
+- Explicit Owner approval before completed exports become visible to Viewers,
+  private authorized downloads, bounded retries, and expiring local artifacts
 - Append-only organization audit events
 - PostgreSQL configuration for normal development settings
 - Isolated in-memory SQLite settings for automated backend tests
@@ -66,9 +72,10 @@ Not included or production-ready:
 - A client-selected production AI provider or authoritative zoning/market data
 - The full planned production role matrix or custom roles
 - Stripe Checkout, subscriptions, invoicing, tax, or webhook processing
-- Production object storage, a production malware-scanning provider, storage
-  lifecycle rules, or managed encryption-key integration
-- Production implementations for email, malware-scan, and PDF job types
+- Production object storage for documents or exports, a production
+  malware-scanning provider, reviewed storage lifecycle rules, or managed
+  encryption-key integration
+- Production implementations for email and malware-scan job types
 - Production email delivery
 - Real-time WebSocket, browser-push, SMS, or mobile-app notifications
 - GIS/PostGIS behavior
@@ -100,9 +107,12 @@ Step 4 introduced four placeholder job types:
 
 Step 5 connects the AI job type to the versioned analysis service and local
 fake provider. Step 6 connects malware-scan jobs to private document versions
-and a deterministic development scanner. Transactional email and PDF
-generation remain side-effect-free placeholders. Do not treat their completed
-jobs as evidence that a real email or PDF operation occurred.
+and a deterministic development scanner. Step 9 connects export-owned PDF jobs
+and adds a dedicated CSV export job type. The generic jobs API rejects direct
+PDF and CSV creation; reports must be requested through `/api/exports/`.
+Internal generic PDF jobs retain their side-effect-free compatibility behavior,
+and generic transactional-email jobs remain placeholders. Do not treat a
+placeholder completion as evidence that an email or report was delivered.
 
 ## Paid Beta Step 5 status
 
@@ -242,6 +252,46 @@ snapshot or cursor design is deferred until the Paid Beta requires that
 cross-request concurrency guarantee. PostgreSQL trigram or full-text indexes
 for larger search volumes are also deferred pending measured staging data.
 
+## Paid Beta Step 9 status
+
+Step 9 adds persistent, organization-isolated exports. Owners and Team Members
+can request an Opportunity CSV for the current Step 8 search or one of five
+opportunity PDF reports: Opportunity Summary, AI Analysis, Acquisition
+Summary, Approved Financial Scenario, or Project Status. Viewer accounts
+cannot create, retry, cancel, or approve exports. A Viewer can list and
+download only a completed, unexpired export that an Owner explicitly approved.
+
+An Opportunity CSV freezes the validated search, filters, ordering, columns,
+and matching rows when it is requested. It covers all matching results rather
+than only the visible 12-record browser page. Unsupported filter keys are
+rejected, archived records follow the explicit Step 8 archive filter, and
+user-entered spreadsheet formula prefixes are neutralized. Paid Beta exports
+are limited to the configured row, snapshot, and generated-file limits.
+
+Both CSV and PDF work use the persistent Celery job system. Each request has an
+organization-scoped idempotency key, immutable input snapshot, report version,
+safe lifecycle state, attempt count, and private artifact metadata. Failed,
+cancelled, or expired exports can be retried as a new linked export. Bounded
+automatic retries handle temporary private-storage failures; unsafe or invalid
+snapshots fail without exposing an exception, storage key, or local path.
+
+PDFs are rendered server-side with the pinned ReportLab library and never make
+browser or external-provider requests. Reports identify projected values,
+current Owner-approved projected values, and realized values separately.
+BuildSight AI does not yet store realized project-cost or profit values, so
+reports and CSV files state that those values are not recorded instead of
+inferring them. AI reports retain the independent-verification warning, and
+financial reports treat an approval as current only when the selected approved
+scenario and effective Finance approval still match the saved material digest.
+
+Generated files use the provider-neutral private-storage interface. Local
+development writes random organization-scoped keys beneath the ignored
+`.private-export-storage/` directory. Downloads stream through authenticated
+Django access with integrity verification and private no-store headers; API
+responses never include a storage key or local path. Celery Beat expires
+artifacts in bounded daily batches after the configured retention period while
+preserving the export record and audit history.
+
 ## Development architecture
 
 ```text
@@ -262,15 +312,15 @@ PostgreSQL                 Redis
   | version metadata          v
   |                      Celery worker
   |                           |
-  +---------------------------+----------------------+
-                              |                      |
-                              | analysis adapter     | document scan adapter
-                              v                      v
-                     deterministic fake      deterministic fake scanner
-                              |                      |
-                              v                      v
-                        validated result      private local storage
-                                             (development only)
+  +---------------------------+----------------------+----------------------+
+                              |                      |                      |
+                              | analysis adapter     | document scan adapter| export renderer
+                              v                      v                      v
+                     deterministic fake      deterministic fake scanner   ReportLab
+                              |                      |                      |
+                              v                      v                      v
+                        validated result      private document storage  private export storage
+                                             (development only)        (development only)
 ```
 
 Default local addresses:
@@ -337,6 +387,12 @@ unsafe requests must first obtain a CSRF token and send it as `X-CSRFToken`.
 | `POST` | `/api/documents/{id}/replace/` | Add an immutable replacement version using a file-only multipart body |
 | `POST` | `/api/documents/{id}/archive/` | Archive the complete document lineage without deleting versions |
 | `GET` | `/api/documents/{id}/download/` | Stream one clean version through the authenticated backend |
+| `GET`, `POST` | `/api/exports/` | List authorized export records or request an idempotent CSV/PDF export |
+| `GET` | `/api/exports/{id}/` | Read one authorized export and its persistent job state |
+| `POST` | `/api/exports/{id}/retry/` | Create a linked retry for a failed, cancelled, or expired export |
+| `POST` | `/api/exports/{id}/cancel/` | Safely cancel queued or running export work |
+| `POST` | `/api/exports/{id}/approve/` | Owner-approve a completed export for Viewer access |
+| `GET` | `/api/exports/{id}/download/` | Stream an authorized, completed, unexpired export through Django |
 
 The Owner manages workspace/team settings and all opportunities. Team Members
 can create, edit, archive, and advance opportunities. Owners and Team Members
@@ -349,7 +405,10 @@ upload, replace, and archive documents. Viewers have read-only document
 history and can download only versions the server has marked clean. Owners and
 Team Members can create and update tasks and comments; Viewers can inspect
 them. A comment can be edited only by its original author. Every role can read
-and mark only notifications addressed to its own user account.
+and mark only notifications addressed to its own user account. Owners and Team
+Members can create, retry, cancel, and download workspace exports. Only the
+Owner can approve an export, and Viewers can see or download only approved,
+completed, unexpired exports.
 
 ## Prerequisites
 
@@ -513,8 +572,8 @@ Set-Location backend
 ```
 
 In another PowerShell terminal, start the scheduler that processes task due
-reminders, removes expired terminal job records in bounded batches, and cleans
-expired Celery result payloads:
+reminders, removes expired terminal job records and private export artifacts in
+bounded batches, and cleans expired Celery result payloads:
 
 ```powershell
 Set-Location backend
@@ -640,6 +699,62 @@ Document staging limitations and release gates:
   content headers, tenant isolation, audit completeness, and backup/restore
   before customer files are accepted.
 
+## Local reports and private export storage
+
+The default export adapter writes generated CSV and PDF artifacts beneath
+`.private-export-storage/` at the repository root. The directory is ignored by
+Git and uses the same private path validation and restrictive local file modes
+as document storage. Django and Celery must use the same database, broker,
+export settings, and absolute storage root.
+
+Keep this directory private. Do not mount it as static/media content, expose it
+through Vite or a web server, return its generated keys, or remove artifacts
+manually. Customer downloads must continue through `/api/exports/{id}/download/`
+so Django rechecks workspace membership, Viewer approval, lifecycle state,
+expiry, stored size, and SHA-256 checksum on every request.
+
+The local report path has no third-party account or credentials. ReportLab
+renders PDFs inside the Celery worker, and the local storage adapter writes the
+result to disk. Start Django, Redis, a Celery worker, Celery Beat, and React
+before testing exports. Closing or refreshing React does not interrupt an
+export because both its job and export record are persisted by Django.
+
+Completed artifacts expire after `EXPORT_RETENTION_DAYS`, which defaults to 30
+days. Celery Beat runs `core.cleanup_expired_exports` daily in bounded batches,
+removes the artifact, marks the record expired, and preserves its metadata and
+audit history. An expired, failed, or cancelled export can be retried with a
+new idempotency key; the retry is a new record linked to its source.
+
+`EXPORT_S3_*` values are reserved configuration only. They do not implement
+cloud storage, create a bucket, configure encryption or retention, or grant
+access. A reviewed production adapter must use private object storage and
+deployment-managed identity or secrets.
+
+Export staging limitations and release gates:
+
+- The local filesystem adapter is not shared durable storage and is unsuitable
+  for horizontally scaled Django and Celery processes.
+- The client must select the production object-storage provider, bucket region,
+  encryption/key policy, artifact-retention period, backup/restore policy, and
+  approved corporate report branding before launch.
+- Paid Beta reports contain only data already stored by BuildSight AI. Realized
+  financials, signed acquisition terms, authoritative zoning/title data, and
+  external market verification remain unavailable until separately modeled or
+  integrated.
+- Staging must validate live PostgreSQL, Redis, Celery worker/Beat concurrency,
+  cancellation and retry races, ReportLab fonts and multipage rendering,
+  private cloud storage, large-result memory behavior, integrity failures,
+  expiry cleanup, tenant isolation, and backup/restore.
+- Export history is intentionally preserved but its API list is not yet
+  paginated. Add a cursor/page contract and frontend history navigation before
+  production-scale retention creates large organization histories.
+- Production object cleanup needs idempotent deletion plus reconciliation or a
+  durable outbox so a storage deletion and database/audit transition can recover
+  safely if either side fails.
+- Legal, tax, accounting, accessibility, retention, and customer-disclosure
+  review remain client launch decisions; generated reports are not a substitute
+  for professional approval.
+
 ## Manual Step 7 collaboration review
 
 1. Start PostgreSQL, Redis, Django, the Celery worker, Celery Beat, and React
@@ -687,6 +802,34 @@ Document staging limitations and release gates:
 8. Repeat at desktop, tablet, and mobile widths using only the keyboard for the
    search, filters, clear action, pagination, and opportunity opening.
 
+## Manual Step 9 reports and exports review
+
+1. Start PostgreSQL, Redis, Django, a Celery worker, Celery Beat, and React.
+   Sign in as an Owner and open **Reports & exports**.
+2. Apply several Step 8 search filters and ordering choices, request an
+   Opportunity CSV, and refresh while it runs. Download it after completion and
+   confirm its rows and order match all filtered results, not only the current
+   page.
+3. Open one opportunity and request each of the five PDF types. Confirm queued,
+   running, completed, safe-error, and retry states remain understandable at
+   desktop, tablet, and mobile widths.
+4. Review the PDFs for opportunity identity, as-of timestamp, value-basis
+   labels, AI verification notice, and the explicit statement that realized
+   values are not recorded. Confirm the Approved Financial Scenario report is
+   blocked unless the selected scenario has a current effective Finance
+   approval.
+5. Sign in as a Team Member. Confirm export creation, retry, cancellation, and
+   download work, while approval remains unavailable.
+6. As the Owner, approve one completed export. Sign in as a Viewer and confirm
+   only that approved, completed, unexpired export appears and downloads.
+   Confirm unapproved, pending, failed, cancelled, and expired records remain
+   inaccessible.
+7. Sign in to a second workspace and confirm the first workspace's export IDs,
+   names, statuses, counts, files, and job details cannot be read or changed.
+8. Inspect audit history for creation, completion, approval, download, retry,
+   failure, cancellation, expiry, and blocked-access events. Confirm no storage
+   key or local path appears in the browser or API response.
+
 ## Frontend setup and run
 
 In a second terminal at the repository root:
@@ -722,15 +865,20 @@ tests do not require Redis or a running worker. AI-analysis tests use the
 deterministic fake provider, and document tests use temporary private storage
 with the deterministic fake scanner. Collaboration tests exercise timezone
 validation, tenant isolation, roles, task/comment immutability, notification
-deduplication, due reminders, and simulated email jobs. They never require
-external provider, email, or object-storage credentials and do not modify the
-normal local storage root.
+deduplication, due reminders, and simulated email jobs. Export tests use
+temporary private storage and the local in-process PDF renderer while checking
+search parity, approval visibility, lifecycle safety, integrity, and tenant
+isolation. They never require external provider, email, or object-storage
+credentials and do not modify the normal local storage roots.
 
 PostgreSQL integration validation is a required release gate before production
 launch. The approval migrations, legacy-opportunity reset, row-lock behavior,
 and concurrent submission/decision/advancement paths must be exercised against
 the supported PostgreSQL version in a disposable staging database. Passing the
-SQLite test suite does not satisfy this production launch requirement.
+SQLite test suite does not satisfy this production launch requirement. Live
+Redis/Celery concurrency, ReportLab rendering, private object storage,
+retention cleanup, and download behavior must also be validated together in
+staging.
 
 Windows:
 
@@ -848,6 +996,18 @@ web server.
 | `DOCUMENT_S3_REGION` | Reserved future object-storage region |
 | `DOCUMENT_S3_ENDPOINT_URL` | Reserved future S3-compatible endpoint |
 | `DOCUMENT_S3_KEY_PREFIX` | Reserved future private-object key prefix |
+| `EXPORT_STORAGE_ADAPTER_CLASS` | Reviewed server-side private export-storage adapter |
+| `EXPORT_LOCAL_STORAGE_ROOT` | Ignored development-only private export root |
+| `EXPORT_RETENTION_DAYS` | Days a completed export artifact remains downloadable |
+| `EXPORT_CLEANUP_BATCH_SIZE` | Maximum expired export artifacts processed by one cleanup run |
+| `EXPORT_MAX_CSV_ROWS` | Maximum opportunities frozen into one Paid Beta CSV |
+| `EXPORT_MAX_SNAPSHOT_BYTES` | Maximum immutable CSV/PDF request snapshot size |
+| `EXPORT_MAX_FILE_BYTES` | Maximum generated CSV or PDF artifact size |
+| `EXPORT_REPORT_VERSION` | Report layout and snapshot version saved with each export |
+| `EXPORT_S3_BUCKET` | Reserved future private export bucket name |
+| `EXPORT_S3_REGION` | Reserved future private export-storage region |
+| `EXPORT_S3_ENDPOINT_URL` | Reserved future S3-compatible export endpoint |
+| `EXPORT_S3_KEY_PREFIX` | Reserved future private export-object key prefix |
 | `VITE_API_PROXY_TARGET` | Django target for the Vite development proxy |
 
 Local HTTP requires both cookie-secure flags to be `false`. Production must use
@@ -945,6 +1105,21 @@ not verify PostgreSQL connectivity.
 - Restart Django and Celery after changing document adapters, limits, marker,
   or storage-root settings.
 
+### An export remains queued or cannot be downloaded
+
+- Confirm Django, Celery, and Celery Beat use the same database, broker,
+  `EXPORT_STORAGE_ADAPTER_CLASS`, and `EXPORT_LOCAL_STORAGE_ROOT`.
+- Review the export and related job's safe status, attempt count, and error
+  code. Never expose raw worker exceptions, request snapshots, storage keys, or
+  local paths.
+- A download is intentionally unavailable until generation completes. Viewer
+  downloads additionally require explicit Owner approval.
+- Completed artifacts stop downloading after their saved expiry. Confirm
+  Celery Beat is running the bounded cleanup task and create a linked retry when
+  another artifact is needed.
+- Restart Django and Celery after changing report version, storage, retention,
+  row, snapshot, or file-size settings.
+
 ## Security notes
 
 - `.env` and all `.env.*` files except `.env.example` are ignored by Git.
@@ -965,5 +1140,14 @@ not verify PostgreSQL connectivity.
 - Never expose `.private-document-storage/` through static/media routes or
   return storage locators in API responses. Production document downloads must
   remain authenticated, authorized, private, and clean-only.
+- Never expose `.private-export-storage/` through static/media routes or return
+  export storage locators or immutable request snapshots in API responses.
+  Production downloads must reauthorize the caller and verify the artifact on
+  every request.
+- Keep CSV formula neutralization enabled, render PDF fields as escaped plain
+  text, and do not let report rendering fetch customer-supplied URLs or remote
+  resources.
 - Replace the deterministic scanner and local filesystem adapter before
   accepting customer documents in production.
+- Replace the local export filesystem adapter with reviewed private object
+  storage before customer launch.

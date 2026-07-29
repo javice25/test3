@@ -685,6 +685,161 @@ function serializeDocument(state, document) {
   };
 }
 
+function makeExport(overrides = {}) {
+  const type = overrides.export_type ?? "opportunity_csv";
+  const format =
+    overrides.file_format ?? (type === "opportunity_csv" ? "csv" : "pdf");
+  const status = overrides.status ?? "completed";
+  const active = ["queued", "running"].includes(status);
+  const approved =
+    overrides.is_approved ??
+    Boolean(overrides.approved_at);
+  const expired =
+    overrides.is_expired ??
+    status === "expired";
+  const typeLabel =
+    overrides.export_type_label ??
+    (type === "opportunity_csv"
+      ? "Opportunity CSV"
+      : type
+          .replaceAll("_", " ")
+          .replace(/\b\w/g, (letter) => letter.toUpperCase()));
+  return {
+    id: overrides.id ?? `export-${type}`,
+    export_type: type,
+    export_type_label: typeLabel,
+    file_format: format,
+    status,
+    status_label:
+      overrides.status_label ??
+      status.replaceAll("_", " ").replace(/\b\w/g, (letter) =>
+        letter.toUpperCase()),
+    requester_email:
+      overrides.requester_email ?? USERS.owner.email,
+    opportunity:
+      overrides.opportunity === undefined
+        ? type === "opportunity_csv"
+          ? null
+          : "opportunity-one"
+        : overrides.opportunity,
+    opportunity_name:
+      overrides.opportunity_name ??
+      (type === "opportunity_csv" ? "" : "Watson Street Assemblage"),
+    filename:
+      overrides.filename ??
+      `${type.replaceAll("_", "-")}.${format}`,
+    size_bytes:
+      overrides.size_bytes ??
+      (status === "completed" && !expired ? 24576 : 0),
+    filter_snapshot: overrides.filter_snapshot ?? {},
+    safe_error_code:
+      overrides.safe_error_code ??
+      (status === "failed" ? "export_generation_failed" : ""),
+    safe_error_message:
+      overrides.safe_error_message ??
+      (status === "failed"
+        ? "The report generator was temporarily unavailable."
+        : ""),
+    idempotency_key:
+      overrides.idempotency_key ?? `idempotency-${type}`,
+    source_export: overrides.source_export ?? null,
+    is_approved: approved,
+    approved_at:
+      overrides.approved_at ?? (approved ? LATER : null),
+    approved_by_email:
+      overrides.approved_by_email ??
+      (approved ? USERS.owner.email : ""),
+    is_expired: expired,
+    created_at: overrides.created_at ?? NOW,
+    updated_at: overrides.updated_at ?? LATER,
+    started_at:
+      overrides.started_at ??
+      (status === "queued" ? null : NOW),
+    completed_at:
+      overrides.completed_at ??
+      (status === "completed" ? LATER : null),
+    failed_at:
+      overrides.failed_at ??
+      (status === "failed" ? LATER : null),
+    cancelled_at:
+      overrides.cancelled_at ??
+      (status === "cancelled" ? LATER : null),
+    expires_at:
+      overrides.expires_at ??
+      (status === "completed" && !expired
+        ? "2026-08-26T21:00:00Z"
+        : null),
+    job: {
+      id: overrides.job?.id ?? `job-${overrides.id ?? type}`,
+      status:
+        overrides.job?.status ??
+        (status === "expired" ? "completed" : status),
+      progress:
+        overrides.job?.progress ??
+        (status === "queued"
+          ? 0
+          : status === "running"
+            ? 55
+            : status === "completed" || status === "expired"
+              ? 100
+              : 60),
+      attempts: overrides.job?.attempts ?? 1,
+      safe_error_code:
+        overrides.job?.safe_error_code ??
+        overrides.safe_error_code ??
+        "",
+      safe_error_message:
+        overrides.job?.safe_error_message ??
+        overrides.safe_error_message ??
+        "",
+      started_at:
+        overrides.job?.started_at ??
+        (status === "queued" ? null : NOW),
+      completed_at:
+        overrides.job?.completed_at ??
+        (status === "completed" || status === "expired" ? LATER : null),
+    },
+    allowed_actions: overrides.allowed_actions ?? [],
+  };
+}
+
+function exportAllowedActions(state, savedExport) {
+  if (
+    savedExport.status === "completed" &&
+    !savedExport.is_expired
+  ) {
+    if (state.role === "viewer") {
+      return savedExport.is_approved ? ["download"] : [];
+    }
+    return [
+      "download",
+      ...(state.role === "owner" && !savedExport.is_approved
+        ? ["approve"]
+        : []),
+    ];
+  }
+  if (state.role === "viewer") return [];
+  if (["queued", "running"].includes(savedExport.status)) {
+    return ["cancel"];
+  }
+  if (
+    ["failed", "cancelled", "expired"].includes(savedExport.status) ||
+    savedExport.is_expired
+  ) {
+    return ["retry"];
+  }
+  return [];
+}
+
+function serializeExport(state, savedExport, extra = {}) {
+  return {
+    ...savedExport,
+    job: { ...savedExport.job },
+    allowed_actions: exportAllowedActions(state, savedExport),
+    ...extra,
+  };
+}
+
 function makeTask(overrides = {}) {
   const status = overrides.status ?? "open";
   const priority = overrides.priority ?? "normal";
@@ -1158,6 +1313,9 @@ async function installApiMock(page, options = {}) {
     documents: (options.documents ?? []).map((item) =>
       makeDocument(item),
     ),
+    exports: (options.exports ?? []).map((item) =>
+      makeExport(item),
+    ),
     memberships: (options.memberships ?? MEMBERSHIPS).map(
       (membership) => ({
         ...membership,
@@ -1208,6 +1366,21 @@ async function installApiMock(page, options = {}) {
     ),
     nextDocumentUpload: options.nextDocumentUpload ?? null,
     nextDocumentReplace: options.nextDocumentReplace ?? null,
+    exportPollPlans: Object.fromEntries(
+      Object.entries(options.exportPollPlans ?? {}).map(
+        ([id, values]) => [id, [...values]],
+      ),
+    ),
+    nextExportCreate: options.nextExportCreate ?? null,
+    nextExportRetry: options.nextExportRetry ?? null,
+    abortNextExportCreateAfterCommit:
+      options.abortNextExportCreateAfterCommit ?? false,
+    abortNextExportRetryAfterCommit:
+      options.abortNextExportRetryAfterCommit ?? false,
+    exportListErrorStatus: options.exportListErrorStatus ?? 0,
+    exportCreateErrorStatus: options.exportCreateErrorStatus ?? 0,
+    exportDownloadErrorStatus:
+      options.exportDownloadErrorStatus ?? 0,
     calls: [],
   };
 
@@ -1695,6 +1868,325 @@ async function installApiMock(page, options = {}) {
       return notification
         ? fulfillJson(route, notification)
         : fulfillJson(route, { detail: "Not found." }, 404);
+    }
+
+    if (path === "/api/exports/" && method === "GET") {
+      if (state.exportListErrorStatus) {
+        return fulfillJson(
+          route,
+          { detail: "Saved exports could not be loaded." },
+          state.exportListErrorStatus,
+        );
+      }
+      const opportunityId = url.searchParams.get("opportunity");
+      const exportType = url.searchParams.get("export_type");
+      const matching = state.exports
+        .filter(
+          (savedExport) =>
+            (!opportunityId ||
+              savedExport.opportunity === opportunityId) &&
+            (!exportType ||
+              savedExport.export_type === exportType) &&
+            (state.role !== "viewer" ||
+              (savedExport.status === "completed" &&
+                savedExport.is_approved &&
+                !savedExport.is_expired)),
+        )
+        .sort((left, right) =>
+          right.created_at.localeCompare(left.created_at),
+        )
+        .map((savedExport) => serializeExport(state, savedExport));
+      return fulfillJson(route, matching);
+    }
+
+    if (path === "/api/exports/" && method === "POST") {
+      if (state.role === "viewer") {
+        return fulfillJson(
+          route,
+          { detail: "Viewer accounts cannot create exports." },
+          403,
+        );
+      }
+      if (state.exportCreateErrorStatus) {
+        return fulfillJson(
+          route,
+          { detail: "The export request could not be created." },
+          state.exportCreateErrorStatus,
+        );
+      }
+      const duplicate = state.exports.find(
+        (savedExport) =>
+          savedExport.idempotency_key === body.idempotency_key,
+      );
+      if (duplicate) {
+        return fulfillJson(
+          route,
+          serializeExport(state, duplicate, {
+            idempotent_replay: true,
+          }),
+        );
+      }
+      const type = body.export_type;
+      const pdfTypes = new Set([
+        "opportunity_summary",
+        "ai_analysis",
+        "acquisition_summary",
+        "approved_financial_scenario",
+        "project_status",
+      ]);
+      if (
+        type !== "opportunity_csv" &&
+        !pdfTypes.has(type)
+      ) {
+        return fulfillJson(
+          route,
+          { export_type: ["Select a supported export type."] },
+          400,
+        );
+      }
+      const opportunity = body.opportunity
+        ? state.opportunities.find(
+            (item) => item.id === body.opportunity,
+          )
+        : null;
+      if (type !== "opportunity_csv" && !opportunity) {
+        return fulfillJson(
+          route,
+          { opportunity: ["Select a valid opportunity."] },
+          400,
+        );
+      }
+      const created = makeExport({
+        id: `export-${state.exports.length + 1}`,
+        export_type: type,
+        opportunity: opportunity?.id ?? null,
+        opportunity_name: opportunity?.name ?? "",
+        requester_email: state.user.email,
+        status: "queued",
+        completed_at: null,
+        expires_at: null,
+        size_bytes: 0,
+        filter_snapshot:
+          body.filters && typeof body.filters === "object"
+            ? body.filters
+            : {},
+        idempotency_key: body.idempotency_key,
+        is_approved: false,
+        approved_at: null,
+        ...(state.nextExportCreate || {}),
+      });
+      state.nextExportCreate = null;
+      state.exports.push(created);
+      if (state.abortNextExportCreateAfterCommit) {
+        state.abortNextExportCreateAfterCommit = false;
+        return route.abort("failed");
+      }
+      return fulfillJson(
+        route,
+        serializeExport(state, created, {
+          idempotent_replay: false,
+        }),
+        201,
+      );
+    }
+
+    const exportActionMatch = path.match(
+      /^\/api\/exports\/([^/]+)\/(approve|retry|cancel|download)\/$/,
+    );
+    if (exportActionMatch) {
+      const [, exportId, action] = exportActionMatch;
+      const index = state.exports.findIndex(
+        (item) => item.id === exportId,
+      );
+      if (index < 0) {
+        return fulfillJson(route, { detail: "Not found." }, 404);
+      }
+      const savedExport = state.exports[index];
+
+      if (action === "download" && method === "GET") {
+        if (state.exportDownloadErrorStatus) {
+          return fulfillJson(
+            route,
+            { detail: "The private export is temporarily unavailable." },
+            state.exportDownloadErrorStatus,
+          );
+        }
+        if (
+          !exportAllowedActions(state, savedExport).includes(
+            "download",
+          )
+        ) {
+          return fulfillJson(
+            route,
+            {
+              detail:
+                "This export is not available for authorized download.",
+            },
+            403,
+          );
+        }
+        return route.fulfill({
+          status: 200,
+          headers: {
+            "Content-Type":
+              savedExport.file_format === "csv"
+                ? "text/csv"
+                : "application/pdf",
+            "Content-Disposition": `attachment; filename="${savedExport.filename}"`,
+          },
+          body:
+            savedExport.file_format === "csv"
+              ? "opportunity_code,opportunity_name\nBS-ONE,Watson Street Assemblage\n"
+              : "%PDF-1.7\nBuildSight report fixture\n%%EOF",
+        });
+      }
+
+      if (method !== "POST") {
+        return fulfillJson(
+          route,
+          { detail: "Method not allowed." },
+          405,
+        );
+      }
+      if (
+        !exportAllowedActions(state, savedExport).includes(action)
+      ) {
+        return fulfillJson(
+          route,
+          { detail: "This export action is not allowed." },
+          403,
+        );
+      }
+
+      if (action === "approve") {
+        savedExport.is_approved = true;
+        savedExport.approved_at = LATER;
+        savedExport.approved_by_email = state.user.email;
+        savedExport.updated_at = LATER;
+        return fulfillJson(
+          route,
+          serializeExport(state, savedExport),
+        );
+      }
+
+      if (action === "cancel") {
+        state.exports[index] = makeExport({
+          ...savedExport,
+          status: "cancelled",
+          status_label: "Cancelled",
+          cancelled_at: LATER,
+          completed_at: null,
+          size_bytes: 0,
+          is_approved: false,
+          approved_at: null,
+          job: {
+            ...savedExport.job,
+            status: "cancelled",
+            progress: savedExport.job.progress,
+          },
+        });
+        return fulfillJson(
+          route,
+          serializeExport(state, state.exports[index]),
+        );
+      }
+
+      const duplicateRetry = state.exports.find(
+        (item) => item.idempotency_key === body.idempotency_key,
+      );
+      if (duplicateRetry) {
+        return fulfillJson(
+          route,
+          serializeExport(state, duplicateRetry, {
+            idempotent_replay: true,
+          }),
+        );
+      }
+      const retried = makeExport({
+        id: `export-${state.exports.length + 1}`,
+        export_type: savedExport.export_type,
+        opportunity: savedExport.opportunity,
+        opportunity_name: savedExport.opportunity_name,
+        requester_email: state.user.email,
+        status: "queued",
+        completed_at: null,
+        expires_at: null,
+        size_bytes: 0,
+        source_export: savedExport.id,
+        filter_snapshot: { ...savedExport.filter_snapshot },
+        idempotency_key: body.idempotency_key,
+        is_approved: false,
+        approved_at: null,
+        ...(state.nextExportRetry || {}),
+      });
+      state.nextExportRetry = null;
+      state.exports.push(retried);
+      if (state.abortNextExportRetryAfterCommit) {
+        state.abortNextExportRetryAfterCommit = false;
+        return route.abort("failed");
+      }
+      return fulfillJson(
+        route,
+        serializeExport(state, retried, {
+          idempotent_replay: false,
+        }),
+        201,
+      );
+    }
+
+    const exportDetailMatch = path.match(
+      /^\/api\/exports\/([^/]+)\/$/,
+    );
+    if (exportDetailMatch && method === "GET") {
+      const index = state.exports.findIndex(
+        (item) => item.id === exportDetailMatch[1],
+      );
+      if (index < 0) {
+        return fulfillJson(route, { detail: "Not found." }, 404);
+      }
+      const plan = state.exportPollPlans[state.exports[index].id];
+      if (plan?.length) {
+        const transition = plan.shift();
+        if (transition.error_status) {
+          return fulfillJson(
+            route,
+            {
+              detail:
+                transition.detail ||
+                "The export status could not be refreshed.",
+            },
+            transition.error_status,
+          );
+        }
+        const prior = state.exports[index];
+        state.exports[index] = makeExport({
+          ...prior,
+          ...transition,
+          id: prior.id,
+          export_type: prior.export_type,
+          opportunity: prior.opportunity,
+          opportunity_name: prior.opportunity_name,
+          filter_snapshot: { ...prior.filter_snapshot },
+          idempotency_key: prior.idempotency_key,
+          job: {
+            ...prior.job,
+            ...(transition.job || {}),
+          },
+        });
+      }
+      const savedExport = state.exports[index];
+      if (
+        state.role === "viewer" &&
+        (!savedExport.is_approved ||
+          savedExport.status !== "completed" ||
+          savedExport.is_expired)
+      ) {
+        return fulfillJson(route, { detail: "Not found." }, 404);
+      }
+      return fulfillJson(
+        route,
+        serializeExport(state, savedExport),
+      );
     }
 
     if (path === "/api/documents/" && method === "GET") {
@@ -2644,6 +3136,24 @@ async function openDocuments(page) {
   ).toBeVisible();
 }
 
+async function openDashboardExports(page) {
+  await page
+    .getByRole("button", { name: "Reports & exports" })
+    .click();
+  await expect(
+    page.getByRole("dialog", { name: "Reports & exports" }),
+  ).toBeVisible();
+}
+
+async function openOpportunityReports(page) {
+  await page
+    .getByRole("button", { name: "Open opportunity reports" })
+    .click();
+  await expect(
+    page.getByRole("dialog", { name: "Reports & exports" }),
+  ).toBeVisible();
+}
+
 async function openCollaboration(page) {
   await page
     .getByRole("button", { name: "Open opportunity collaboration" })
@@ -2698,6 +3208,14 @@ function documentCalls(state, action = "") {
     (call) =>
       call.path.startsWith("/api/documents/") &&
       (!action || call.path.endsWith(`/${action}/`)),
+  );
+}
+
+function exportCalls(state, action = "") {
+  return state.calls.filter(
+    (call) =>
+      call.path.startsWith("/api/exports/") &&
+      (!action || call.path.includes(`/${action}/`)),
   );
 }
 
@@ -6069,6 +6587,773 @@ test("collaboration drawer and notifications fit mobile and tablet layouts", asy
   expect(dimensions.documentWidth).toBeLessThanOrEqual(
     dimensions.viewport + 1,
   );
+  await expectNoBrokenValues(page);
+  expect(browserErrors).toEqual([]);
+});
+
+test("filtered opportunity CSV freezes the committed URL query, polls, approves, downloads, and persists", async ({
+  page,
+}) => {
+  const browserErrors = watchBrowserErrors(page);
+  const state = await installApiMock(page, {
+    opportunities: [
+      {
+        id: "river-export",
+        name: "River Export Parcel",
+        current_stage: 4,
+        selected_strategy: "rent",
+        approval_state: "requested",
+        owner: "membership-owner",
+        assigned_members: ["membership-team"],
+        created_at: "2026-07-15T12:00:00Z",
+        target_date: "2027-03-15",
+        parcel: { state: "SC", county: "York" },
+      },
+    ],
+    exportPollPlans: {
+      "export-1": [
+        {
+          status: "running",
+          status_label: "Running",
+          job: { status: "running", progress: 48, attempts: 1 },
+        },
+        {
+          status: "completed",
+          status_label: "Completed",
+          size_bytes: 4096,
+          completed_at: LATER,
+          expires_at: "2026-08-26T21:00:00Z",
+          job: { status: "completed", progress: 100, attempts: 1 },
+        },
+      ],
+    },
+  });
+
+  await page.goto(
+    "/?q=River&stage=4&status=active&strategy=rent&state=SC&county=York&owner=membership-owner&assigned=membership-team&approval_state=requested&created_from=2026-07-01&created_to=2026-07-31&target_from=2027-01-01&target_to=2027-12-31&archive_state=all&ordering=-asking_price&page=2",
+  );
+  await expect(page.getByText("River Export Parcel")).toBeVisible();
+  await openDashboardExports(page);
+  await expect(
+    page.getByText(/1 matching opportunity across every result page/i),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Create opportunity CSV" })
+    .click();
+
+  await expect
+    .poll(
+      () =>
+        exportCalls(state).some(
+          (call) =>
+            call.method === "POST" && call.path === "/api/exports/",
+        ),
+    )
+    .toBe(true);
+  const createdCall = exportCalls(state).find(
+    (call) =>
+      call.method === "POST" && call.path === "/api/exports/",
+  );
+  expect(createdCall?.body.export_type).toBe("opportunity_csv");
+  expect(createdCall?.body.opportunity).toBeUndefined();
+  expect(createdCall?.body.filters).toEqual({
+    q: "River",
+    stage: "4",
+    status: "active",
+    strategy: "rent",
+    state: "SC",
+    county: "York",
+    owner: "membership-owner",
+    assigned: "membership-team",
+    approval_state: "requested",
+    created_from: "2026-07-01",
+    created_to: "2026-07-31",
+    target_from: "2027-01-01",
+    target_to: "2027-12-31",
+    archive_state: "all",
+    ordering: "-asking_price",
+  });
+  expect(createdCall?.body.filters.page).toBeUndefined();
+
+  const card = page.getByTestId("export-export-1");
+  await expect(
+    card.getByRole("button", { name: "Download CSV" }),
+  ).toBeVisible({ timeout: 6000 });
+  await expect(card).toContainText("Owner approval is still required");
+  await card
+    .getByRole("button", { name: "Approve for Viewers" })
+    .click();
+  await expect(card).toContainText("Approved for Viewer access");
+
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    card.getByRole("button", { name: "Download CSV" }).click(),
+  ]);
+  expect(download.suggestedFilename()).toBe("opportunity-csv.csv");
+  expect(exportCalls(state, "approve")).toHaveLength(1);
+  expect(exportCalls(state, "download")).toHaveLength(1);
+
+  await page
+    .getByRole("button", { name: "Close reports and exports" })
+    .click();
+  await page.reload();
+  await openDashboardExports(page);
+  await expect(page.getByTestId("export-export-1")).toContainText(
+    "Approved for Viewer access",
+  );
+  expect(
+    exportCalls(state).filter(
+      (call) =>
+        call.method === "POST" && call.path === "/api/exports/",
+    ),
+  ).toHaveLength(1);
+  await expectNoBrokenValues(page);
+  expect(browserErrors).toEqual([]);
+});
+
+test("all five opportunity PDF report types use the saved opportunity scope", async ({
+  page,
+}) => {
+  const state = await installApiMock(page, {
+    opportunities: [{ current_stage: 6 }],
+  });
+  await openOnlyOpportunity(page);
+  await openOpportunityReports(page);
+
+  const reportTypes = [
+    ["opportunity_summary", "Opportunity summary"],
+    ["ai_analysis", "AI analysis"],
+    ["acquisition_summary", "Acquisition summary"],
+    ["approved_financial_scenario", "Approved financial scenario"],
+    ["project_status", "Project status"],
+  ];
+  for (const [value, label] of reportTypes) {
+    state.nextExportCreate = {
+      status: "completed",
+      status_label: "Completed",
+      completed_at: LATER,
+      expires_at: "2026-08-26T21:00:00Z",
+      size_bytes: 8192,
+      job: { status: "completed", progress: 100, attempts: 1 },
+    };
+    await page.getByLabel("Report type").selectOption(value);
+    await page
+      .getByRole("button", { name: `Create ${label} PDF` })
+      .click();
+    await expect
+      .poll(
+        () =>
+          exportCalls(state).filter(
+            (call) =>
+              call.method === "POST" &&
+              call.path === "/api/exports/",
+          ).length,
+      )
+      .toBe(reportTypes.findIndex((item) => item[0] === value) + 1);
+  }
+
+  const createBodies = exportCalls(state)
+    .filter(
+      (call) =>
+        call.method === "POST" && call.path === "/api/exports/",
+    )
+    .map((call) => call.body);
+  expect(createBodies.map((body) => body.export_type)).toEqual(
+    reportTypes.map(([value]) => value),
+  );
+  expect(createBodies.every((body) => body.opportunity === "opportunity-one"))
+    .toBe(true);
+  expect(createBodies.every((body) => body.filters === undefined)).toBe(true);
+  await expect(
+    page.getByRole("button", { name: "Approve for Viewers" }),
+  ).toHaveCount(5);
+});
+
+test("a lost create response reuses the same idempotency key and export", async ({
+  page,
+}) => {
+  const state = await installApiMock(page, {
+    opportunities: [{ name: "Duplicate-safe Parcel" }],
+    abortNextExportCreateAfterCommit: true,
+  });
+  await page.goto("/");
+  await openDashboardExports(page);
+  await page
+    .getByRole("button", { name: "Create opportunity CSV" })
+    .click();
+  await expect(
+    page.getByText(
+      "BuildSight could not reach the server. Check your connection and try again.",
+    ),
+  ).toBeVisible();
+  expect(state.exports).toHaveLength(1);
+
+  await page
+    .getByRole("button", { name: "Create opportunity CSV" })
+    .click();
+  await expect(
+    page.getByText(
+      "The server reused the existing idempotent export request; no duplicate record was created.",
+    ),
+  ).toBeVisible();
+  await expect(
+    page.getByTestId("export-export-1"),
+  ).toHaveCount(1);
+  expect(state.exports).toHaveLength(1);
+  const creates = exportCalls(state).filter(
+      (call) =>
+        call.method === "POST" && call.path === "/api/exports/",
+    );
+  expect(creates).toHaveLength(2);
+  expect(creates[0].body.idempotency_key).toBe(
+    creates[1].body.idempotency_key,
+  );
+});
+
+test("a lost retry response reuses the same key and linked retry", async ({
+  page,
+}) => {
+  const state = await installApiMock(page, {
+    opportunities: [{ name: "Duplicate-safe Retry Parcel" }],
+    exports: [
+      {
+        id: "retry-source-export",
+        export_type: "opportunity_csv",
+        status: "failed",
+      },
+    ],
+    abortNextExportRetryAfterCommit: true,
+  });
+  await page.goto("/");
+  await openDashboardExports(page);
+  const source = page.getByTestId("export-retry-source-export");
+  await source.getByRole("button", { name: "Retry" }).click();
+  await expect(
+    page.getByText(
+      "BuildSight could not reach the server. Check your connection and try again.",
+    ),
+  ).toBeVisible();
+  expect(state.exports).toHaveLength(2);
+
+  await source.getByRole("button", { name: "Retry" }).click();
+  await expect(
+    page.getByText(
+      "The server reused the existing idempotent export request; no duplicate record was created.",
+    ),
+  ).toBeVisible();
+  expect(state.exports).toHaveLength(2);
+  const retries = exportCalls(state).filter(
+    (call) =>
+      call.method === "POST" &&
+      call.path === "/api/exports/retry-source-export/retry/",
+  );
+  expect(retries).toHaveLength(2);
+  expect(retries[0].body.idempotency_key).toBe(
+    retries[1].body.idempotency_key,
+  );
+});
+
+test("Viewer receives only approved unexpired exports and can only download them", async ({
+  page,
+}) => {
+  const browserErrors = watchBrowserErrors(page);
+  const state = await installApiMock(page, {
+    role: "viewer",
+    opportunities: [{ current_stage: 4 }],
+    exports: [
+      {
+        id: "viewer-approved-report",
+        export_type: "approved_financial_scenario",
+        opportunity: "opportunity-one",
+        opportunity_name: "Watson Street Assemblage",
+        status: "completed",
+        is_approved: true,
+        approved_at: LATER,
+        filename: "approved-financial-scenario.pdf",
+      },
+      {
+        id: "viewer-unapproved-report",
+        export_type: "project_status",
+        opportunity: "opportunity-one",
+        status: "completed",
+        is_approved: false,
+        approved_at: null,
+      },
+      {
+        id: "viewer-expired-report",
+        export_type: "opportunity_summary",
+        opportunity: "opportunity-one",
+        status: "expired",
+        is_approved: true,
+        is_expired: true,
+      },
+    ],
+  });
+  await openOnlyOpportunity(page);
+  await openOpportunityReports(page);
+
+  await expect(
+    page.getByTestId("export-viewer-approved-report"),
+  ).toBeVisible();
+  await expect(
+    page.getByTestId("export-viewer-unapproved-report"),
+  ).toHaveCount(0);
+  await expect(
+    page.getByTestId("export-viewer-expired-report"),
+  ).toHaveCount(0);
+  await expect(page.getByLabel("Report type")).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: /Create .* PDF/ }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Approve for Viewers" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Retry export" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Cancel export" }),
+  ).toHaveCount(0);
+
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: "Download PDF" }).click(),
+  ]);
+  expect(download.suggestedFilename()).toBe(
+    "approved-financial-scenario.pdf",
+  );
+  expect(
+    state.calls.filter((call) => call.method !== "GET"),
+  ).toHaveLength(0);
+  expect(browserErrors).toEqual([]);
+});
+
+test("Team Member can create and download but cannot approve completed exports", async ({
+  page,
+}) => {
+  const state = await installApiMock(page, {
+    role: "team_member",
+    opportunities: [{ current_stage: 3 }],
+    exports: [
+      {
+        id: "team-report",
+        export_type: "acquisition_summary",
+        opportunity: "opportunity-one",
+        status: "completed",
+        is_approved: false,
+        approved_at: null,
+      },
+    ],
+  });
+  await openOnlyOpportunity(page);
+  await openOpportunityReports(page);
+  await expect(page.getByLabel("Report type")).toBeVisible();
+  await expect(
+    page.getByRole("button", {
+      name: "Create Opportunity summary PDF",
+    }),
+  ).toBeVisible();
+  await expect(
+    page.getByTestId("export-team-report").getByRole("button", {
+      name: "Download PDF",
+    }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Approve for Viewers" }),
+  ).toHaveCount(0);
+  expect(exportCalls(state, "approve")).toHaveLength(0);
+});
+
+test("failed, cancelled, expired, and running export controls preserve history safely", async ({
+  page,
+}) => {
+  const browserErrors = watchBrowserErrors(page);
+  const state = await installApiMock(page, {
+    opportunities: [{ current_stage: 7 }],
+    exports: [
+      {
+        id: "failed-report",
+        export_type: "project_status",
+        opportunity: "opportunity-one",
+        status: "failed",
+        safe_error_code: "pdf_renderer_unavailable",
+        safe_error_message: "The PDF renderer is temporarily unavailable.",
+      },
+      {
+        id: "cancelled-report",
+        export_type: "opportunity_summary",
+        opportunity: "opportunity-one",
+        status: "cancelled",
+      },
+      {
+        id: "expired-report",
+        export_type: "ai_analysis",
+        opportunity: "opportunity-one",
+        status: "expired",
+        is_expired: true,
+        is_approved: true,
+      },
+      {
+        id: "running-report",
+        export_type: "acquisition_summary",
+        opportunity: "opportunity-one",
+        status: "running",
+        job: { status: "running", progress: 62, attempts: 2 },
+      },
+    ],
+  });
+  await openOnlyOpportunity(page);
+  await openOpportunityReports(page);
+
+  const failed = page.getByTestId("export-failed-report");
+  await expect(failed).toContainText("The PDF renderer is temporarily unavailable.");
+  await expect(failed).toContainText("pdf_renderer_unavailable");
+  await expect(page.getByTestId("export-cancelled-report")).toContainText(
+    "Generation was cancelled safely",
+  );
+  await expect(page.getByTestId("export-expired-report")).toContainText(
+    "Private download expired",
+  );
+  await expect(
+    page
+      .getByTestId("export-running-report")
+      .getByRole("progressbar", {
+        name: "Acquisition Summary generation progress",
+      }),
+  ).toHaveAttribute("aria-valuenow", "62");
+
+  state.nextExportRetry = {
+    status: "completed",
+    status_label: "Completed",
+    completed_at: LATER,
+    expires_at: "2026-08-26T21:00:00Z",
+    size_bytes: 12345,
+    job: { status: "completed", progress: 100, attempts: 1 },
+  };
+  await failed.getByRole("button", { name: "Retry export" }).click();
+  await expect(page.getByTestId("export-export-5")).toContainText(
+    "Private file ready",
+  );
+  await expect(page.getByTestId("export-export-5")).toContainText(
+    "Retry of failed-r",
+  );
+  await page
+    .getByTestId("export-running-report")
+    .getByRole("button", { name: "Cancel export" })
+    .click();
+  await expect(page.getByTestId("export-running-report")).toContainText(
+    "Generation was cancelled safely",
+  );
+  await expect(
+    page.getByTestId("export-expired-report").getByRole("button", {
+      name: /Download/,
+    }),
+  ).toHaveCount(0);
+  expect(exportCalls(state, "retry")).toHaveLength(1);
+  expect(exportCalls(state, "cancel")).toHaveLength(1);
+  await expectNoBrokenValues(page);
+  expect(browserErrors).toEqual([]);
+});
+
+test("running export survives refresh and resumes polling without a duplicate creation", async ({
+  page,
+}) => {
+  const state = await installApiMock(page, {
+    opportunities: [{ current_stage: 5 }],
+    exports: [
+      {
+        id: "persistent-report",
+        export_type: "project_status",
+        opportunity: "opportunity-one",
+        status: "running",
+        job: { status: "running", progress: 35, attempts: 1 },
+      },
+    ],
+    exportPollPlans: {
+      "persistent-report": [
+        {
+          status: "running",
+          job: { status: "running", progress: 70, attempts: 1 },
+        },
+        {
+          status: "completed",
+          completed_at: LATER,
+          expires_at: "2026-08-26T21:00:00Z",
+          size_bytes: 5000,
+          job: { status: "completed", progress: 100, attempts: 1 },
+        },
+      ],
+    },
+  });
+  await openOnlyOpportunity(page);
+  await openOpportunityReports(page);
+  await expect(page.getByTestId("export-persistent-report")).toContainText(
+    "Running",
+  );
+  await page.reload();
+  await page.getByRole("button", { name: "Open" }).click();
+  await openOpportunityReports(page);
+  await expect(
+    page
+      .getByTestId("export-persistent-report")
+      .getByRole("button", { name: "Download PDF" }),
+  ).toBeVisible({ timeout: 6000 });
+  expect(
+    exportCalls(state).filter(
+      (call) =>
+        call.method === "POST" && call.path === "/api/exports/",
+    ),
+  ).toHaveLength(0);
+});
+
+test("export polling pauses on a terminal read error and recovers on request", async ({
+  page,
+}) => {
+  const browserErrors = watchBrowserErrors(page);
+  await installApiMock(page, {
+    opportunities: [{ current_stage: 5 }],
+    exports: [
+      {
+        id: "poll-recovery-report",
+        export_type: "project_status",
+        opportunity: "opportunity-one",
+        status: "running",
+        job: { status: "running", progress: 45, attempts: 1 },
+      },
+    ],
+    exportPollPlans: {
+      "poll-recovery-report": [
+        {
+          error_status: 404,
+          detail: "The export status is no longer available.",
+        },
+        {
+          status: "completed",
+          completed_at: LATER,
+          expires_at: "2026-08-26T21:00:00Z",
+          size_bytes: 6400,
+          job: { status: "completed", progress: 100, attempts: 1 },
+        },
+      ],
+    },
+  });
+  await openOnlyOpportunity(page);
+  await openOpportunityReports(page);
+
+  await expect(
+    page.getByText("The export status is no longer available."),
+  ).toBeVisible({ timeout: 5000 });
+  const refresh = page.getByRole("button", {
+    name: "Refresh export status",
+  });
+  await expect(refresh).toBeVisible();
+  await refresh.click();
+
+  await expect(
+    page
+      .getByTestId("export-poll-recovery-report")
+      .getByRole("button", { name: "Download PDF" }),
+  ).toBeVisible({ timeout: 5000 });
+  await expect(
+    page.getByText("The export status is no longer available."),
+  ).toHaveCount(0);
+  expect(
+    browserErrors.filter(
+      (message) => !message.includes("404 (Not Found)"),
+    ),
+  ).toEqual([]);
+});
+
+test("one failed export poll does not pause another active export", async ({
+  page,
+}) => {
+  const browserErrors = watchBrowserErrors(page);
+  await installApiMock(page, {
+    opportunities: [{ current_stage: 5 }],
+    exports: [
+      {
+        id: "poll-isolated-failure",
+        export_type: "project_status",
+        opportunity: "opportunity-one",
+        status: "running",
+        job: { status: "running", progress: 25, attempts: 1 },
+      },
+      {
+        id: "poll-isolated-success",
+        export_type: "opportunity_summary",
+        opportunity: "opportunity-one",
+        status: "running",
+        job: { status: "running", progress: 60, attempts: 1 },
+      },
+    ],
+    exportPollPlans: {
+      "poll-isolated-failure": [
+        {
+          error_status: 404,
+          detail: "One export status is no longer available.",
+        },
+      ],
+      "poll-isolated-success": [
+        {
+          status: "completed",
+          completed_at: LATER,
+          expires_at: "2026-08-26T21:00:00Z",
+          size_bytes: 7200,
+          job: { status: "completed", progress: 100, attempts: 1 },
+        },
+      ],
+    },
+  });
+  await openOnlyOpportunity(page);
+  await openOpportunityReports(page);
+
+  await expect(
+    page.getByText("One export status is no longer available."),
+  ).toBeVisible({ timeout: 5000 });
+  await expect(
+    page
+      .getByTestId("export-poll-isolated-success")
+      .getByRole("button", { name: "Download PDF" }),
+  ).toBeVisible({ timeout: 5000 });
+  await expect(
+    page
+      .getByTestId("export-poll-isolated-failure")
+      .getByText("Running"),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Refresh export status" }),
+  ).toBeVisible();
+  expect(
+    browserErrors.filter(
+      (message) => !message.includes("404 (Not Found)"),
+    ),
+  ).toEqual([]);
+});
+
+test("export list, creation, and private-download failures remain safely retryable", async ({
+  page,
+}) => {
+  const browserErrors = watchBrowserErrors(page);
+  const state = await installApiMock(page, {
+    opportunities: [{ name: "Export Recovery Parcel" }],
+    exportListErrorStatus: 503,
+  });
+  await page.goto("/");
+  await openDashboardExports(page);
+  await expect(
+    page.getByRole("heading", { name: "Exports could not be loaded" }),
+  ).toBeVisible();
+
+  state.exportListErrorStatus = 0;
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(
+    page.getByRole("heading", { name: "No exports saved yet" }),
+  ).toBeVisible();
+
+  state.exportCreateErrorStatus = 503;
+  await page
+    .getByRole("button", { name: "Create opportunity CSV" })
+    .click();
+  await expect(
+    page.getByText("The export request could not be created."),
+  ).toBeVisible();
+  state.exportCreateErrorStatus = 0;
+  state.nextExportCreate = {
+    status: "completed",
+    completed_at: LATER,
+    expires_at: "2026-08-26T21:00:00Z",
+    size_bytes: 900,
+  };
+  await page
+    .getByRole("button", { name: "Create opportunity CSV" })
+    .click();
+  await expect(
+    page.getByRole("button", { name: "Download CSV" }),
+  ).toBeVisible();
+
+  state.exportDownloadErrorStatus = 503;
+  await page.getByRole("button", { name: "Download CSV" }).click();
+  await expect(
+    page.getByText("The private export is temporarily unavailable."),
+  ).toBeVisible();
+  expect(
+    browserErrors.filter(
+      (message) => !message.includes("503 (Service Unavailable)"),
+    ),
+  ).toEqual([]);
+});
+
+test("reports and exports remain focus-safe and responsive on mobile and tablet", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const browserErrors = watchBrowserErrors(page);
+  await installApiMock(page, {
+    opportunities: [{ current_stage: 4 }],
+  });
+  await page.goto("/");
+  const dashboardTrigger = page.getByRole("button", {
+    name: "Reports & exports",
+  });
+  await dashboardTrigger.focus();
+  await page.keyboard.press("Enter");
+  const close = page.getByRole("button", {
+    name: "Close reports and exports",
+  });
+  await expect(close).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(
+    page.getByRole("button", { name: "Create opportunity CSV" }),
+  ).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(close).toBeFocused();
+
+  let dimensions = await page.evaluate(() => {
+    const drawer = document.querySelector(".report-drawer");
+    const bounds = drawer?.getBoundingClientRect();
+    return {
+      viewport: window.innerWidth,
+      documentWidth: document.documentElement.scrollWidth,
+      left: bounds?.left ?? -1,
+      right: bounds?.right ?? window.innerWidth + 1,
+    };
+  });
+  expect(dimensions.documentWidth).toBeLessThanOrEqual(
+    dimensions.viewport + 1,
+  );
+  expect(dimensions.left).toBeGreaterThanOrEqual(0);
+  expect(dimensions.right).toBeLessThanOrEqual(dimensions.viewport + 1);
+  await page.keyboard.press("Escape");
+  await expect(dashboardTrigger).toBeFocused();
+
+  await page.getByRole("button", { name: "Open" }).click();
+  dimensions = await page.evaluate(() => ({
+    viewport: window.innerWidth,
+    documentWidth: document.documentElement.scrollWidth,
+  }));
+  expect(dimensions.documentWidth).toBeLessThanOrEqual(
+    dimensions.viewport + 1,
+  );
+  await openOpportunityReports(page);
+  await expect(close).toBeFocused();
+  await expect(page.getByLabel("Report type")).toBeVisible();
+
+  await page.setViewportSize({ width: 768, height: 1024 });
+  dimensions = await page.evaluate(() => {
+    const drawer = document.querySelector(".report-drawer");
+    const bounds = drawer?.getBoundingClientRect();
+    return {
+      viewport: window.innerWidth,
+      documentWidth: document.documentElement.scrollWidth,
+      left: bounds?.left ?? -1,
+      right: bounds?.right ?? window.innerWidth + 1,
+    };
+  });
+  expect(dimensions.documentWidth).toBeLessThanOrEqual(
+    dimensions.viewport + 1,
+  );
+  expect(dimensions.left).toBeGreaterThanOrEqual(0);
+  expect(dimensions.right).toBeLessThanOrEqual(dimensions.viewport + 1);
   await expectNoBrokenValues(page);
   expect(browserErrors).toEqual([]);
 });

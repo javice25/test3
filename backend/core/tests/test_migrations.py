@@ -24,7 +24,7 @@ STAGE_DEFINITIONS = (
 
 class ApprovalWorkflowMigrationTests(TransactionTestCase):
     migrate_from = [("core", "0003_stage_approval_workflow")]
-    migrate_to = [("core", "0010_dashboard_search")]
+    migrate_to = [("core", "0011_reports_exports")]
 
     def setUp(self):
         super().setUp()
@@ -317,6 +317,7 @@ class ApprovalWorkflowMigrationTests(TransactionTestCase):
             "core",
             "OpportunityAssignment",
         )
+        ExportRecord = self.apps.get_model("core", "ExportRecord")
 
         self.assertEqual(Opportunity.objects.count(), 4)
         self.assertEqual(Parcel.objects.count(), 4)
@@ -328,6 +329,7 @@ class ApprovalWorkflowMigrationTests(TransactionTestCase):
         self.assertEqual(Comment.objects.count(), 0)
         self.assertEqual(Notification.objects.count(), 0)
         self.assertEqual(OpportunityAssignment.objects.count(), 0)
+        self.assertEqual(ExportRecord.objects.count(), 0)
 
     def test_dashboard_search_migration_backfills_without_losing_records(self):
         Opportunity = self.apps.get_model("core", "Opportunity")
@@ -360,6 +362,32 @@ class ApprovalWorkflowMigrationTests(TransactionTestCase):
             audit.metadata["opportunity_id"],
             str(self.reset_opportunity_id),
         )
+
+    def test_report_export_migration_is_additive_and_fabricates_no_exports(self):
+        Opportunity = self.apps.get_model("core", "Opportunity")
+        StageRecord = self.apps.get_model("core", "StageRecord")
+        StageTransition = self.apps.get_model("core", "StageTransition")
+        Approval = self.apps.get_model("core", "Approval")
+        AuditEvent = self.apps.get_model("core", "AuditEvent")
+        ExportRecord = self.apps.get_model("core", "ExportRecord")
+        Job = self.apps.get_model("core", "Job")
+
+        self.assertEqual(ExportRecord.objects.count(), 0)
+        self.assertEqual(Opportunity.objects.count(), 4)
+        self.assertEqual(StageRecord.objects.count(), 36)
+        self.assertEqual(StageTransition.objects.count(), 2)
+        self.assertTrue(
+            Approval.objects.filter(pk=self.legacy_approval_id).exists()
+        )
+        self.assertTrue(
+            AuditEvent.objects.filter(pk=self.legacy_audit_id).exists()
+        )
+        job_type_choices = {
+            value
+            for value, _label in Job._meta.get_field("job_type").choices
+        }
+        self.assertIn("csv_export", job_type_choices)
+        self.assertIn("pdf_generation", job_type_choices)
 
     def test_all_statuses_reset_but_status_and_stage_two_boundary_are_preserved(self):
         Opportunity = self.apps.get_model("core", "Opportunity")

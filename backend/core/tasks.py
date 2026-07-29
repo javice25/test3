@@ -51,11 +51,37 @@ def placeholder_pdf_generation(job):
     update_job_progress(job.pk, 100)
 
 
+def execute_pdf_generation(job):
+    if (
+        job.related_resource_type == "export"
+        and job.related_resource_id
+    ):
+        from .report_services import execute_export_job
+
+        return execute_export_job(job)
+    return placeholder_pdf_generation(job)
+
+
+def execute_csv_export(job):
+    if (
+        job.related_resource_type == "export"
+        and job.related_resource_id
+    ):
+        from .report_services import execute_export_job
+
+        return execute_export_job(job)
+    raise NonRetryableJobError(
+        "invalid_csv_export_job",
+        "The CSV export job is invalid.",
+    )
+
+
 JOB_HANDLERS = {
     Job.Type.AI_ANALYSIS: execute_ai_analysis_job,
     Job.Type.TRANSACTIONAL_EMAIL: execute_transactional_email,
     Job.Type.MALWARE_SCANNING: execute_malware_scanning,
-    Job.Type.PDF_GENERATION: placeholder_pdf_generation,
+    Job.Type.PDF_GENERATION: execute_pdf_generation,
+    Job.Type.CSV_EXPORT: execute_csv_export,
 }
 
 
@@ -152,3 +178,10 @@ def cleanup_expired_jobs():
 @shared_task(name="core.process_task_reminders")
 def process_task_reminders():
     return process_due_task_reminders()
+
+
+@shared_task(name="core.cleanup_expired_exports")
+def cleanup_expired_exports():
+    from .report_services import cleanup_expired_export_artifacts
+
+    return cleanup_expired_export_artifacts()

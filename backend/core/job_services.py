@@ -449,6 +449,25 @@ def _sync_notification_email_failure(job):
     )
 
 
+def _sync_export_job_failure(job):
+    if (
+        job.job_type
+        not in {
+            Job.Type.PDF_GENERATION,
+            Job.Type.CSV_EXPORT,
+        }
+        or job.related_resource_type != "export"
+    ):
+        return
+    from .report_services import fail_export_for_job
+
+    fail_export_for_job(
+        job=job,
+        code=job.safe_error_code,
+        message=job.safe_error_message,
+    )
+
+
 def _sync_ai_job_retry(job):
     if job.job_type != Job.Type.AI_ANALYSIS:
         return
@@ -492,6 +511,25 @@ def _sync_notification_email_retry(job):
     )
 
 
+def _sync_export_job_retry(job):
+    if (
+        job.job_type
+        not in {
+            Job.Type.PDF_GENERATION,
+            Job.Type.CSV_EXPORT,
+        }
+        or job.related_resource_type != "export"
+    ):
+        return
+    from .report_services import sync_export_retry
+
+    sync_export_retry(
+        job=job,
+        code=job.safe_error_code,
+        message=job.safe_error_message,
+    )
+
+
 def _sync_ai_job_cancellation(job, actor):
     if job.job_type != Job.Type.AI_ANALYSIS:
         return
@@ -520,6 +558,21 @@ def _sync_notification_email_cancellation(job, actor):
     from .collaboration_services import cancel_notification_email_for_job
 
     cancel_notification_email_for_job(job=job, actor=actor)
+
+
+def _sync_export_job_cancellation(job, actor):
+    if (
+        job.job_type
+        not in {
+            Job.Type.PDF_GENERATION,
+            Job.Type.CSV_EXPORT,
+        }
+        or job.related_resource_type != "export"
+    ):
+        return
+    from .report_services import cancel_export_for_job
+
+    cancel_export_for_job(job=job, actor=actor)
 
 
 def _fail_locked_job(job, *, code, message, actor):
@@ -558,6 +611,7 @@ def _fail_locked_job(job, *, code, message, actor):
     _sync_ai_job_failure(job)
     _sync_document_job_failure(job)
     _sync_notification_email_failure(job)
+    _sync_export_job_failure(job)
     return job
 
 
@@ -621,6 +675,7 @@ def retry_job(job_id, *, code, message):
         _sync_ai_job_retry(job)
         _sync_document_job_retry(job)
         _sync_notification_email_retry(job)
+        _sync_export_job_retry(job)
         return job, True
 
 
@@ -676,6 +731,7 @@ def cancel_job(*, job, actor):
         _sync_ai_job_cancellation(locked_job, actor)
         _sync_document_job_cancellation(locked_job, actor)
         _sync_notification_email_cancellation(locked_job, actor)
+        _sync_export_job_cancellation(locked_job, actor)
         transaction.on_commit(
             lambda: _revoke_job(str(locked_job.task_id))
         )
