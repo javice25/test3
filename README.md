@@ -13,11 +13,11 @@ React interface demonstrates a deal moving through nine stages:
 8. Manage Assets
 9. Reinvest Profits
 
-This branch contains Paid Beta foundation work through Step 7. It combines the
+This branch contains Paid Beta foundation work through Step 8. It combines the
 existing React/Vite interface with Django REST Framework, PostgreSQL,
 approval-gated financial scenarios, a persistent Celery job queue, and
 versioned server-side parcel analysis, private opportunity documents, and
-organization-scoped collaboration.
+organization-scoped collaboration and reporting.
 
 ## Paid Beta foundation status
 
@@ -49,6 +49,10 @@ Included:
 - Opportunity and task discussion threads with author-only comment editing
 - Persistent recipient-only in-app notifications, unread counts, and read
   state
+- Tenant-isolated dashboard totals, workflow and status groupings, approval
+  and overdue-task queues, AI allowance usage, and recent opportunity activity
+- Server-side opportunity search, filtering, deterministic sorting, and
+  12-record page-number pagination with browser URL persistence
 - Append-only organization audit events
 - PostgreSQL configuration for normal development settings
 - Isolated in-memory SQLite settings for automated backend tests
@@ -196,6 +200,47 @@ Organizations migrated from earlier steps default to `UTC`. Until a dedicated
 workspace-settings screen is added, an Owner can change the timezone with
 `PATCH /api/organizations/` and a body such as
 `{"timezone_name": "America/New_York"}`.
+
+## Paid Beta Step 8 status
+
+Step 8 replaces client-side opportunity filtering with tenant-isolated Django
+queries. `GET /api/dashboard/` returns organization-scoped summary values,
+exactly nine workflow-stage buckets, status buckets, pending approvals,
+overdue tasks, current-month AI usage, and recent opportunity activity.
+Asking-price, approved project-cost, and approved projected-profit totals are
+calculated on the backend with decimal values. Archived opportunities are
+excluded from the default dashboard. Approved financial totals include only a
+selected approved scenario backed by the latest effective Finance Project
+approval whose saved material snapshot still matches current opportunity,
+parcel, stage, and scenario data.
+
+The AI cards use the same server-side allowance period returned by the
+AI-usage service, including its explicit `period_start` and `period_end`
+timestamps. Recent activity identifies the related opportunity and contains
+audit events that either target an opportunity directly or carry an explicit
+`opportunity_id`; the Step 8 migration derives that link for existing supported
+opportunity resources. Unrelated workspace events are not included.
+
+`GET /api/opportunities/search/` provides case-insensitive search across
+opportunity, parcel, address, APN, jurisdiction, and assigned-member fields.
+It validates workflow, status, strategy, location, member, approval, date,
+archive, and ordering filters. Results use a fixed 12-record page size and add
+the opportunity UUID as the final ordering key so tied values remain stable
+across pages. Archived opportunities are returned only when the archive filter
+explicitly requests archived or all records.
+
+The React dashboard stores search, filter, sort, and page selections in the
+browser URL. Refresh and browser back or forward navigation restore those
+selections. Dashboard totals always come from Django; React formats the
+returned fixed-point decimal strings but does not recalculate authoritative
+financial values.
+
+Page-number pagination is deterministic for an unchanged result set. It is not
+a persisted query snapshot: concurrent inserts or edits that change ordering
+between separate page requests can move a record across a page boundary. A
+snapshot or cursor design is deferred until the Paid Beta requires that
+cross-request concurrency guarantee. PostgreSQL trigram or full-text indexes
+for larger search volumes are also deferred pending measured staging data.
 
 ## Development architecture
 
@@ -620,6 +665,27 @@ Document staging limitations and release gates:
 8. With `NOTIFICATION_EMAIL_ENABLED=true`, inspect the related transactional
    email job in Django admin. Confirm it reaches a simulated terminal state
    through `DeterministicFakeEmailAdapter` and that no real email is delivered.
+
+## Manual Step 8 dashboard and search review
+
+1. Start Django and React, sign in, and confirm the dashboard shows nine stage
+   buckets, status counts, asking-price pipeline, approved financial totals,
+   pending approvals, overdue tasks, AI usage, and recent activity.
+2. Compare the approved totals with selected Finance Project scenarios.
+   Confirm draft, rejected, stale, unselected, and archived values are absent.
+3. Search separately by opportunity name and code, parcel name, address, APN,
+   city, county, and assigned-member name or email.
+4. Combine stage, status, strategy, state, county, owner, assigned-member,
+   approval, created-date, target-date, and archive filters. Confirm changing a
+   search or filter returns to page 1.
+5. Exercise every sort option and move through at least three pages. Confirm
+   tied records do not repeat or disappear while the result set is unchanged.
+6. Refresh on a filtered page, then use browser Back and Forward. Confirm the
+   URL, controls, sort, page, and results remain synchronized.
+7. Select archived records explicitly, open one, and confirm it is review-only.
+   Repeat the dashboard and search review as a Viewer.
+8. Repeat at desktop, tablet, and mobile widths using only the keyboard for the
+   search, filters, clear action, pagination, and opportunity opening.
 
 ## Frontend setup and run
 

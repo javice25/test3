@@ -19,6 +19,10 @@ def validate_iana_timezone(value):
         raise ValidationError("Enter a valid IANA time zone.") from exc
 
 
+def generate_opportunity_code():
+    return f"OPP-{uuid.uuid4().hex[:16].upper()}"
+
+
 class UserManager(BaseUserManager):
     use_in_migrations = True
 
@@ -206,6 +210,7 @@ class Opportunity(models.Model):
     organization = models.ForeignKey(
         Organization, on_delete=models.CASCADE, related_name="opportunities"
     )
+    code = models.CharField(max_length=40, default=generate_opportunity_code)
     name = models.CharField(max_length=200)
     description = models.TextField(blank=True)
     status = models.CharField(
@@ -221,6 +226,20 @@ class Opportunity(models.Model):
         null=True,
         related_name="created_opportunities",
     )
+    owner = models.ForeignKey(
+        Membership,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="owned_opportunities",
+    )
+    assigned_members = models.ManyToManyField(
+        Membership,
+        through="OpportunityAssignment",
+        related_name="assigned_opportunities",
+        blank=True,
+    )
+    target_date = models.DateField(null=True, blank=True)
     selected_financial_scenario = models.ForeignKey(
         "FinancialScenario",
         on_delete=models.PROTECT,
@@ -240,17 +259,50 @@ class Opportunity(models.Model):
 
     class Meta:
         ordering = ["-updated_at", "-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["organization", "code"],
+                name="unique_opportunity_code_per_org",
+            )
+        ]
         indexes = [
             models.Index(
                 fields=["organization", "status", "-updated_at"],
                 name="opportunity_org_status_idx",
-            )
+            ),
+            models.Index(
+                fields=["organization", "target_date"],
+                name="opportunity_org_target_idx",
+            ),
+            models.Index(
+                fields=["organization", "current_stage", "status"],
+                name="opportunity_org_stage_idx",
+            ),
         ]
 
     def __str__(self):
         return self.name
 
     def save(self, *args, **kwargs):
+        self.code = (self.code or generate_opportunity_code()).strip().upper()
+        if self.owner_id:
+            if self.owner.organization_id != self.organization_id:
+                raise ValidationError(
+                    "Opportunity owner must belong to the same organization."
+                )
+            owner_changed = self._state.adding
+            if not owner_changed:
+                original_owner_id = (
+                    type(self)
+                    .objects.filter(pk=self.pk)
+                    .values_list("owner_id", flat=True)
+                    .first()
+                )
+                owner_changed = original_owner_id != self.owner_id
+            if owner_changed and not self.owner.user.is_active:
+                raise ValidationError(
+                    "Opportunity owner must be an active workspace member."
+                )
         if self.selected_ai_analysis_id:
             analysis = self.selected_ai_analysis
             if analysis.organization_id != self.organization_id:
@@ -278,11 +330,72 @@ class Opportunity(models.Model):
         super().save(*args, **kwargs)
 
 
+class OpportunityAssignment(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.PROTECT,
+        related_name="opportunity_assignments",
+    )
+    opportunity = models.ForeignKey(
+        Opportunity,
+        on_delete=models.CASCADE,
+        related_name="member_assignments",
+    )
+    membership = models.ForeignKey(
+        Membership,
+        on_delete=models.CASCADE,
+        related_name="opportunity_assignments",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["opportunity", "membership"],
+                name="unique_opportunity_member_assignment",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["organization", "opportunity"],
+                name="opp_assign_org_opp_idx",
+            ),
+            models.Index(
+                fields=["organization", "membership"],
+                name="opp_assign_org_member_idx",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        if self.opportunity.organization_id != self.organization_id:
+            raise ValidationError(
+                "Assignment organization must match its opportunity."
+            )
+        if self.membership.organization_id != self.organization_id:
+            raise ValidationError(
+                "Assigned member must belong to the same organization."
+            )
+        if not self.membership.user.is_active:
+            raise ValidationError(
+                "Assigned member must be an active workspace member."
+            )
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return (
+            f"{self.membership.user.email} assigned to "
+            f"{self.opportunity.name}"
+        )
+
+
 class Parcel(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     opportunity = models.OneToOneField(
         Opportunity, on_delete=models.CASCADE, related_name="parcel"
     )
+    name = models.CharField(max_length=200, blank=True, default="")
     address_line1 = models.CharField(max_length=200)
     address_line2 = models.CharField(max_length=200, blank=True)
     city = models.CharField(max_length=100)
@@ -307,6 +420,10 @@ class Parcel(models.Model):
     notes = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    def save(self, *args, **kwargs):
+        self.name = (self.name or self.opportunity.name).strip()
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.address_line1}, {self.city}, {self.state}"

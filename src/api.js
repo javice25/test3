@@ -310,6 +310,14 @@ function queryPath(path, filters = {}) {
   return `${path}${suffix ? `?${suffix}` : ""}`;
 }
 
+export function getDashboardSummary() {
+  return api("/api/dashboard/");
+}
+
+export function listOpportunitySearch(filters = {}) {
+  return api(queryPath("/api/opportunities/search/", filters));
+}
+
 export function listMemberships() {
   return api("/api/memberships/");
 }

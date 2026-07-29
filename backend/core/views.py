@@ -7,6 +7,7 @@ from django.contrib.auth.tokens import default_token_generator
 from django.core import signing
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.paginator import EmptyPage, PageNotAnInteger, Paginator
 from django.db import IntegrityError, transaction
 from django.http import FileResponse
 from django.db.models import Prefetch
@@ -73,6 +74,7 @@ from .document_services import (
     open_clean_document,
     replace_document,
 )
+from .dashboard_services import dashboard_payload
 from .collaboration_services import (
     CollaborationConflict,
     create_comment,
@@ -100,6 +102,7 @@ from .models import (
     Task,
     User,
 )
+from .opportunity_search import opportunity_search_queryset
 from .permissions import (
     HasWorkspace,
     OpportunityAccess,
@@ -127,6 +130,7 @@ from .serializers import (
     JobSerializer,
     MembershipSerializer,
     NotificationSerializer,
+    OpportunitySearchSerializer,
     OpportunitySerializer,
     OrganizationSerializer,
     RegisterSerializer,
@@ -409,6 +413,18 @@ class OrganizationView(APIView):
         return Response(OrganizationSerializer(organization).data)
 
 
+class DashboardView(APIView):
+    permission_classes = [IsAuthenticated, VerifiedUser, HasWorkspace]
+
+    def get(self, request):
+        membership = request_membership(request)
+        if not membership:
+            raise NotFound("Workspace not found.")
+        return Response(
+            dashboard_payload(organization=membership.organization)
+        )
+
+
 class MembershipViewSet(viewsets.ModelViewSet):
     serializer_class = MembershipSerializer
     http_method_names = ["get", "patch", "delete", "head", "options"]
@@ -606,16 +622,25 @@ class OpportunityViewSet(viewsets.ModelViewSet):
                 to_attr="approval_history",
             )
         )
+        workspace_assignments = Membership.objects.filter(
+            organization=membership.organization,
+        ).select_related("user")
         queryset = (
             Opportunity.objects.filter(organization=membership.organization)
             .select_related(
                 "parcel",
                 "created_by",
+                "owner__user",
                 "selected_ai_analysis",
                 "selected_financial_scenario",
             )
             .prefetch_related(
-                Prefetch("stages", queryset=stage_queryset)
+                Prefetch("stages", queryset=stage_queryset),
+                Prefetch(
+                    "assigned_members",
+                    queryset=workspace_assignments,
+                    to_attr="workspace_assigned_members",
+                ),
             )
         )
         if self.action in {"update", "partial_update"}:
@@ -695,6 +720,46 @@ class OpportunityViewSet(viewsets.ModelViewSet):
             OpportunitySerializer(opportunity, context={"request": request}).data[
                 "stages"
             ]
+        )
+
+    @action(detail=False, methods=["get"], url_path="search")
+    def search(self, request):
+        membership = request_membership(request)
+        if not membership:
+            raise NotFound("Workspace not found.")
+        queryset = opportunity_search_queryset(
+            organization=membership.organization,
+            actor=request.user,
+            params=request.query_params,
+        )
+        paginator = Paginator(queryset, 12)
+        raw_page = request.query_params.get("page", "1")
+        try:
+            page = paginator.page(raw_page)
+        except (EmptyPage, PageNotAnInteger):
+            raise serializers.ValidationError(
+                {"page": "Choose an available positive page number."}
+            ) from None
+        return Response(
+            {
+                "count": paginator.count,
+                "page": page.number,
+                "page_size": paginator.per_page,
+                "total_pages": paginator.num_pages,
+                "next": (
+                    page.next_page_number() if page.has_next() else None
+                ),
+                "previous": (
+                    page.previous_page_number()
+                    if page.has_previous()
+                    else None
+                ),
+                "results": OpportunitySearchSerializer(
+                    page.object_list,
+                    many=True,
+                    context={"request": request},
+                ).data,
+            }
         )
 
     def _locked_opportunity_and_stage(self, request, pk, sequence):

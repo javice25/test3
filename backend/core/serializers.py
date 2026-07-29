@@ -4,7 +4,7 @@ from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from django.contrib.auth import password_validation
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from rest_framework import serializers
 
 from .models import (
@@ -19,6 +19,7 @@ from .models import (
     Membership,
     Notification,
     Opportunity,
+    OpportunityAssignment,
     Organization,
     Parcel,
     StageRecord,
@@ -264,6 +265,7 @@ class ParcelSerializer(serializers.ModelSerializer):
         model = Parcel
         fields = [
             "id",
+            "name",
             "address_line1",
             "address_line2",
             "city",
@@ -282,6 +284,15 @@ class ParcelSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
         read_only_fields = ["id", "country", "created_at", "updated_at"]
+        extra_kwargs = {
+            "name": {"required": False},
+        }
+
+    def validate_name(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("Parcel name is required.")
+        return value
 
     def validate_state(self, value):
         value = value.strip().upper()
@@ -520,6 +531,26 @@ class StageRecordSerializer(serializers.ModelSerializer):
 class OpportunitySerializer(serializers.ModelSerializer):
     parcel = ParcelSerializer()
     stages = StageRecordSerializer(many=True, read_only=True)
+    owner = serializers.PrimaryKeyRelatedField(
+        queryset=Membership.objects.none(),
+        required=False,
+        allow_null=True,
+    )
+    assigned_members = serializers.PrimaryKeyRelatedField(
+        queryset=Membership.objects.none(),
+        many=True,
+        required=False,
+    )
+    owner_details = MembershipSerializer(
+        source="owner",
+        read_only=True,
+        allow_null=True,
+    )
+    assigned_member_details = MembershipSerializer(
+        source="assigned_members",
+        many=True,
+        read_only=True,
+    )
     created_by_email = serializers.EmailField(
         source="created_by.email", read_only=True, allow_null=True
     )
@@ -528,10 +559,16 @@ class OpportunitySerializer(serializers.ModelSerializer):
         model = Opportunity
         fields = [
             "id",
+            "code",
             "name",
             "description",
             "status",
             "current_stage",
+            "target_date",
+            "owner",
+            "owner_details",
+            "assigned_members",
+            "assigned_member_details",
             "selected_ai_analysis",
             "selected_financial_scenario",
             "parcel",
@@ -547,10 +584,63 @@ class OpportunitySerializer(serializers.ModelSerializer):
             "selected_ai_analysis",
             "selected_financial_scenario",
             "stages",
+            "owner_details",
+            "assigned_member_details",
             "created_by_email",
             "created_at",
             "updated_at",
         ]
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        request = self.context.get("request")
+        if not request or not request.user.is_authenticated:
+            return
+        try:
+            organization = request.user.membership.organization
+        except Membership.DoesNotExist:
+            return
+        active_memberships = Membership.objects.filter(
+            organization=organization,
+            user__is_active=True,
+        ).select_related("user")
+        self.fields["owner"].queryset = active_memberships
+        self.fields["assigned_members"].child_relation.queryset = (
+            active_memberships
+        )
+
+    def validate_code(self, value):
+        value = value.strip().upper()
+        if not value:
+            raise serializers.ValidationError("Opportunity code is required.")
+        request = self.context.get("request")
+        if request and request.user.is_authenticated:
+            try:
+                organization = request.user.membership.organization
+            except Membership.DoesNotExist:
+                organization = None
+            if organization:
+                duplicate = Opportunity.objects.filter(
+                    organization=organization,
+                    code=value,
+                )
+                if self.instance:
+                    duplicate = duplicate.exclude(pk=self.instance.pk)
+                if duplicate.exists():
+                    raise serializers.ValidationError(
+                        "Opportunity code is already in use."
+                    )
+        return value
+
+    def validate_assigned_members(self, value):
+        unique_memberships = []
+        seen_ids = set()
+        for membership in value:
+            if membership.pk in seen_ids:
+                continue
+            seen_ids.add(membership.pk)
+            unique_memberships.append(membership)
+        return unique_memberships
 
     def validate(self, attrs):
         if not self.instance and "parcel" not in attrs:
@@ -559,31 +649,289 @@ class OpportunitySerializer(serializers.ModelSerializer):
             )
         return attrs
 
+    def to_representation(self, instance):
+        representation = super().to_representation(instance)
+        owner = instance.owner if instance.owner_id else None
+        if owner and owner.organization_id != instance.organization_id:
+            representation["owner"] = None
+            representation["owner_details"] = None
+        selected_analysis = (
+            instance.selected_ai_analysis
+            if instance.selected_ai_analysis_id
+            else None
+        )
+        if selected_analysis and (
+            selected_analysis.organization_id != instance.organization_id
+            or selected_analysis.opportunity_id != instance.id
+        ):
+            representation["selected_ai_analysis"] = None
+        selected_scenario = (
+            instance.selected_financial_scenario
+            if instance.selected_financial_scenario_id
+            else None
+        )
+        if selected_scenario and (
+            selected_scenario.organization_id != instance.organization_id
+            or selected_scenario.opportunity_id != instance.id
+        ):
+            representation["selected_financial_scenario"] = None
+
+        assigned_members = getattr(
+            instance,
+            "workspace_assigned_members",
+            None,
+        )
+        if assigned_members is None:
+            assigned_members = list(
+                instance.assigned_members.filter(
+                    organization_id=instance.organization_id,
+                ).select_related("user")
+            )
+        else:
+            assigned_members = [
+                membership
+                for membership in assigned_members
+                if membership.organization_id == instance.organization_id
+            ]
+        representation["assigned_members"] = [
+            membership.pk for membership in assigned_members
+        ]
+        representation["assigned_member_details"] = MembershipSerializer(
+            assigned_members,
+            many=True,
+            context=self.context,
+        ).data
+        return representation
+
     @transaction.atomic
     def create(self, validated_data):
         parcel_data = validated_data.pop("parcel")
+        assigned_members = validated_data.pop("assigned_members", [])
         request = self.context["request"]
         membership = request.user.membership
-        opportunity = Opportunity.objects.create(
-            organization=membership.organization,
-            created_by=request.user,
-            **validated_data,
-        )
+        validated_data.setdefault("owner", membership)
+        requested_code = validated_data.get("code")
+        try:
+            with transaction.atomic():
+                opportunity = Opportunity.objects.create(
+                    organization=membership.organization,
+                    created_by=request.user,
+                    **validated_data,
+                )
+        except IntegrityError:
+            if requested_code and Opportunity.objects.filter(
+                organization=membership.organization,
+                code=requested_code,
+            ).exists():
+                raise serializers.ValidationError(
+                    {"code": ["Opportunity code is already in use."]}
+                ) from None
+            raise
+        parcel_data.setdefault("name", opportunity.name)
         Parcel.objects.create(opportunity=opportunity, **parcel_data)
+        for assigned_membership in assigned_members:
+            OpportunityAssignment.objects.create(
+                organization=membership.organization,
+                opportunity=opportunity,
+                membership=assigned_membership,
+            )
         return opportunity
 
     @transaction.atomic
     def update(self, instance, validated_data):
         parcel_data = validated_data.pop("parcel", None)
+        assigned_members = validated_data.pop("assigned_members", None)
         for attribute, value in validated_data.items():
             setattr(instance, attribute, value)
-        instance.save()
+        try:
+            with transaction.atomic():
+                instance.save()
+        except IntegrityError:
+            if Opportunity.objects.filter(
+                organization=instance.organization,
+                code=instance.code,
+            ).exclude(pk=instance.pk).exists():
+                raise serializers.ValidationError(
+                    {"code": ["Opportunity code is already in use."]}
+                ) from None
+            raise
         if parcel_data is not None:
             parcel = instance.parcel
             for attribute, value in parcel_data.items():
                 setattr(parcel, attribute, value)
             parcel.save()
+        if assigned_members is not None:
+            desired_ids = {membership.pk for membership in assigned_members}
+            instance.member_assignments.exclude(
+                membership_id__in=desired_ids
+            ).delete()
+            existing_ids = set(
+                instance.member_assignments.values_list(
+                    "membership_id",
+                    flat=True,
+                )
+            )
+            for assigned_membership in assigned_members:
+                if assigned_membership.pk in existing_ids:
+                    continue
+                OpportunityAssignment.objects.create(
+                    organization=instance.organization,
+                    opportunity=instance,
+                    membership=assigned_membership,
+                )
+                existing_ids.add(assigned_membership.pk)
+            if hasattr(instance, "workspace_assigned_members"):
+                delattr(instance, "workspace_assigned_members")
+            getattr(
+                instance,
+                "_prefetched_objects_cache",
+                {},
+            ).pop("assigned_members", None)
         return instance
+
+
+class OpportunitySearchSerializer(serializers.ModelSerializer):
+    parcel = ParcelSerializer(read_only=True)
+    owner_details = MembershipSerializer(
+        source="owner",
+        read_only=True,
+        allow_null=True,
+    )
+    assigned_member_details = MembershipSerializer(
+        source="assigned_members",
+        many=True,
+        read_only=True,
+    )
+    selected_strategy = serializers.CharField(
+        source="selected_financial_scenario.strategy",
+        read_only=True,
+        allow_null=True,
+    )
+    approval_state = serializers.SerializerMethodField()
+    created_by_email = serializers.EmailField(
+        source="created_by.email",
+        read_only=True,
+        allow_null=True,
+    )
+
+    class Meta:
+        model = Opportunity
+        fields = [
+            "id",
+            "code",
+            "name",
+            "description",
+            "status",
+            "current_stage",
+            "target_date",
+            "owner",
+            "owner_details",
+            "assigned_members",
+            "assigned_member_details",
+            "selected_financial_scenario",
+            "selected_strategy",
+            "approval_state",
+            "parcel",
+            "created_by_email",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = fields
+
+    def get_approval_state(self, instance):
+        return effective_opportunity_search_approval_state(instance)
+
+    def to_representation(self, instance):
+        representation = super().to_representation(instance)
+        owner = instance.owner if instance.owner_id else None
+        if owner and owner.organization_id != instance.organization_id:
+            representation["owner"] = None
+            representation["owner_details"] = None
+        selected_scenario = (
+            instance.selected_financial_scenario
+            if instance.selected_financial_scenario_id
+            else None
+        )
+        if selected_scenario and (
+            selected_scenario.organization_id != instance.organization_id
+            or selected_scenario.opportunity_id != instance.id
+        ):
+            representation["selected_financial_scenario"] = None
+            representation["selected_strategy"] = None
+
+        assigned_members = getattr(
+            instance,
+            "workspace_assigned_members",
+            None,
+        )
+        if assigned_members is None:
+            assigned_members = list(
+                instance.assigned_members.filter(
+                    organization_id=instance.organization_id,
+                ).select_related("user")
+            )
+        else:
+            assigned_members = [
+                membership
+                for membership in assigned_members
+                if membership.organization_id == instance.organization_id
+            ]
+        representation["assigned_members"] = [
+            membership.pk for membership in assigned_members
+        ]
+        representation["assigned_member_details"] = MembershipSerializer(
+            assigned_members,
+            many=True,
+            context=self.context,
+        ).data
+        return representation
+
+
+def effective_opportunity_search_approval_state(opportunity):
+    state = getattr(opportunity, "search_approval_state", "editing")
+    if (
+        state != Approval.Status.APPROVED
+        or opportunity.current_stage not in {2, 4}
+    ):
+        return state
+
+    stage_records = getattr(
+        opportunity,
+        "search_effective_stage_records",
+        (),
+    )
+    stage_record = next(
+        (
+            stage
+            for stage in stage_records
+            if stage.sequence == opportunity.current_stage
+        ),
+        None,
+    )
+    if not stage_record:
+        return "editing"
+    stage_record.opportunity = opportunity
+    approval_history = getattr(stage_record, "approval_history", ())
+    if not approval_history:
+        return "editing"
+    latest_approval = approval_history[0]
+    if (
+        latest_approval.organization_id != opportunity.organization_id
+        or latest_approval.opportunity_id != opportunity.id
+        or latest_approval.stage_record_id != stage_record.id
+    ):
+        return "editing"
+
+    if opportunity.current_stage == 2:
+        is_effective = ai_analysis_stage_has_effective_approval(
+            stage_record,
+            use_loaded_inputs=True,
+        )
+    else:
+        is_effective = finance_stage_has_effective_scenario_approval(
+            stage_record
+        )
+    return Approval.Status.APPROVED if is_effective else "editing"
 
 
 class FinancialScenarioSerializer(serializers.ModelSerializer):

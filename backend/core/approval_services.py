@@ -164,10 +164,31 @@ def stage_approval_state(stage_record):
     return approval.effective_state if approval else "editing"
 
 
-def selected_completed_ai_analysis(opportunity):
-    from .ai_services import ai_analysis_matches_current_inputs
+def selected_completed_ai_analysis(
+    opportunity,
+    *,
+    use_loaded_inputs=False,
+):
+    from .ai_services import (
+        AIAnalysisConflict,
+        ai_analysis_matches_current_inputs,
+        ai_input_hash,
+        build_ai_input_snapshot,
+    )
 
     analysis = opportunity.selected_ai_analysis
+    if use_loaded_inputs and analysis:
+        try:
+            inputs_are_current = (
+                analysis.input_hash
+                == ai_input_hash(build_ai_input_snapshot(opportunity))
+            )
+        except AIAnalysisConflict:
+            inputs_are_current = False
+    else:
+        inputs_are_current = bool(
+            analysis and ai_analysis_matches_current_inputs(analysis)
+        )
     if (
         analysis
         and analysis.organization_id == opportunity.organization_id
@@ -175,15 +196,22 @@ def selected_completed_ai_analysis(opportunity):
         and analysis.status == AIAnalysis.Status.COMPLETED
         and analysis.result is not None
         and bool(analysis.result_hash)
-        and ai_analysis_matches_current_inputs(analysis)
+        and inputs_are_current
     ):
         return analysis
     return None
 
 
-def ai_analysis_stage_has_effective_approval(stage_record):
+def ai_analysis_stage_has_effective_approval(
+    stage_record,
+    *,
+    use_loaded_inputs=False,
+):
     opportunity = stage_record.opportunity
-    analysis = selected_completed_ai_analysis(opportunity)
+    analysis = selected_completed_ai_analysis(
+        opportunity,
+        use_loaded_inputs=use_loaded_inputs,
+    )
     if not analysis:
         return False
     approval = latest_stage_approval(stage_record)

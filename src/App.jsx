@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Archive,
@@ -50,6 +50,7 @@ import {
   financialScenarioAction,
   getAiAnalysis,
   getAiAnalysisUsage,
+  getDashboardSummary,
   getDocument,
   getUnreadNotificationCount,
   listAiAnalyses,
@@ -58,6 +59,7 @@ import {
   listComments,
   listMemberships,
   listNotifications,
+  listOpportunitySearch,
   listTasks,
   markAllNotificationsRead,
   markNotificationRead,
@@ -372,9 +374,15 @@ function normalizeOpportunity(payload) {
 
   return {
     id: source.id ?? source.uuid,
+    code: source.code ?? source.opportunity_code ?? "",
     name: source.name ?? source.parcel_name ?? "Untitled opportunity",
     description: source.description ?? "",
     status: source.status ?? "active",
+    statusLabel:
+      source.status_label ??
+      String(source.status ?? "active")
+        .replace(/_/g, " ")
+        .replace(/\b\w/g, (character) => character.toUpperCase()),
     market,
     address: [parcel.address_line1, parcel.address_line2]
       .filter(Boolean)
@@ -395,7 +403,24 @@ function normalizeOpportunity(payload) {
     currentStage: Math.max(current, reached),
     reachedStage: Math.max(current, reached),
     cycle: Math.max(1, finiteValue(source.cycle ?? source.flywheel_cycle, 1)),
+    strategy:
+      source.strategy ??
+      source.selected_strategy ??
+      source.selected_financial_scenario_strategy ??
+      "",
+    approvalState:
+      source.approval_state ?? source.current_approval_state ?? "",
+    targetDate: source.target_date ?? null,
+    createdAt: source.created_at ?? source.createdAt ?? null,
     updatedAt: source.updated_at ?? source.updatedAt ?? null,
+    owner: source.owner ?? source.created_by ?? null,
+    ownerName:
+      source.owner_name ??
+      source.created_by_name ??
+      source.created_by_email ??
+      "",
+    assignedMembers:
+      source.assigned_members ?? source.assignees ?? [],
     stages,
     raw: source,
   };
@@ -410,6 +435,38 @@ function opportunityList(payload) {
       payload?.data ||
       [];
   return Array.isArray(source) ? source.map(normalizeOpportunity) : [];
+}
+
+function opportunitySearchPage(payload, requestedPage = 1) {
+  const results = opportunityList(payload);
+  const count = Math.max(0, Math.trunc(finiteValue(payload?.count, results.length)));
+  const pageSize = Math.max(
+    1,
+    Math.trunc(finiteValue(payload?.page_size, results.length || 12)),
+  );
+  const totalPages = Math.max(
+    1,
+    Math.trunc(
+      finiteValue(payload?.total_pages, Math.ceil(count / pageSize) || 1),
+    ),
+  );
+  const page = Math.max(
+    1,
+    Math.min(
+      totalPages,
+      Math.trunc(finiteValue(payload?.page, requestedPage)),
+    ),
+  );
+
+  return {
+    results,
+    count,
+    page,
+    pageSize,
+    totalPages,
+    next: payload?.next ?? (page < totalPages ? true : null),
+    previous: payload?.previous ?? (page > 1 ? true : null),
+  };
 }
 
 function parcelPayload(values) {
@@ -1258,7 +1315,14 @@ function financialScenarioPayload(values, opportunityId) {
 
 function formatDate(value) {
   if (!value) return "No saved update";
-  const date = new Date(value);
+  const dateOnly = String(value).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const date = dateOnly
+    ? new Date(
+        Number(dateOnly[1]),
+        Number(dateOnly[2]) - 1,
+        Number(dateOnly[3]),
+      )
+    : new Date(value);
   if (Number.isNaN(date.getTime())) return "Recently updated";
   return new Intl.DateTimeFormat("en-US", {
     month: "short",
@@ -1279,6 +1343,179 @@ function formatDateTime(value) {
     minute: "2-digit",
   }).format(date);
 }
+
+const OPPORTUNITY_SORT_OPTIONS = [
+  ["name", "Opportunity name - A-Z"],
+  ["-name", "Opportunity name - Z-A"],
+  ["asking_price", "Asking price - Low to high"],
+  ["-asking_price", "Asking price - High to low"],
+  ["created_at", "Created date - Oldest first"],
+  ["-created_at", "Created date - Newest first"],
+  ["updated_at", "Updated date - Oldest first"],
+  ["-updated_at", "Updated date - Newest first"],
+  ["current_stage", "Current stage - Earliest first"],
+  ["-current_stage", "Current stage - Latest first"],
+  ["target_date", "Target date - Earliest first"],
+  ["-target_date", "Target date - Latest first"],
+];
+
+const OPPORTUNITY_QUERY_DEFAULTS = Object.freeze({
+  q: "",
+  stage: "",
+  status: "",
+  strategy: "",
+  state: "",
+  county: "",
+  owner: "",
+  assigned: "",
+  approvalState: "",
+  createdFrom: "",
+  createdTo: "",
+  targetFrom: "",
+  targetTo: "",
+  archiveState: "active",
+  ordering: "-updated_at",
+  page: 1,
+});
+
+const OPPORTUNITY_QUERY_URL_KEYS = {
+  approvalState: "approval_state",
+  createdFrom: "created_from",
+  createdTo: "created_to",
+  targetFrom: "target_from",
+  targetTo: "target_to",
+  archiveState: "archive_state",
+};
+
+function safeDateQuery(value) {
+  const candidate = String(value || "").trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(candidate) ? candidate : "";
+}
+
+function normalizeOpportunityQuery(values = {}) {
+  const stage = String(values.stage || "");
+  const status = String(values.status || "");
+  const strategy = String(values.strategy || "");
+  const approvalState = String(values.approvalState || "");
+  const archiveState = String(values.archiveState || "active");
+  const ordering = String(values.ordering || "-updated_at");
+  const state = String(values.state || "")
+    .trim()
+    .toUpperCase();
+
+  return {
+    q: String(values.q || "").trim(),
+    stage: /^(?:[1-9])$/.test(stage) ? stage : "",
+    status: ["active", "completed"].includes(status) ? status : "",
+    strategy: ["rent", "sell"].includes(strategy) ? strategy : "",
+    state: /^[A-Z]{2}$/.test(state) ? state : "",
+    county: String(values.county || "").trim(),
+    owner: String(values.owner || "").trim(),
+    assigned: String(values.assigned || "").trim(),
+    approvalState: [
+      "not_required",
+      "editing",
+      "requested",
+      "approved",
+      "rejected",
+      "stale",
+    ].includes(approvalState)
+      ? approvalState
+      : "",
+    createdFrom: safeDateQuery(values.createdFrom),
+    createdTo: safeDateQuery(values.createdTo),
+    targetFrom: safeDateQuery(values.targetFrom),
+    targetTo: safeDateQuery(values.targetTo),
+    archiveState: ["active", "archived", "all"].includes(archiveState)
+      ? archiveState
+      : "active",
+    ordering: OPPORTUNITY_SORT_OPTIONS.some(([value]) => value === ordering)
+      ? ordering
+      : "-updated_at",
+    page: Math.max(1, Math.trunc(finiteValue(values.page, 1))),
+  };
+}
+
+function opportunityQueryFromUrl(search = window.location.search) {
+  const params = new URLSearchParams(search);
+  const values = { ...OPPORTUNITY_QUERY_DEFAULTS };
+
+  for (const key of Object.keys(values)) {
+    const urlKey = OPPORTUNITY_QUERY_URL_KEYS[key] || key;
+    if (params.has(urlKey)) values[key] = params.get(urlKey);
+  }
+
+  return normalizeOpportunityQuery(values);
+}
+
+function opportunityQueryParameters(values) {
+  const normalized = normalizeOpportunityQuery(values);
+  const params = {};
+
+  for (const [key, value] of Object.entries(normalized)) {
+    const defaultValue = OPPORTUNITY_QUERY_DEFAULTS[key];
+    if (value === "" || value === defaultValue) continue;
+    params[OPPORTUNITY_QUERY_URL_KEYS[key] || key] = value;
+  }
+
+  return params;
+}
+
+function writeOpportunityQueryUrl(values, mode = "replace") {
+  const params = new URLSearchParams(opportunityQueryParameters(values));
+  const query = params.toString();
+  const path = `${window.location.pathname}${query ? `?${query}` : ""}`;
+  window.history[mode === "push" ? "pushState" : "replaceState"]({}, "", path);
+}
+
+function decimalCurrency(value) {
+  const match = String(value ?? "0")
+    .trim()
+    .match(/^(-?)(\d+)(?:\.(\d+))?$/);
+  if (!match) return "$0.00";
+  const integer = match[2].replace(/^0+(?=\d)/, "") || "0";
+  const fraction = (match[3] || "").padEnd(2, "0").slice(0, 2);
+  const isZero = /^0+$/.test(integer) && /^0+$/.test(fraction);
+  const sign = match[1] && !isZero ? "-" : "";
+  return `${sign}$${integer.replace(/\B(?=(\d{3})+(?!\d))/g, ",")}.${fraction}`;
+}
+
+function safeWholeNumber(value) {
+  return Math.max(0, Math.trunc(finiteValue(value, 0)));
+}
+
+function normalizeDashboard(payload) {
+  const source = unwrap(payload, "dashboard") || {};
+  const summary = source.summary || {};
+  const list = (value) => (Array.isArray(value) ? value : []);
+
+  return {
+    summary: {
+      totalOpportunities: safeWholeNumber(summary.total_opportunities),
+      askingPricePipeline:
+        summary.total_asking_price_pipeline ?? "0.00",
+      approvedProjectCost: summary.approved_project_cost ?? "0.00",
+      approvedProjectedProfit:
+        summary.approved_projected_profit ?? "0.00",
+      pendingApprovalCount: safeWholeNumber(
+        summary.pending_approval_count,
+      ),
+      overdueTaskCount: safeWholeNumber(summary.overdue_task_count),
+      aiAnalysesUsed: safeWholeNumber(summary.ai_analyses_used),
+      aiAllowanceRemaining: safeWholeNumber(
+        summary.ai_allowance_remaining,
+      ),
+    },
+    opportunitiesByStage: list(source.opportunities_by_stage),
+    opportunitiesByStatus: list(source.opportunities_by_status),
+    pendingApprovals: list(source.pending_approvals),
+    overdueTasks: list(source.overdue_tasks),
+    aiUsage: source.ai_usage || {},
+    recentActivity: list(source.recent_activity),
+  };
+}
+
+const EMPTY_DASHBOARD = normalizeDashboard({});
 
 function routeName() {
   const path = window.location.pathname.replace(/\/+$/, "") || "/";
@@ -2076,30 +2313,159 @@ function ProductApp({ session, onSessionChanged, onLogout }) {
   const [view, setView] = useState("list");
   const [opportunities, setOpportunities] = useState([]);
   const [selected, setSelected] = useState(null);
-  const [status, setStatus] = useState("loading");
-  const [error, setError] = useState("");
+  const [listStatus, setListStatus] = useState("loading");
+  const [listError, setListError] = useState("");
+  const [pagination, setPagination] = useState(() =>
+    opportunitySearchPage({}, 1),
+  );
+  const [dashboard, setDashboard] = useState(EMPTY_DASHBOARD);
+  const [dashboardStatus, setDashboardStatus] = useState("loading");
+  const [dashboardError, setDashboardError] = useState("");
+  const [memberships, setMemberships] = useState([]);
+  const [membershipStatus, setMembershipStatus] = useState("loading");
+  const [membershipError, setMembershipError] = useState("");
+  const [opportunityQuery, setOpportunityQuery] = useState(() =>
+    opportunityQueryFromUrl(),
+  );
+  const opportunityQueryRef = useRef(opportunityQuery);
+  const listRequestRef = useRef(0);
+  const dashboardRequestRef = useRef(0);
+  const membershipRequestRef = useRef(0);
   const readOnly = isViewerRole(session.role);
 
-  const loadOpportunities = async () => {
-    setStatus("loading");
-    setError("");
+  const loadOpportunities = async (values = opportunityQueryRef.current) => {
+    const requestId = listRequestRef.current + 1;
+    listRequestRef.current = requestId;
+    setListStatus("loading");
+    setListError("");
     try {
-      const payload = await api("/api/opportunities/");
-      setOpportunities(opportunityList(payload));
-      setStatus("ready");
+      const payload = await listOpportunitySearch(
+        opportunityQueryParameters(values),
+      );
+      if (requestId !== listRequestRef.current) return;
+      const page = opportunitySearchPage(payload, values.page);
+      setOpportunities(page.results);
+      setPagination(page);
+      setListStatus("ready");
     } catch (requestError) {
+      if (requestId !== listRequestRef.current) return;
       if (requestError.status === 401) {
         await onSessionChanged();
         return;
       }
-      setError(requestError.message);
-      setStatus("error");
+      const pageError =
+        requestError.details?.page ??
+        requestError.details?.errors?.page ??
+        requestError.details?.error?.page;
+      if (requestError.status === 400 && values.page > 1 && pageError) {
+        const firstPage = normalizeOpportunityQuery({
+          ...values,
+          page: 1,
+        });
+        opportunityQueryRef.current = firstPage;
+        writeOpportunityQueryUrl(firstPage, "replace");
+        setOpportunityQuery(firstPage);
+        return;
+      }
+      setListError(requestError.message);
+      setListStatus("error");
+    }
+  };
+
+  const loadDashboard = async () => {
+    const requestId = dashboardRequestRef.current + 1;
+    dashboardRequestRef.current = requestId;
+    setDashboardStatus("loading");
+    setDashboardError("");
+    try {
+      const payload = await getDashboardSummary();
+      if (requestId !== dashboardRequestRef.current) return;
+      setDashboard(normalizeDashboard(payload));
+      setDashboardStatus("ready");
+    } catch (requestError) {
+      if (requestId !== dashboardRequestRef.current) return;
+      if (requestError.status === 401) {
+        await onSessionChanged();
+        return;
+      }
+      setDashboardError(requestError.message);
+      setDashboardStatus("error");
+    }
+  };
+
+  const loadMemberships = async () => {
+    const requestId = membershipRequestRef.current + 1;
+    membershipRequestRef.current = requestId;
+    setMembershipStatus("loading");
+    setMembershipError("");
+    try {
+      const payload = await listMemberships();
+      if (requestId !== membershipRequestRef.current) return;
+      setMemberships(
+        membershipList(payload).filter((membership) => membership.isActive),
+      );
+      setMembershipStatus("ready");
+    } catch (requestError) {
+      if (requestId !== membershipRequestRef.current) return;
+      setMemberships([]);
+      setMembershipError(
+        requestError.message ||
+          "Workspace member filters could not be loaded.",
+      );
+      setMembershipStatus("error");
     }
   };
 
   useEffect(() => {
-    loadOpportunities();
+    writeOpportunityQueryUrl(opportunityQueryRef.current, "replace");
+    loadDashboard();
+    loadMemberships();
   }, []);
+
+  useEffect(() => {
+    loadOpportunities(opportunityQuery);
+  }, [JSON.stringify(opportunityQuery)]);
+
+  useEffect(() => {
+    const restoreQuery = () => {
+      const restored = opportunityQueryFromUrl();
+      listRequestRef.current += 1;
+      opportunityQueryRef.current = restored;
+      setOpportunityQuery(restored);
+    };
+    window.addEventListener("popstate", restoreQuery);
+    return () => window.removeEventListener("popstate", restoreQuery);
+  }, []);
+
+  const changeOpportunityQuery = (
+    changes,
+    { resetPage = true, mode = "push" } = {},
+  ) => {
+    const next = normalizeOpportunityQuery({
+      ...opportunityQueryRef.current,
+      ...changes,
+      page: resetPage
+        ? 1
+        : (changes.page ?? opportunityQueryRef.current.page),
+    });
+    const currentKey = JSON.stringify(opportunityQueryRef.current);
+    const nextKey = JSON.stringify(next);
+    if (currentKey === nextKey) return;
+    listRequestRef.current += 1;
+    opportunityQueryRef.current = next;
+    writeOpportunityQueryUrl(next, mode);
+    setOpportunityQuery(next);
+  };
+
+  const refreshDashboard = () => {
+    loadDashboard();
+    loadMemberships();
+  };
+
+  const refreshAll = () => {
+    refreshDashboard();
+    loadOpportunities(opportunityQueryRef.current);
+  };
 
   const openOpportunity = async (opportunity) => {
     setSelected(opportunity);
@@ -2113,8 +2479,8 @@ function ProductApp({ session, onSessionChanged, onLogout }) {
       );
       setView("workspace");
     } catch (requestError) {
-      setError(requestError.message);
-      setStatus("error");
+      setListError(requestError.message);
+      setListStatus("error");
       setView("list");
     }
   };
@@ -2165,9 +2531,14 @@ function ProductApp({ session, onSessionChanged, onLogout }) {
         organization={session.organization}
         user={session.user}
         role={session.role}
-        readOnly={readOnly}
-        onBack={() => setView("list")}
-        onEdit={() => setView("edit")}
+        readOnly={readOnly || selected.status === "archived"}
+        onBack={() => {
+          setView("list");
+          refreshAll();
+        }}
+        onEdit={() => {
+          if (selected.status !== "archived") setView("edit");
+        }}
         onChanged={saveOpportunity}
       />
     );
@@ -2176,12 +2547,23 @@ function ProductApp({ session, onSessionChanged, onLogout }) {
   return (
     <OpportunityDashboard
       session={session}
+      dashboard={dashboard}
+      dashboardStatus={dashboardStatus}
+      dashboardError={dashboardError}
       opportunities={opportunities}
-      status={status}
-      error={error}
+      pagination={pagination}
+      status={listStatus}
+      error={listError}
+      query={opportunityQuery}
+      memberships={memberships}
+      membershipStatus={membershipStatus}
+      membershipError={membershipError}
       readOnly={readOnly}
-      onRetry={loadOpportunities}
-      onRefresh={loadOpportunities}
+      onDashboardRetry={loadDashboard}
+      onMembershipRetry={loadMemberships}
+      onRetry={() => loadOpportunities(opportunityQueryRef.current)}
+      onRefresh={refreshAll}
+      onQueryChange={changeOpportunityQuery}
       onNew={() => setView("new")}
       onOpen={openOpportunity}
       onLogout={onLogout}
@@ -2191,34 +2573,43 @@ function ProductApp({ session, onSessionChanged, onLogout }) {
 
 function OpportunityDashboard({
   session,
+  dashboard,
+  dashboardStatus,
+  dashboardError,
   opportunities,
+  pagination,
   status,
   error,
+  query,
+  memberships,
+  membershipStatus,
+  membershipError,
   readOnly,
+  onDashboardRetry,
+  onMembershipRetry,
   onRetry,
   onRefresh,
+  onQueryChange,
   onNew,
   onOpen,
   onLogout,
 }) {
-  const [query, setQuery] = useState("");
-  const filtered = useMemo(() => {
-    const term = query.trim().toLowerCase();
-    if (!term) return opportunities;
-    return opportunities.filter((item) =>
-      [
-        item.name,
-        item.market,
-        item.address,
-        item.parcelNumber,
-        item.county,
-        item.zoningCode,
-      ]
-        .join(" ")
-        .toLowerCase()
-        .includes(term),
-    );
-  }, [opportunities, query]);
+  const [searchDraft, setSearchDraft] = useState(query.q);
+  const timezone = timezoneName(session.organization);
+  const hasQuery = Object.entries(query).some(
+    ([key, value]) =>
+      !["ordering", "page"].includes(key) &&
+      value !== OPPORTUNITY_QUERY_DEFAULTS[key],
+  );
+
+  useEffect(() => {
+    setSearchDraft(query.q);
+  }, [query.q]);
+
+  const submitSearch = (event) => {
+    event.preventDefault();
+    onQueryChange({ q: searchDraft });
+  };
 
   return (
     <div className="dashboard-shell ui">
@@ -2242,77 +2633,701 @@ function OpportunityDashboard({
 
         {readOnly && <ReadOnlyBanner />}
 
-        <div className="list-toolbar">
-          <label className="search-control">
-            <Search size={16} aria-hidden="true" />
-            <span className="sr-only">Search opportunities</span>
-            <input
-              type="search"
-              placeholder="Search name, address, market, or parcel number"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-          </label>
-          <button
-            className="icon-button"
-            type="button"
-            onClick={onRefresh}
-            disabled={status === "loading"}
-            aria-label="Refresh opportunities"
-          >
-            <RefreshCcw
-              size={16}
-              className={status === "loading" ? "spinner" : ""}
-            />
-          </button>
-        </div>
+        <DashboardOverview
+          dashboard={dashboard}
+          status={dashboardStatus}
+          error={dashboardError}
+          timezone={timezone}
+          onRetry={onDashboardRetry}
+        />
 
-        {status === "loading" && (
-          <InlineState title="Loading opportunities" loading />
-        )}
-        {status === "error" && (
-          <InlineState
-            title="Opportunities could not be loaded"
-            message={error}
-            actionLabel="Try again"
-            onAction={onRetry}
-          />
-        )}
-        {status === "ready" && opportunities.length === 0 && (
-          <InlineState
-            Icon={MapPin}
-            title="No opportunities yet"
-            message={
-              readOnly
-                ? "An Organization Owner or Acquisition Analyst can add the first parcel."
-                : "Create the first parcel to start your development pipeline."
-            }
-            actionLabel={readOnly ? undefined : "Create opportunity"}
-            onAction={readOnly ? undefined : onNew}
-          />
-        )}
-        {status === "ready" &&
-          opportunities.length > 0 &&
-          filtered.length === 0 && (
-            <InlineState
-              Icon={Search}
-              title="No matching opportunities"
-              message="Try a different name, address, market, or parcel number."
-            />
-          )}
-        {status === "ready" && filtered.length > 0 && (
-          <div className="opportunity-grid">
-            {filtered.map((opportunity) => (
-              <OpportunityCard
-                key={opportunity.id}
-                opportunity={opportunity}
-                onOpen={() => onOpen(opportunity)}
+        <section
+          className="opportunity-explorer"
+          aria-labelledby="opportunity-explorer-title"
+        >
+          <div className="opportunity-list-heading">
+            <div>
+              <div className="card-eyebrow mono">OPPORTUNITY EXPLORER</div>
+              <h2 id="opportunity-explorer-title" className="disp">
+                Search the pipeline
+              </h2>
+              <p>
+                {status === "ready"
+                  ? `${pagination.count} ${
+                      pagination.count === 1
+                        ? "opportunity"
+                        : "opportunities"
+                    } in this result set.`
+                  : status === "loading"
+                    ? "Loading the current result set."
+                    : "Result count unavailable."}
+              </p>
+            </div>
+            <button
+              className="icon-button"
+              type="button"
+              onClick={onRefresh}
+              disabled={status === "loading" || dashboardStatus === "loading"}
+              aria-label="Refresh opportunities and dashboard"
+            >
+              <RefreshCcw
+                size={16}
+                className={
+                  status === "loading" || dashboardStatus === "loading"
+                    ? "spinner"
+                    : ""
+                }
               />
-            ))}
+              <span>Refresh</span>
+            </button>
           </div>
-        )}
+
+          <form className="list-toolbar" role="search" onSubmit={submitSearch}>
+            <label className="search-control">
+              <Search size={16} aria-hidden="true" />
+              <span className="sr-only">Search opportunities</span>
+              <input
+                type="search"
+                placeholder="Search name, code, parcel, address, APN, market, or member"
+                value={searchDraft}
+                onChange={(event) => setSearchDraft(event.target.value)}
+              />
+            </label>
+            <button
+              className="secondary-button"
+              type="submit"
+              disabled={status === "loading" && searchDraft === query.q}
+            >
+              <Search size={15} /> Search
+            </button>
+          </form>
+
+          <OpportunityFilters
+            query={query}
+            memberships={memberships}
+            membershipStatus={membershipStatus}
+            membershipError={membershipError}
+            hasQuery={hasQuery}
+            onChange={onQueryChange}
+            onMembershipRetry={onMembershipRetry}
+          />
+
+          <div className="opportunity-results" aria-live="polite">
+            {status === "loading" && (
+              <InlineState title="Loading opportunities" loading />
+            )}
+            {status === "error" && (
+              <InlineState
+                title="Opportunities could not be loaded"
+                message={error}
+                actionLabel="Try again"
+                onAction={onRetry}
+              />
+            )}
+            {status === "ready" && pagination.count === 0 && !hasQuery && (
+              <InlineState
+                Icon={MapPin}
+                title="No opportunities yet"
+                message={
+                  readOnly
+                    ? "An Organization Owner or Team Member can add the first parcel."
+                    : "Create the first parcel to start your development pipeline."
+                }
+                actionLabel={readOnly ? undefined : "Create opportunity"}
+                onAction={readOnly ? undefined : onNew}
+              />
+            )}
+            {status === "ready" && pagination.count === 0 && hasQuery && (
+              <InlineState
+                Icon={Search}
+                title="No matching opportunities"
+                message="Clear a filter or try another search term."
+              />
+            )}
+            {status === "ready" && opportunities.length > 0 && (
+              <>
+                <div className="opportunity-grid">
+                  {opportunities.map((opportunity) => (
+                    <OpportunityCard
+                      key={opportunity.id}
+                      opportunity={opportunity}
+                      onOpen={() => onOpen(opportunity)}
+                    />
+                  ))}
+                </div>
+                <OpportunityPagination
+                  pagination={pagination}
+                  onPage={(page) =>
+                    onQueryChange(
+                      { page },
+                      { resetPage: false },
+                    )
+                  }
+                />
+              </>
+            )}
+          </div>
+        </section>
       </main>
     </div>
+  );
+}
+
+function DashboardOverview({ dashboard, status, error, timezone, onRetry }) {
+  if (status === "loading") {
+    return (
+      <section className="dashboard-overview" aria-label="Workspace dashboard">
+        <InlineState title="Loading workspace dashboard" loading />
+      </section>
+    );
+  }
+
+  if (status === "error") {
+    return (
+      <section className="dashboard-overview" aria-label="Workspace dashboard">
+        <InlineState
+          title="Dashboard could not be loaded"
+          message={error}
+          actionLabel="Try again"
+          onAction={onRetry}
+        />
+      </section>
+    );
+  }
+
+  const summary = dashboard.summary;
+  const stageCounts = new Map(
+    dashboard.opportunitiesByStage.map((item) => [
+      safeWholeNumber(item.sequence),
+      safeWholeNumber(item.count),
+    ]),
+  );
+
+  return (
+    <section className="dashboard-overview" aria-labelledby="dashboard-title">
+      <div className="dashboard-section-heading">
+        <div>
+          <div className="card-eyebrow mono">WORKSPACE OVERVIEW</div>
+          <h2 id="dashboard-title" className="disp">
+            Development dashboard
+          </h2>
+        </div>
+        <span className="dashboard-scope mono">
+          CURRENT PIPELINE - TENANT PRIVATE
+        </span>
+      </div>
+
+      <div className="dashboard-summary-grid">
+        <DashboardMetric
+          testId="dashboard-total-opportunities"
+          Icon={MapPin}
+          label="Current pipeline"
+          value={summary.totalOpportunities}
+          qualifier="Non-archived opportunities"
+        />
+        <DashboardMetric
+          testId="dashboard-asking-pipeline"
+          Icon={TrendingUp}
+          label="Asking-price pipeline"
+          value={decimalCurrency(summary.askingPricePipeline)}
+          qualifier="Projected - asking prices"
+        />
+        <DashboardMetric
+          testId="dashboard-approved-cost"
+          Icon={Landmark}
+          label="Project cost"
+          value={decimalCurrency(summary.approvedProjectCost)}
+          qualifier="Approved scenarios only"
+        />
+        <DashboardMetric
+          testId="dashboard-approved-profit"
+          Icon={CheckCircle2}
+          label="Projected profit"
+          value={decimalCurrency(summary.approvedProjectedProfit)}
+          qualifier="Approved scenarios only"
+        />
+        <DashboardMetric
+          testId="dashboard-pending-approvals"
+          Icon={ShieldCheck}
+          label="Pending approvals"
+          value={summary.pendingApprovalCount}
+          qualifier="Owner review queue"
+        />
+        <DashboardMetric
+          testId="dashboard-overdue-tasks"
+          Icon={CalendarClock}
+          label="Overdue tasks"
+          value={summary.overdueTaskCount}
+          qualifier="Open action items"
+          warning={summary.overdueTaskCount > 0}
+        />
+        <DashboardMetric
+          testId="dashboard-ai-usage"
+          Icon={Gauge}
+          label="AI analyses this month"
+          value={summary.aiAnalysesUsed}
+          qualifier={`${summary.aiAllowanceRemaining} allowance remaining`}
+        />
+      </div>
+
+      <div className="dashboard-breakdown-grid">
+        <section
+          className="dashboard-panel dashboard-stage-panel"
+          aria-labelledby="stage-breakdown-title"
+        >
+          <div className="dashboard-panel-heading">
+            <div>
+              <span className="mono">WORKFLOW DISTRIBUTION</span>
+              <h3 id="stage-breakdown-title">Opportunities by stage</h3>
+            </div>
+            <strong>{summary.totalOpportunities}</strong>
+          </div>
+          <ol className="dashboard-stage-list">
+            {STAGES.map((stage, index) => {
+              const count = stageCounts.get(index + 1) || 0;
+              return (
+                <li key={stage.key}>
+                  <span className="dashboard-stage-number mono">
+                    {String(index + 1).padStart(2, "0")}
+                  </span>
+                  <span>{stage.label}</span>
+                  <strong>{count}</strong>
+                </li>
+              );
+            })}
+          </ol>
+        </section>
+
+        <section
+          className="dashboard-panel"
+          aria-labelledby="status-breakdown-title"
+        >
+          <div className="dashboard-panel-heading">
+            <div>
+              <span className="mono">PIPELINE STATUS</span>
+              <h3 id="status-breakdown-title">Opportunities by status</h3>
+            </div>
+          </div>
+          <div className="dashboard-status-list">
+            {dashboard.opportunitiesByStatus.length ? (
+              dashboard.opportunitiesByStatus.map((item) => (
+                <div key={item.status}>
+                  <span className={`status-marker status-${item.status}`} />
+                  <span>{item.label || item.status}</span>
+                  <strong>{safeWholeNumber(item.count)}</strong>
+                </div>
+              ))
+            ) : (
+              <p className="dashboard-empty-copy">
+                No current pipeline statuses yet.
+              </p>
+            )}
+          </div>
+
+          <DashboardQueue
+            title="Pending approvals"
+            empty="No stages are waiting for Owner approval."
+            total={summary.pendingApprovalCount}
+            itemLabel="approvals"
+            items={dashboard.pendingApprovals}
+            renderItem={(item) => (
+              <>
+                <strong>{item.opportunity_name || "Saved opportunity"}</strong>
+                <span>{item.stage_name || "Workflow stage"}</span>
+                <small>
+                  Requested by {item.requested_by_email || "a team member"}
+                  {item.requested_at
+                    ? ` - ${formatZonedDateTime(item.requested_at, timezone)}`
+                    : ""}
+                </small>
+              </>
+            )}
+          />
+
+          <DashboardQueue
+            title="Overdue tasks"
+            empty="No tasks are overdue."
+            total={summary.overdueTaskCount}
+            itemLabel="tasks"
+            warning
+            items={dashboard.overdueTasks}
+            renderItem={(item) => (
+              <>
+                <strong>{item.title || "Saved task"}</strong>
+                <span>{item.opportunity_name || "Saved opportunity"}</span>
+                <small>
+                  {item.assignee_email || "Unassigned"}
+                  {item.due_at
+                    ? ` - Due ${formatZonedDateTime(item.due_at, timezone)}`
+                    : ""}
+                </small>
+              </>
+            )}
+          />
+        </section>
+      </div>
+
+      <section
+        className="dashboard-panel dashboard-activity-panel"
+        aria-labelledby="recent-activity-title"
+      >
+        <div className="dashboard-panel-heading">
+          <div>
+            <span className="mono">AUDIT TRAIL</span>
+            <h3 id="recent-activity-title">Recent opportunity activity</h3>
+          </div>
+        </div>
+        {dashboard.recentActivity.length ? (
+          <ol className="dashboard-activity-list">
+            {dashboard.recentActivity.map((item) => (
+              <li key={item.id}>
+                <span className="activity-dot" aria-hidden="true" />
+                <div>
+                  <strong>
+                    {item.description || "Opportunity activity recorded."}
+                  </strong>
+                  <span>
+                    {item.opportunity_name
+                      ? `${item.opportunity_name} - `
+                      : ""}
+                    {item.actor_email || "System"}
+                    {item.occurred_at
+                      ? ` - ${formatZonedDateTime(item.occurred_at, timezone)}`
+                      : ""}
+                  </span>
+                </div>
+                <small className="mono">
+                  {String(item.event_type || "opportunity.activity")
+                    .replace(/[._]/g, " ")
+                    .toUpperCase()}
+                </small>
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <p className="dashboard-empty-copy">
+            Recent opportunity activity will appear here.
+          </p>
+        )}
+      </section>
+    </section>
+  );
+}
+
+function DashboardMetric({
+  Icon,
+  label,
+  value,
+  qualifier,
+  warning = false,
+  testId,
+}) {
+  return (
+    <article
+      className={`dashboard-metric ${warning ? "warning" : ""}`}
+      data-testid={testId}
+    >
+      <span className="dashboard-metric-icon">
+        <Icon size={17} />
+      </span>
+      <span className="mono">{label.toUpperCase()}</span>
+      <strong className="disp">{value}</strong>
+      <small>{qualifier}</small>
+    </article>
+  );
+}
+
+function DashboardQueue({
+  title,
+  empty,
+  items,
+  total = items.length,
+  itemLabel = "items",
+  renderItem,
+  warning = false,
+}) {
+  const visibleItems = items.slice(0, 5);
+  const authoritativeTotal = Math.max(safeWholeNumber(total), items.length);
+  return (
+    <section className={`dashboard-queue ${warning ? "warning" : ""}`}>
+      <div className="dashboard-queue-heading">
+        <h4>{title}</h4>
+        <span className="mono">{authoritativeTotal}</span>
+      </div>
+      {visibleItems.length ? (
+        <ol>
+          {visibleItems.map((item) => (
+            <li key={item.id}>{renderItem(item)}</li>
+          ))}
+        </ol>
+      ) : (
+        <p className="dashboard-empty-copy">
+          {authoritativeTotal
+            ? `${authoritativeTotal} ${itemLabel} are recorded, but their details are not currently available.`
+            : empty}
+        </p>
+      )}
+      {authoritativeTotal > visibleItems.length &&
+        visibleItems.length > 0 && (
+          <p className="dashboard-queue-count mono">
+            SHOWING {visibleItems.length} OF {authoritativeTotal}{" "}
+            {itemLabel.toUpperCase()}
+          </p>
+        )}
+    </section>
+  );
+}
+
+function OpportunityFilters({
+  query,
+  memberships,
+  membershipStatus,
+  membershipError,
+  hasQuery,
+  onChange,
+  onMembershipRetry,
+}) {
+  const [stateDraft, setStateDraft] = useState(query.state);
+  const update = (key) => (event) => onChange({ [key]: event.target.value });
+
+  useEffect(() => {
+    setStateDraft(query.state);
+  }, [query.state]);
+
+  const updateStateDraft = (event) => {
+    const next = event.target.value
+      .toUpperCase()
+      .replace(/[^A-Z]/g, "")
+      .slice(0, 2);
+    setStateDraft(next);
+    if (next === "" || next.length === 2) {
+      onChange({ state: next });
+    }
+  };
+
+  return (
+    <fieldset className="opportunity-filter-panel">
+      <legend>Filter and sort opportunities</legend>
+      <div className="opportunity-filter-grid">
+        <DashboardFilter label="Workflow stage">
+          <select value={query.stage} onChange={update("stage")}>
+            <option value="">All stages</option>
+            {STAGES.map((stage, index) => (
+              <option key={stage.key} value={index + 1}>
+                {index + 1}. {stage.label}
+              </option>
+            ))}
+          </select>
+        </DashboardFilter>
+        <DashboardFilter label="Opportunity status">
+          <select value={query.status} onChange={update("status")}>
+            <option value="">All statuses</option>
+            <option value="active">Active</option>
+            <option value="completed">Completed</option>
+          </select>
+        </DashboardFilter>
+        <DashboardFilter label="Strategy">
+          <select value={query.strategy} onChange={update("strategy")}>
+            <option value="">Rent or sell</option>
+            <option value="rent">Rent</option>
+            <option value="sell">Sell</option>
+          </select>
+        </DashboardFilter>
+        <DashboardFilter label="Archive status">
+          <select
+            value={query.archiveState}
+            onChange={update("archiveState")}
+          >
+            <option value="active">Current pipeline records</option>
+            <option value="archived">Archived records</option>
+            <option value="all">Current and archived</option>
+          </select>
+        </DashboardFilter>
+        <DashboardFilter label="State">
+          <input
+            value={stateDraft}
+            maxLength={2}
+            placeholder="SC"
+            pattern="[A-Za-z]{2}"
+            autoCapitalize="characters"
+            aria-label="State"
+            aria-describedby="opportunity-state-filter-hint"
+            onChange={updateStateDraft}
+          />
+          <small
+            id="opportunity-state-filter-hint"
+            className="dashboard-filter-hint"
+            aria-live="polite"
+          >
+            {stateDraft.length === 1
+              ? "Enter the second letter to apply this filter."
+              : "Enter a two-letter US state code."}
+          </small>
+        </DashboardFilter>
+        <DashboardFilter label="County or jurisdiction">
+          <input
+            value={query.county}
+            placeholder="York"
+            onChange={update("county")}
+          />
+        </DashboardFilter>
+        <DashboardFilter label="Opportunity owner">
+          <select
+            value={query.owner}
+            disabled={membershipStatus !== "ready"}
+            onChange={update("owner")}
+          >
+            <option value="">All owners</option>
+            {memberships.map((membership) => (
+              <option key={membership.id} value={membership.id}>
+                {membership.name}
+              </option>
+            ))}
+          </select>
+        </DashboardFilter>
+        <DashboardFilter label="Assigned member">
+          <select
+            value={query.assigned}
+            disabled={membershipStatus !== "ready"}
+            onChange={update("assigned")}
+          >
+            <option value="">Anyone</option>
+            {memberships.map((membership) => (
+              <option key={membership.id} value={membership.id}>
+                {membership.name}
+              </option>
+            ))}
+          </select>
+        </DashboardFilter>
+        <DashboardFilter label="Approval state">
+          <select
+            value={query.approvalState}
+            onChange={update("approvalState")}
+          >
+            <option value="">Any approval state</option>
+            <option value="not_required">Not required</option>
+            <option value="editing">Editing</option>
+            <option value="requested">Requested</option>
+            <option value="approved">Approved</option>
+            <option value="rejected">Rejected</option>
+            <option value="stale">Stale</option>
+          </select>
+        </DashboardFilter>
+        <DashboardFilter label="Created from">
+          <input
+            type="date"
+            value={query.createdFrom}
+            onChange={update("createdFrom")}
+          />
+        </DashboardFilter>
+        <DashboardFilter label="Created to">
+          <input
+            type="date"
+            value={query.createdTo}
+            onChange={update("createdTo")}
+          />
+        </DashboardFilter>
+        <DashboardFilter label="Target from">
+          <input
+            type="date"
+            value={query.targetFrom}
+            onChange={update("targetFrom")}
+          />
+        </DashboardFilter>
+        <DashboardFilter label="Target to">
+          <input
+            type="date"
+            value={query.targetTo}
+            onChange={update("targetTo")}
+          />
+        </DashboardFilter>
+        <DashboardFilter label="Sort opportunities" wide>
+          <select value={query.ordering} onChange={update("ordering")}>
+            {OPPORTUNITY_SORT_OPTIONS.map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </DashboardFilter>
+        {membershipStatus === "loading" && (
+          <div className="member-filter-state" role="status">
+            <Loader2 className="spinner" size={14} />
+            <span>Loading workspace member filters</span>
+          </div>
+        )}
+        {membershipStatus === "error" && (
+          <div className="member-filter-state error" role="alert">
+            <AlertTriangle size={15} />
+            <span>
+              {membershipError ||
+                "Workspace member filters could not be loaded."}
+            </span>
+            <button
+              className="text-button"
+              type="button"
+              onClick={onMembershipRetry}
+            >
+              Retry member filters
+            </button>
+          </div>
+        )}
+      </div>
+      <div className="opportunity-filter-actions">
+        <span className="mono">
+          {hasQuery
+            ? "FILTERED RESULTS"
+            : query.ordering !== OPPORTUNITY_QUERY_DEFAULTS.ordering
+              ? "SORTED RESULTS"
+              : "CURRENT PIPELINE DEFAULT"}
+        </span>
+        <button
+          className="text-button"
+          type="button"
+          disabled={!hasQuery && query.ordering === "-updated_at"}
+          onClick={() => onChange({ ...OPPORTUNITY_QUERY_DEFAULTS })}
+        >
+          <X size={14} /> Clear filters
+        </button>
+      </div>
+    </fieldset>
+  );
+}
+
+function DashboardFilter({ label, children, wide = false }) {
+  return (
+    <label className={`dashboard-filter ${wide ? "wide" : ""}`}>
+      <span className="mono">{label.toUpperCase()}</span>
+      {children}
+    </label>
+  );
+}
+
+function OpportunityPagination({ pagination, onPage }) {
+  if (pagination.totalPages <= 1) return null;
+  return (
+    <nav className="opportunity-pagination" aria-label="Opportunity pages">
+      <button
+        className="secondary-button"
+        type="button"
+        disabled={!pagination.previous}
+        onClick={() => onPage(pagination.page - 1)}
+      >
+        <ArrowLeft size={14} /> Previous page
+      </button>
+      <span className="mono" aria-live="polite">
+        PAGE {pagination.page} OF {pagination.totalPages} - {pagination.count}{" "}
+        RECORDS
+      </span>
+      <button
+        className="secondary-button"
+        type="button"
+        disabled={!pagination.next}
+        onClick={() => onPage(pagination.page + 1)}
+      >
+        Next page <ChevronRight size={14} />
+      </button>
+    </nav>
   );
 }
 
@@ -2636,13 +3651,28 @@ function NotificationCenter({ timezone = "UTC" }) {
 function OpportunityCard({ opportunity, onOpen }) {
   const StageIcon = STAGES[opportunity.currentStage].Icon;
   return (
-    <article className="opportunity-card">
+    <article
+      className={`opportunity-card ${
+        opportunity.status === "archived" ? "archived" : ""
+      }`}
+    >
       <div className="opportunity-card-top">
         <span className="parcel-icon">
           <MapPin size={17} />
         </span>
-        <span className="stage-pill mono">
-          STAGE {opportunity.currentStage + 1} OF 9
+        <span className="opportunity-card-badges">
+          {opportunity.code && (
+            <span className="opportunity-code mono">{opportunity.code}</span>
+          )}
+          <span
+            className={`stage-pill mono ${
+              opportunity.status === "archived" ? "archived" : ""
+            }`}
+          >
+            {opportunity.status === "archived"
+              ? "ARCHIVED"
+              : `STAGE ${opportunity.currentStage + 1} OF 9`}
+          </span>
         </span>
       </div>
       <h2 className="disp">{opportunity.name}</h2>
@@ -2668,7 +3698,11 @@ function OpportunityCard({ opportunity, onOpen }) {
         </div>
       </div>
       <div className="opportunity-card-footer">
-        <span className="mono">UPDATED {formatDate(opportunity.updatedAt)}</span>
+        <span className="mono">
+          {opportunity.targetDate
+            ? `TARGET ${formatDate(opportunity.targetDate)}`
+            : `UPDATED ${formatDate(opportunity.updatedAt)}`}
+        </span>
         <button className="open-button" type="button" onClick={onOpen}>
           Open <ChevronRight size={15} />
         </button>
@@ -2701,15 +3735,16 @@ function InlineState({
   );
 }
 
-function ReadOnlyBanner() {
+function ReadOnlyBanner({ archived = false }) {
   return (
     <div className="readonly-banner" role="status">
       <Eye size={17} />
       <div>
         <strong>Read-only workspace</strong>
         <span>
-          Viewers can review saved opportunities and reached stages but cannot
-          create, edit, or advance records.
+          {archived
+            ? "Archived opportunities remain available for review but cannot be edited or advanced."
+            : "Viewers can review saved opportunities and reached stages but cannot create, edit, or advance records."}
         </span>
       </div>
     </div>
@@ -3237,7 +4272,7 @@ function OpportunityWorkspace({
             )}
           </div>
         </header>
-        {readOnly && <ReadOnlyBanner />}
+        {readOnly && <ReadOnlyBanner archived={record.status === "archived"} />}
         <div className="workspace-body">
           <main ref={mainRef} className="stage-canvas bs-scroll">
             {selectedStage === 0 ? (

@@ -14,6 +14,7 @@ from .models import (
     Membership,
     Notification,
     Opportunity,
+    OpportunityAssignment,
     Organization,
     Parcel,
     StageRecord,
@@ -79,6 +80,7 @@ class ReadOnlyLifecycleAdmin(admin.ModelAdmin):
 
 
 admin.site.register(Opportunity, ReadOnlyLifecycleAdmin)
+admin.site.register(OpportunityAssignment, ReadOnlyLifecycleAdmin)
 admin.site.register(Parcel, ReadOnlyLifecycleAdmin)
 admin.site.register(StageRecord, ReadOnlyLifecycleAdmin)
 admin.site.register(StageTransition, ReadOnlyLifecycleAdmin)

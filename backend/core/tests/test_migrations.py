@@ -24,7 +24,7 @@ STAGE_DEFINITIONS = (
 
 class ApprovalWorkflowMigrationTests(TransactionTestCase):
     migrate_from = [("core", "0003_stage_approval_workflow")]
-    migrate_to = [("core", "0009_collaboration")]
+    migrate_to = [("core", "0010_dashboard_search")]
 
     def setUp(self):
         super().setUp()
@@ -50,6 +50,7 @@ class ApprovalWorkflowMigrationTests(TransactionTestCase):
         StageRecord = apps.get_model("core", "StageRecord")
         StageTransition = apps.get_model("core", "StageTransition")
         Approval = apps.get_model("core", "Approval")
+        AuditEvent = apps.get_model("core", "AuditEvent")
 
         organization = Organization.objects.create(
             name="Legacy Development",
@@ -139,6 +140,16 @@ class ApprovalWorkflowMigrationTests(TransactionTestCase):
             self_approval_confirmed=True,
         )
         self.legacy_approval_id = legacy_approval.pk
+        legacy_audit = AuditEvent.objects.create(
+            organization=organization,
+            actor=user,
+            event_type="approval.approved",
+            object_type="core.approval",
+            object_id=str(legacy_approval.pk),
+            description="Legacy approval audit.",
+            metadata={"legacy": True},
+        )
+        self.legacy_audit_id = legacy_audit.pk
         transitions = [
             StageTransition.objects.create(
                 organization=organization,
@@ -302,6 +313,10 @@ class ApprovalWorkflowMigrationTests(TransactionTestCase):
         Comment = self.apps.get_model("core", "Comment")
         Notification = self.apps.get_model("core", "Notification")
         Task = self.apps.get_model("core", "Task")
+        OpportunityAssignment = self.apps.get_model(
+            "core",
+            "OpportunityAssignment",
+        )
 
         self.assertEqual(Opportunity.objects.count(), 4)
         self.assertEqual(Parcel.objects.count(), 4)
@@ -312,6 +327,39 @@ class ApprovalWorkflowMigrationTests(TransactionTestCase):
         self.assertEqual(Task.objects.count(), 0)
         self.assertEqual(Comment.objects.count(), 0)
         self.assertEqual(Notification.objects.count(), 0)
+        self.assertEqual(OpportunityAssignment.objects.count(), 0)
+
+    def test_dashboard_search_migration_backfills_without_losing_records(self):
+        Opportunity = self.apps.get_model("core", "Opportunity")
+        Membership = self.apps.get_model("core", "Membership")
+        Parcel = self.apps.get_model("core", "Parcel")
+        AuditEvent = self.apps.get_model("core", "AuditEvent")
+
+        opportunities = list(
+            Opportunity.objects.order_by("organization_id", "id")
+        )
+        self.assertEqual(len(opportunities), 4)
+        self.assertEqual(
+            len({opportunity.code for opportunity in opportunities}),
+            4,
+        )
+        owner = Membership.objects.get(
+            organization_id=self.organization_id,
+            user_id=self.user_id,
+        )
+        for opportunity in opportunities:
+            self.assertTrue(opportunity.code.startswith("OPP-"))
+            self.assertEqual(opportunity.code, opportunity.code.upper())
+            self.assertEqual(opportunity.owner_id, owner.pk)
+            self.assertIsNone(opportunity.target_date)
+            parcel = Parcel.objects.get(opportunity_id=opportunity.pk)
+            self.assertEqual(parcel.name, opportunity.name)
+        audit = AuditEvent.objects.get(pk=self.legacy_audit_id)
+        self.assertTrue(audit.metadata["legacy"])
+        self.assertEqual(
+            audit.metadata["opportunity_id"],
+            str(self.reset_opportunity_id),
+        )
 
     def test_all_statuses_reset_but_status_and_stage_two_boundary_are_preserved(self):
         Opportunity = self.apps.get_model("core", "Opportunity")

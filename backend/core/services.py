@@ -98,6 +98,16 @@ def record_audit(
     description,
     metadata=None,
 ):
+    normalized_metadata = dict(metadata or {})
+    opportunity_id = getattr(target, "opportunity_id", None)
+    if (
+        not opportunity_id
+        and target._meta.label_lower == "core.comment"
+        and getattr(target, "task_id", None)
+    ):
+        opportunity_id = target.task.opportunity_id
+    if opportunity_id and "opportunity_id" not in normalized_metadata:
+        normalized_metadata["opportunity_id"] = str(opportunity_id)
     return AuditEvent.objects.create(
         organization=organization,
         actor=actor,
@@ -105,5 +115,5 @@ def record_audit(
         object_type=target._meta.label_lower,
         object_id=str(target.pk),
         description=description,
-        metadata=metadata or {},
+        metadata=normalized_metadata,
     )

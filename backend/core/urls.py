@@ -7,6 +7,7 @@ from .views import (
     AuditEventViewSet,
     CommentViewSet,
     CsrfView,
+    DashboardView,
     DocumentViewSet,
     FinancialScenarioViewSet,
     ForgotPasswordView,
@@ -67,6 +68,7 @@ urlpatterns = [
         name="reset-password",
     ),
     path("organizations/", OrganizationView.as_view(), name="organization"),
+    path("dashboard/", DashboardView.as_view(), name="dashboard"),
     path("worker-health/", WorkerHealthView.as_view(), name="worker-health"),
     path(
         "invitations/accept/",

@@ -160,11 +160,33 @@ function makeOpportunity(overrides = {}) {
   const status = overrides.status ?? "active";
   return {
     id: overrides.id ?? "opportunity-one",
+    code:
+      overrides.code ??
+      `BS-${String(overrides.id ?? "one")
+        .replace(/[^a-z0-9]/gi, "")
+        .slice(-8)
+        .toUpperCase()}`,
     name: overrides.name ?? "Watson Street Assemblage",
     description:
       overrides.description ?? "Infill development opportunity",
     status,
     current_stage: currentStage,
+    target_date: overrides.target_date ?? "2027-06-30",
+    owner: overrides.owner ?? "membership-owner",
+    owner_details:
+      overrides.owner_details ??
+      MEMBERSHIPS.find(
+        (membership) =>
+          membership.id === (overrides.owner ?? "membership-owner"),
+      ) ??
+      MEMBERSHIPS[0],
+    assigned_members: overrides.assigned_members ?? [],
+    assigned_member_details: overrides.assigned_member_details ?? [],
+    selected_strategy: overrides.selected_strategy ?? "",
+    approval_state:
+      overrides.approval_state ??
+      overrides.approval_states?.[currentStage] ??
+      (APPROVAL_GATES.has(currentStage) ? "editing" : "not_required"),
     parcel: {
       id: `parcel-${overrides.id ?? "one"}`,
       address_line1: "120 Watson Street",
@@ -191,8 +213,8 @@ function makeOpportunity(overrides = {}) {
         approvalOverrides: overrides.approval_overrides,
       }),
     created_by_email: USERS.owner.email,
-    created_at: NOW,
-    updated_at: LATER,
+    created_at: overrides.created_at ?? NOW,
+    updated_at: overrides.updated_at ?? LATER,
   };
 }
 
@@ -788,6 +810,229 @@ function makeNotification(overrides = {}) {
   };
 }
 
+function dashboardPayload(state) {
+  if (state.dashboard) return state.dashboard;
+  const active = state.opportunities.filter(
+    (opportunity) => opportunity.status !== "archived",
+  );
+  const statuses = ["active", "completed"].map((status) => ({
+    status,
+    label: status === "active" ? "Active" : "Completed",
+    count: active.filter((opportunity) => opportunity.status === status).length,
+  }));
+  const pendingApprovals = active.flatMap((opportunity) =>
+    opportunity.stages
+      .filter(
+        (stage) =>
+          stage.sequence === opportunity.current_stage &&
+          stage.approval_state === "requested",
+      )
+      .map((stage) => ({
+        id: stage.approval?.id ?? `${opportunity.id}-approval`,
+        opportunity_id: opportunity.id,
+        opportunity_name: opportunity.name,
+        stage_name: stage.name,
+        requested_by_email:
+          stage.approval?.requested_by_email ?? USERS.owner.email,
+        requested_at: stage.approval?.requested_at ?? NOW,
+      })),
+  );
+  const overdueTasks = state.tasks
+    .filter(
+      (task) =>
+        task.is_overdue && !["completed", "cancelled"].includes(task.status),
+    )
+    .map((task) => {
+      const opportunity = state.opportunities.find(
+        (item) => item.id === task.opportunity,
+      );
+      return {
+        id: task.id,
+        title: task.title,
+        opportunity_id: task.opportunity,
+        opportunity_name: opportunity?.name ?? "Saved opportunity",
+        assignee_email: task.assignee_email,
+        due_at: task.due_at,
+        priority: task.priority,
+      };
+    });
+  const askingPrice = active.reduce(
+    (total, opportunity) =>
+      total + Number(opportunity.parcel.asking_price || 0),
+    0,
+  );
+
+  return {
+    summary: {
+      total_opportunities: active.length,
+      total_asking_price_pipeline: askingPrice.toFixed(2),
+      approved_project_cost: "0.00",
+      approved_projected_profit: "0.00",
+      pending_approval_count: pendingApprovals.length,
+      overdue_task_count: overdueTasks.length,
+      ai_analyses_used: state.aiUsage.runs_used,
+      ai_allowance_remaining: state.aiUsage.runs_remaining,
+    },
+    opportunities_by_stage: STAGES.map(([key, name], index) => ({
+      sequence: index + 1,
+      key,
+      name,
+      count: active.filter(
+        (opportunity) => opportunity.current_stage === index + 1,
+      ).length,
+    })),
+    opportunities_by_status: statuses,
+    pending_approvals: pendingApprovals,
+    overdue_tasks: overdueTasks,
+    ai_usage: state.aiUsage,
+    recent_activity: [],
+  };
+}
+
+function opportunitySearchPayload(state, url) {
+  const params = url.searchParams;
+  const archiveState = params.get("archive_state") || "active";
+  const term = (params.get("q") || "").trim().toLowerCase();
+  const memberText = (membership) =>
+    [
+      membership?.user?.first_name,
+      membership?.user?.last_name,
+      membership?.user?.email,
+    ]
+      .filter(Boolean)
+      .join(" ");
+  const assignedIds = (opportunity) => [
+    ...(opportunity.assigned_members || []),
+    ...state.tasks
+      .filter((task) => task.opportunity === opportunity.id)
+      .map((task) => task.assignee)
+      .filter(Boolean),
+  ];
+  const approvalState = (opportunity) => {
+    const current = opportunity.stages.find(
+      (stage) => stage.sequence === opportunity.current_stage,
+    );
+    return opportunity.approval_state || current?.approval_state || "";
+  };
+  const inRange = (value, from, to) =>
+    (!from || (value && value.slice(0, 10) >= from)) &&
+    (!to || (value && value.slice(0, 10) <= to));
+
+  let matching = state.opportunities.filter((opportunity) => {
+    const assigned = assignedIds(opportunity);
+    const searchableMembers = state.memberships
+      .filter(
+        (membership) =>
+          membership.id === opportunity.owner ||
+          assigned.includes(membership.id),
+      )
+      .map(memberText);
+    const searchable = [
+      opportunity.name,
+      opportunity.code,
+      opportunity.parcel.address_line1,
+      opportunity.parcel.address_line2,
+      opportunity.parcel.parcel_number,
+      opportunity.parcel.city,
+      opportunity.parcel.county,
+      ...searchableMembers,
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    const stage = params.get("stage");
+    const status = params.get("status");
+    const strategy = params.get("strategy");
+    const stateFilter = params.get("state");
+    const county = params.get("county");
+    const owner = params.get("owner");
+    const assignedMember = params.get("assigned");
+    const approval = params.get("approval_state");
+
+    return (
+      (archiveState === "all" ||
+        (archiveState === "archived"
+          ? opportunity.status === "archived"
+          : opportunity.status !== "archived")) &&
+      (!term || searchable.includes(term)) &&
+      (!stage || opportunity.current_stage === Number(stage)) &&
+      (!status || opportunity.status === status) &&
+      (!strategy || opportunity.selected_strategy === strategy) &&
+      (!stateFilter ||
+        opportunity.parcel.state.toLowerCase() ===
+          stateFilter.toLowerCase()) &&
+      (!county ||
+        opportunity.parcel.county
+          .toLowerCase()
+          .includes(county.toLowerCase())) &&
+      (!owner || opportunity.owner === owner) &&
+      (!assignedMember || assigned.includes(assignedMember)) &&
+      (!approval || approvalState(opportunity) === approval) &&
+      inRange(
+        opportunity.created_at,
+        params.get("created_from"),
+        params.get("created_to"),
+      ) &&
+      inRange(
+        opportunity.target_date,
+        params.get("target_from"),
+        params.get("target_to"),
+      )
+    );
+  });
+
+  const requestedOrdering = params.get("ordering") || "-updated_at";
+  const descending = requestedOrdering.startsWith("-");
+  const ordering = requestedOrdering.replace(/^-/, "");
+  const valueFor = (opportunity) => {
+    if (ordering === "asking_price") {
+      return Number(opportunity.parcel.asking_price || 0);
+    }
+    if (ordering === "current_stage") return opportunity.current_stage;
+    if (ordering === "target_date") return opportunity.target_date || "";
+    return opportunity[ordering] || "";
+  };
+  matching = [...matching].sort((left, right) => {
+    const leftValue = valueFor(left);
+    const rightValue = valueFor(right);
+    let comparison;
+    if (typeof leftValue === "number" && typeof rightValue === "number") {
+      comparison = leftValue - rightValue;
+    } else {
+      comparison = String(leftValue).localeCompare(String(rightValue));
+    }
+    if (comparison === 0) {
+      comparison = left.id.localeCompare(right.id);
+    }
+    return descending ? -comparison : comparison;
+  });
+
+  const pageSize = Math.max(1, state.opportunityPageSize);
+  const totalPages = Math.max(1, Math.ceil(matching.length / pageSize));
+  const page = Math.min(
+    totalPages,
+    Math.max(1, Number.parseInt(params.get("page") || "1", 10) || 1),
+  );
+  const start = (page - 1) * pageSize;
+  const results = matching.slice(start, start + pageSize).map((opportunity) => {
+    const { stages: _stages, ...summary } = serializeOpportunity(
+      state,
+      opportunity,
+    );
+    return summary;
+  });
+
+  return {
+    count: matching.length,
+    page,
+    page_size: pageSize,
+    total_pages: totalPages,
+    next: page < totalPages ? page + 1 : null,
+    previous: page > 1 ? page - 1 : null,
+    results,
+  };
+}
+
 function allowedActions(state, opportunity, stage) {
   if (
     state.role === "viewer" ||
@@ -926,6 +1171,17 @@ async function installApiMock(page, options = {}) {
     notifications: (options.notifications ?? []).map((item) =>
       makeNotification(item),
     ),
+    dashboard: options.dashboard ?? null,
+    dashboardErrorStatus: options.dashboardErrorStatus ?? 0,
+    membershipErrorStatus: options.membershipErrorStatus ?? 0,
+    opportunitySearchErrorStatus:
+      options.opportunitySearchErrorStatus ?? 0,
+    opportunitySearchDelays: {
+      ...(options.opportunitySearchDelays ?? {}),
+    },
+    rejectOpportunityPageOnce:
+      options.rejectOpportunityPageOnce ?? false,
+    opportunityPageSize: options.opportunityPageSize ?? 12,
     aiUsage: {
       period_start: "2026-07-01",
       period_end: "2026-07-31",
@@ -964,6 +1220,7 @@ async function installApiMock(page, options = {}) {
     state.calls.push({
       method,
       path,
+      query: Object.fromEntries(url.searchParams.entries()),
       body,
       multipartFilename: multipartFilename(request),
       multipartOpportunity: multipartField(request, "opportunity"),
@@ -1021,8 +1278,51 @@ async function installApiMock(page, options = {}) {
       state.user = USERS.owner;
       return fulfillJson(route, state.organization, 201);
     }
+    if (path === "/api/dashboard/" && method === "GET") {
+      if (state.dashboardErrorStatus) {
+        return fulfillJson(
+          route,
+          { detail: "The workspace dashboard is temporarily unavailable." },
+          state.dashboardErrorStatus,
+        );
+      }
+      return fulfillJson(route, dashboardPayload(state));
+    }
     if (path === "/api/memberships/" && method === "GET") {
+      if (state.membershipErrorStatus) {
+        return fulfillJson(
+          route,
+          { detail: "Workspace member filters could not be loaded." },
+          state.membershipErrorStatus,
+        );
+      }
       return fulfillJson(route, state.memberships);
+    }
+    if (path === "/api/opportunities/search/" && method === "GET") {
+      const searchDelay =
+        state.opportunitySearchDelays[url.searchParams.get("q") || ""] ?? 0;
+      if (searchDelay > 0) {
+        await new Promise((resolve) => setTimeout(resolve, searchDelay));
+      }
+      if (state.opportunitySearchErrorStatus) {
+        return fulfillJson(
+          route,
+          { detail: "Opportunity search could not be completed." },
+          state.opportunitySearchErrorStatus,
+        );
+      }
+      if (
+        state.rejectOpportunityPageOnce &&
+        Number(url.searchParams.get("page") || 1) > 1
+      ) {
+        state.rejectOpportunityPageOnce = false;
+        return fulfillJson(
+          route,
+          { page: ["Choose an available positive page number."] },
+          400,
+        );
+      }
+      return fulfillJson(route, opportunitySearchPayload(state, url));
     }
     if (path === "/api/opportunities/" && method === "GET") {
       return fulfillJson(
@@ -2493,6 +2793,591 @@ test("registration, verification, and password recovery remain available", async
   await expect(
     page.getByRole("heading", { name: "Email verified" }),
   ).toBeVisible();
+  await expectNoBrokenValues(page);
+  expect(browserErrors).toEqual([]);
+});
+
+test("organization dashboard renders server totals, workflow groups, queues, and activity", async ({
+  page,
+}) => {
+  const browserErrors = watchBrowserErrors(page);
+  await installApiMock(page, {
+    opportunities: [
+      { id: "dashboard-one", name: "Central Avenue", current_stage: 2 },
+      { id: "dashboard-two", name: "Lakeview Homes", current_stage: 6 },
+    ],
+    dashboard: {
+      summary: {
+        total_opportunities: 2,
+        total_asking_price_pipeline: "12345678901234567890.12",
+        approved_project_cost: "5500000.00",
+        approved_projected_profit: "-125000.50",
+        pending_approval_count: 7,
+        overdue_task_count: 1,
+        ai_analyses_used: 7,
+        ai_allowance_remaining: 13,
+      },
+      opportunities_by_stage: [
+        {
+          sequence: 2,
+          key: "analyze_with_ai",
+          name: "Analyze with AI",
+          count: 1,
+        },
+        {
+          sequence: 6,
+          key: "build_homes",
+          name: "Build Homes",
+          count: 1,
+        },
+      ],
+      opportunities_by_status: [
+        { status: "active", label: "Active", count: 2 },
+        { status: "completed", label: "Completed", count: 0 },
+      ],
+      pending_approvals: [
+        {
+          id: "dashboard-approval",
+          opportunity_id: "dashboard-one",
+          opportunity_name: "Central Avenue",
+          stage_name: "Analyze with AI",
+          requested_by_email: USERS.team_member.email,
+          requested_at: NOW,
+        },
+      ],
+      overdue_tasks: [
+        {
+          id: "dashboard-task",
+          title: "Confirm lender term sheet",
+          opportunity_id: "dashboard-two",
+          opportunity_name: "Lakeview Homes",
+          assignee_email: USERS.team_member.email,
+          due_at: NOW,
+          priority: "urgent",
+        },
+      ],
+      ai_usage: {
+        runs_used: 7,
+        run_limit: 20,
+        runs_remaining: 13,
+      },
+      recent_activity: [
+        {
+          id: "dashboard-activity",
+          event_type: "opportunity.updated",
+          description: "Parcel assumptions were updated.",
+          opportunity_id: "dashboard-one",
+          opportunity_name: "Central Avenue",
+          actor_email: USERS.owner.email,
+          occurred_at: LATER,
+        },
+      ],
+    },
+  });
+
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: "Development dashboard" }),
+  ).toBeVisible();
+  await expect(page.getByTestId("dashboard-total-opportunities")).toContainText(
+    "2",
+  );
+  await expect(page.getByTestId("dashboard-asking-pipeline")).toContainText(
+    "$12,345,678,901,234,567,890.12",
+  );
+  const askingPipelineValue = page
+    .getByTestId("dashboard-asking-pipeline")
+    .locator("strong");
+  expect(
+    await askingPipelineValue.evaluate(
+      (element) => element.scrollWidth <= element.clientWidth + 1,
+    ),
+  ).toBe(true);
+  await expect(page.getByTestId("dashboard-approved-cost")).toContainText(
+    "$5,500,000.00",
+  );
+  await expect(page.getByTestId("dashboard-approved-cost")).toContainText(
+    "Approved scenarios only",
+  );
+  await expect(page.getByTestId("dashboard-approved-profit")).toContainText(
+    "-$125,000.50",
+  );
+  await expect(page.getByTestId("dashboard-total-opportunities")).toContainText(
+    "CURRENT PIPELINE",
+  );
+  await expect(page.getByTestId("dashboard-total-opportunities")).toContainText(
+    "Non-archived opportunities",
+  );
+  await expect(page.getByText("CURRENT PIPELINE - TENANT PRIVATE")).toBeVisible();
+  await expect(page.getByText("Confirm lender term sheet")).toBeVisible();
+  const pendingQueue = page.locator(".dashboard-queue").filter({
+    has: page.getByRole("heading", { name: "Pending approvals" }),
+  });
+  await expect(pendingQueue.getByText("7", { exact: true })).toBeVisible();
+  await expect(pendingQueue).toContainText("SHOWING 1 OF 7 APPROVALS");
+  await expect(page.getByText("Parcel assumptions were updated.")).toBeVisible();
+  await expect(
+    page.getByText(/Central Avenue - owner@example.com/i),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Opportunities by stage" }),
+  ).toBeVisible();
+  await expect(page.locator(".dashboard-stage-list li")).toHaveCount(9);
+  await expectNoBrokenValues(page);
+  expect(await page.locator("body").innerText()).not.toMatch(
+    /\u00c2|\u00e2\u20ac/,
+  );
+  expect(browserErrors).toEqual([]);
+});
+
+test("search filters sorting and date ranges persist in the URL and restore on history navigation", async ({
+  page,
+}) => {
+  const state = await installApiMock(page, {
+    opportunityPageSize: 1,
+    opportunities: [
+      {
+        id: "river-search",
+        code: "BS-RIVER",
+        name: "River District",
+        current_stage: 4,
+        selected_strategy: "rent",
+        approval_state: "requested",
+        owner: "membership-owner",
+        assigned_members: ["membership-team"],
+        created_at: "2026-07-15T12:00:00Z",
+        target_date: "2027-03-15",
+        parcel: { state: "SC", county: "York" },
+      },
+      {
+        id: "other-search",
+        name: "Coastal Lots",
+        current_stage: 1,
+        selected_strategy: "sell",
+        parcel: { state: "NC", county: "Brunswick" },
+      },
+    ],
+  });
+
+  await page.goto("/?page=2&ordering=name");
+  const searchbox = page.getByRole("searchbox", {
+    name: "Search opportunities",
+  });
+  await searchbox.fill("River");
+  await searchbox.press("Enter");
+  await expect(page).toHaveURL(/q=River/);
+  await expect(page).not.toHaveURL(/page=2/);
+
+  await page.getByLabel("Workflow stage").selectOption("4");
+  await page.getByLabel("Opportunity status").selectOption("active");
+  await page.getByLabel("Strategy").selectOption("rent");
+  await page.getByLabel("Archive status").selectOption("all");
+  await page.getByRole("textbox", { name: /^state$/i }).fill("sc");
+  await page.getByLabel("County or jurisdiction").fill("York");
+  await page.getByLabel("Opportunity owner").selectOption("membership-owner");
+  await page.getByLabel("Assigned member").selectOption("membership-team");
+  await page
+    .getByRole("combobox", { name: /^approval state$/i })
+    .selectOption("requested");
+  await page.getByLabel("Created from").fill("2026-07-01");
+  await page.getByLabel("Created to").fill("2026-07-31");
+  await page.getByLabel("Target from").fill("2027-01-01");
+  await page.getByLabel("Target to").fill("2027-12-31");
+  await page
+    .getByLabel("Sort opportunities")
+    .selectOption("-asking_price");
+
+  await expect(page.getByText("River District")).toBeVisible();
+  await expect
+    .poll(() => {
+      const calls = state.calls.filter(
+        (call) => call.path === "/api/opportunities/search/",
+      );
+      return calls.at(-1)?.query;
+    })
+    .toMatchObject({
+      q: "River",
+      stage: "4",
+      status: "active",
+      strategy: "rent",
+      archive_state: "all",
+      state: "SC",
+      county: "York",
+      owner: "membership-owner",
+      assigned: "membership-team",
+      approval_state: "requested",
+      created_from: "2026-07-01",
+      created_to: "2026-07-31",
+      target_from: "2027-01-01",
+      target_to: "2027-12-31",
+      ordering: "-asking_price",
+    });
+
+  await page.reload();
+  await expect(searchbox).toHaveValue("River");
+  await expect(page.getByLabel("Workflow stage")).toHaveValue("4");
+  await expect(page.getByLabel("Target to")).toHaveValue("2027-12-31");
+  await expect(page.getByText("River District")).toBeVisible();
+
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await expect(searchbox).toHaveValue("");
+  await page.goBack();
+  await expect(searchbox).toHaveValue("River");
+  await expect(
+    page.getByRole("combobox", { name: /^approval state$/i }),
+  ).toHaveValue("requested");
+  await expect(page.getByText("River District")).toBeVisible();
+  await page.goForward();
+  await expect(searchbox).toHaveValue("");
+  await expect(page).not.toHaveURL(/q=River/);
+});
+
+test("not-required approvals restore from the URL and State waits for two valid letters", async ({
+  page,
+}) => {
+  const state = await installApiMock(page, {
+    opportunities: [
+      {
+        id: "state-filter",
+        name: "State Filter Parcel",
+        approval_state: "not_required",
+        parcel: { state: "SC" },
+      },
+    ],
+  });
+
+  await page.goto("/?approval_state=not_required");
+  const approvalFilter = page.getByRole("combobox", {
+    name: /^approval state$/i,
+  });
+  await expect(approvalFilter).toHaveValue("not_required");
+  await expect(page.getByText("State Filter Parcel")).toBeVisible();
+  const searchCallCount = () =>
+    state.calls.filter(
+      (call) => call.path === "/api/opportunities/search/",
+    ).length;
+  const initialCalls = searchCallCount();
+
+  const stateFilter = page.getByRole("textbox", { name: /^state$/i });
+  await stateFilter.fill("s");
+  await expect(stateFilter).toHaveValue("S");
+  await expect(
+    page.getByText("Enter the second letter to apply this filter."),
+  ).toBeVisible();
+  expect(new URL(page.url()).searchParams.has("state")).toBe(false);
+  await page.waitForTimeout(100);
+  expect(searchCallCount()).toBe(initialCalls);
+
+  await stateFilter.fill("sc");
+  await expect(stateFilter).toHaveValue("SC");
+  await expect(page).toHaveURL(/state=SC/);
+  await expect
+    .poll(() => {
+      const calls = state.calls.filter(
+        (call) => call.path === "/api/opportunities/search/",
+      );
+      return calls.at(-1)?.query;
+    })
+    .toMatchObject({
+      approval_state: "not_required",
+      state: "SC",
+    });
+
+  await stateFilter.fill("");
+  await expect
+    .poll(() => new URL(page.url()).searchParams.has("state"))
+    .toBe(false);
+  await expect(approvalFilter).toHaveValue("not_required");
+});
+
+test("date-only target dates remain on the intended US calendar day", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({
+    baseURL: "http://127.0.0.1:5174",
+    timezoneId: "America/Los_Angeles",
+  });
+  const page = await context.newPage();
+  const browserErrors = watchBrowserErrors(page);
+  try {
+    await installApiMock(page, {
+      opportunities: [
+        {
+          id: "calendar-target",
+          name: "Calendar Target Parcel",
+          target_date: "2027-03-15",
+        },
+      ],
+    });
+
+    await page.goto("/");
+    await expect(page.getByText(/TARGET Mar 15, 2027/i)).toBeVisible();
+    await expect(page.getByText(/TARGET Mar 14, 2027/i)).toHaveCount(0);
+    expect(browserErrors).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
+test("member filters recover safely and invalid saved pages reset to the first page", async ({
+  page,
+}) => {
+  const browserErrors = watchBrowserErrors(page);
+  const state = await installApiMock(page, {
+    membershipErrorStatus: 503,
+    rejectOpportunityPageOnce: true,
+    opportunities: [{ id: "recovered-page", name: "Recovered Page Parcel" }],
+  });
+
+  await page.goto("/?page=9");
+  await expect(page).not.toHaveURL(/page=9/);
+  await expect(page.getByText("Recovered Page Parcel")).toBeVisible();
+  await expect(
+    page.getByText("Workspace member filters could not be loaded."),
+  ).toBeVisible();
+  await expect(page.getByLabel("Opportunity owner")).toBeDisabled();
+
+  state.membershipErrorStatus = 0;
+  await page
+    .getByRole("button", { name: "Retry member filters" })
+    .click();
+  await expect(page.getByLabel("Opportunity owner")).toBeEnabled();
+  await expect(
+    page.getByLabel("Opportunity owner").getByRole("option", {
+      name: "Avery Owner",
+    }),
+  ).toHaveCount(1);
+  await expectNoBrokenValues(page);
+  expect(
+    browserErrors.filter(
+      (message) =>
+        !message.includes("400 (Bad Request)") &&
+        !message.includes("503 (Service Unavailable)"),
+    ),
+  ).toEqual([]);
+});
+
+test("server pagination preserves deterministic unique opportunity pages across refresh", async ({
+  page,
+}) => {
+  const browserErrors = watchBrowserErrors(page);
+  await installApiMock(page, {
+    opportunityPageSize: 2,
+    opportunities: ["Alpha", "Bravo", "Charlie", "Delta", "Echo"].map(
+      (name, index) => ({
+        id: `paged-${index + 1}`,
+        code: `BS-P${index + 1}`,
+        name,
+      }),
+    ),
+  });
+
+  await page.goto("/?ordering=name");
+  await expect(page.getByText("SORTED RESULTS")).toBeVisible();
+  const cardNames = () =>
+    page.locator(".opportunity-card h2").allTextContents();
+  await expect(page.locator(".opportunity-card")).toHaveCount(2);
+  const firstPage = await cardNames();
+  expect(firstPage).toEqual(["Alpha", "Bravo"]);
+
+  await page.getByRole("button", { name: "Next page" }).click();
+  await expect(page).toHaveURL(/page=2/);
+  await expect(page.locator(".opportunity-card")).toHaveCount(2);
+  const secondPage = await cardNames();
+  expect(secondPage).toEqual(["Charlie", "Delta"]);
+  expect(secondPage.filter((name) => firstPage.includes(name))).toEqual([]);
+
+  await page.reload();
+  await expect(page.locator(".opportunity-card h2")).toHaveText([
+    "Charlie",
+    "Delta",
+  ]);
+  await page.getByRole("button", { name: "Previous page" }).click();
+  await expect(page.locator(".opportunity-card h2")).toHaveText([
+    "Alpha",
+    "Bravo",
+  ]);
+  await expectNoBrokenValues(page);
+  expect(browserErrors).toEqual([]);
+});
+
+test("superseded search responses cannot replace newer URL results", async ({
+  page,
+}) => {
+  const browserErrors = watchBrowserErrors(page);
+  await installApiMock(page, {
+    opportunities: [
+      { id: "slow-result", name: "Slow Result Parcel" },
+      { id: "fast-result", name: "Fast Result Parcel" },
+    ],
+    opportunitySearchDelays: { Slow: 300 },
+  });
+
+  await page.goto("/");
+  const searchbox = page.getByRole("searchbox", {
+    name: "Search opportunities",
+  });
+  await searchbox.fill("Slow");
+  await searchbox.press("Enter");
+  await searchbox.fill("Fast");
+  await searchbox.press("Enter");
+
+  await expect(page).toHaveURL(/q=Fast/);
+  await expect(page.getByText("Fast Result Parcel")).toBeVisible();
+  await page.waitForTimeout(400);
+  await expect(page.getByText("Fast Result Parcel")).toBeVisible();
+  await expect(page.getByText("Slow Result Parcel")).toHaveCount(0);
+  expect(browserErrors).toEqual([]);
+});
+
+test("viewer can inspect dashboard and explicitly selected archived opportunities remain read-only", async ({
+  page,
+}) => {
+  const browserErrors = watchBrowserErrors(page);
+  await installApiMock(page, {
+    role: "viewer",
+    opportunities: [
+      { id: "active-viewer", name: "Active Viewer Parcel" },
+      {
+        id: "archived-viewer",
+        name: "Archived Viewer Parcel",
+        status: "archived",
+      },
+    ],
+  });
+
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: "Development dashboard" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "New opportunity" }),
+  ).toHaveCount(0);
+  await expect(page.getByText("Active Viewer Parcel")).toBeVisible();
+  await expect(page.getByText("Archived Viewer Parcel")).toHaveCount(0);
+
+  await page.getByLabel("Archive status").selectOption("archived");
+  await expect(page.getByText("Archived Viewer Parcel")).toBeVisible();
+  await page.getByRole("button", { name: "Open" }).click();
+  await expect(
+    page.getByText(
+      "Archived opportunities remain available for review but cannot be edited or advanced.",
+    ),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Edit parcel" })).toHaveCount(0);
+  await expectNoBrokenValues(page);
+  expect(browserErrors).toEqual([]);
+});
+
+test("dashboard and opportunity search failures remain isolated and safely retryable", async ({
+  page,
+}) => {
+  const browserErrors = watchBrowserErrors(page);
+  const state = await installApiMock(page, {
+    opportunities: [{ name: "Error State Parcel" }],
+    dashboardErrorStatus: 503,
+    opportunitySearchErrorStatus: 503,
+  });
+
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: "Dashboard could not be loaded" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", {
+      name: "Opportunities could not be loaded",
+    }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("The workspace dashboard is temporarily unavailable."),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Opportunity search could not be completed."),
+  ).toBeVisible();
+  await expect(page.getByText("Result count unavailable.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(2);
+  state.dashboardErrorStatus = 0;
+  state.opportunitySearchErrorStatus = 0;
+  await page.locator(".dashboard-overview").getByRole("button", {
+    name: "Try again",
+  }).click();
+  await page.locator(".opportunity-results").getByRole("button", {
+    name: "Try again",
+  }).click();
+  await expect(
+    page.getByRole("heading", { name: "Development dashboard" }),
+  ).toBeVisible();
+  await expect(page.getByText("Error State Parcel")).toBeVisible();
+  await expect(page.getByText("1 opportunity in this result set.")).toBeVisible();
+  await expectNoBrokenValues(page);
+  expect(
+    browserErrors.filter(
+      (message) => !message.includes("503 (Service Unavailable)"),
+    ),
+  ).toEqual([]);
+});
+
+test("dashboard search and filters remain keyboard accessible without mobile or tablet overflow", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const browserErrors = watchBrowserErrors(page);
+  await installApiMock(page, {
+    opportunities: [
+      {
+        id: "keyboard-mobile",
+        name: "Keyboard Mobile Parcel",
+        current_stage: 3,
+      },
+    ],
+  });
+
+  await page.goto("/");
+  const searchbox = page.getByRole("searchbox", {
+    name: "Search opportunities",
+  });
+  await searchbox.focus();
+  const focusOutline = await searchbox.evaluate((element) => {
+    const control = element.closest(".search-control");
+    const style = window.getComputedStyle(control);
+    return {
+      style: style.outlineStyle,
+      width: style.outlineWidth,
+    };
+  });
+  expect(focusOutline.style).not.toBe("none");
+  expect(focusOutline.width).not.toBe("0px");
+  await searchbox.fill("Keyboard");
+  await searchbox.press("Enter");
+  await expect(page).toHaveURL(/q=Keyboard/);
+  await expect(page.getByText("Keyboard Mobile Parcel")).toBeVisible();
+
+  await searchbox.focus();
+  await page.keyboard.press("Tab");
+  await expect(
+    page.getByRole("button", { name: "Search", exact: true }),
+  ).toBeFocused();
+  await page.getByLabel("Workflow stage").focus();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/stage=1/);
+
+  let dimensions = await page.evaluate(() => ({
+    viewport: window.innerWidth,
+    documentWidth: document.documentElement.scrollWidth,
+  }));
+  expect(dimensions.documentWidth).toBeLessThanOrEqual(
+    dimensions.viewport + 1,
+  );
+
+  await page.setViewportSize({ width: 768, height: 1024 });
+  dimensions = await page.evaluate(() => ({
+    viewport: window.innerWidth,
+    documentWidth: document.documentElement.scrollWidth,
+  }));
+  expect(dimensions.documentWidth).toBeLessThanOrEqual(
+    dimensions.viewport + 1,
+  );
   await expectNoBrokenValues(page);
   expect(browserErrors).toEqual([]);
 });
