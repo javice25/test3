@@ -77,6 +77,7 @@ import {
   updateFinancialScenario,
   updateTask,
 } from "./api.js";
+import AcquisitionStage from "./AcquisitionStage.jsx";
 
 const AI_VERIFICATION_NOTICE =
   "Zoning, title, market, legal, and regulatory information has not been independently verified.";
@@ -112,7 +113,7 @@ const PDF_REPORT_TYPES = [
     value: "acquisition_summary",
     label: "Acquisition summary",
     description:
-      "Parcel diligence and the saved Acquire Land decision record.",
+      "Parcel diligence and the saved Site Control & Acquisition decision record.",
   },
   {
     value: "approved_financial_scenario",
@@ -129,46 +130,115 @@ const PDF_REPORT_TYPES = [
 ];
 
 const STAGES = [
-  { key: "find", label: "Find Land", sub: "Sourcing", Icon: MapPin },
   {
-    key: "analyze",
-    label: "Analyze with AI",
+    key: "source",
+    label: "Source & Screen Land",
+    sub: "Sourcing",
+    Icon: MapPin,
+  },
+  {
+    key: "feasibility",
+    label: "Feasibility & Due Diligence",
     sub: "Feasibility",
     Icon: TrendingUp,
   },
-  { key: "acquire", label: "Acquire Land", sub: "Close", Icon: Handshake },
+  {
+    key: "acquisition",
+    label: "Site Control & Acquisition",
+    sub: "Site control",
+    Icon: Handshake,
+  },
+  {
+    key: "entitlements",
+    label: "Entitlements, Design & Approvals",
+    sub: "Approvals",
+    Icon: FileText,
+  },
   {
     key: "finance",
-    label: "Finance Project",
+    label: "Capital Stack & Financing",
     sub: "Capital stack",
     Icon: Landmark,
   },
   {
-    key: "infra",
-    label: "Develop Infrastructure",
-    sub: "Site work",
+    key: "horizontal",
+    label: "Horizontal Development",
+    sub: "Infrastructure",
     Icon: HardHat,
   },
-  { key: "build", label: "Build Homes", sub: "Vertical", Icon: Home },
   {
-    key: "sell",
-    label: "Sell or Rent",
-    sub: "Disposition",
+    key: "vertical",
+    label: "Vertical Construction",
+    sub: "Construction",
+    Icon: Building2,
+  },
+  {
+    key: "strategy",
+    label: "Sell, Lease, or Operate",
+    sub: "Strategy",
     Icon: Store,
   },
   {
-    key: "manage",
-    label: "Manage Assets",
-    sub: "Operations",
-    Icon: Gauge,
-  },
-  {
-    key: "reinvest",
-    label: "Reinvest Profits",
-    sub: "Compound",
+    key: "exit",
+    label: "Exit, Distribute & Reinvest",
+    sub: "Realization",
     Icon: RefreshCcw,
   },
 ];
+
+const PLANNED_STAGE_CONTENT = {
+  entitlements_design_approvals: {
+    purpose:
+      "Coordinate land-use approvals, design, agency review, public process, permits, fees, and conditions before financing and construction commitments.",
+    scope: [
+      "Rezoning, variances, subdivision, and site-plan approvals",
+      "Architecture, civil engineering, and environmental review",
+      "Agency submissions, hearings, comments, and revisions",
+      "Permits, fees, conditions of approval, and final approvals",
+    ],
+    unlocks: "Capital Stack & Financing",
+  },
+  develop_infrastructure: {
+    purpose:
+      "Manage horizontal site work from clearing and grading through utilities, inspections, draws, change orders, and infrastructure acceptance.",
+    scope: [
+      "Clearing, grading, roads, drainage, water, sewer, and utilities",
+      "Site-work permits, contractors, schedules, budgets, and draws",
+      "Inspections, change orders, completion evidence, and acceptance",
+    ],
+    unlocks: "Vertical Construction",
+  },
+  build_homes: {
+    purpose:
+      "Manage vertical construction across any building, home, lot, or unit program through warranty handoff.",
+    scope: [
+      "Plans, permits, contractors, starts, schedules, and costs",
+      "Inspections, draws, and material change orders",
+      "Substantial completion, final completion, and warranties",
+    ],
+    unlocks: "Sell, Lease, or Operate",
+  },
+  sell_or_rent: {
+    purpose:
+      "Choose and execute the appropriate sell, lease, or retain-and-operate strategy without forcing every project through two disposition stages.",
+    scope: [
+      "Inventory, listings, pricing, concessions, buyers, and closings",
+      "Tenants, leases, occupancy, rent roll, income, and expenses",
+      "Maintenance and operating performance when the asset is retained",
+    ],
+    unlocks: "Exit, Distribute & Reinvest",
+  },
+  reinvest_profits: {
+    purpose:
+      "Reconcile realized project results, settle obligations, approve distributions and reserves, and allocate retained capital.",
+    scope: [
+      "Revenue, project cost, debt payoff, taxes, and reserves",
+      "Sale or refinance proceeds, distributions, and final returns",
+      "Lessons learned and connection to the next opportunity",
+    ],
+    unlocks: "Completion of the development cycle",
+  },
+};
 
 const ROLE_LABELS = {
   owner: "Organization Owner",
@@ -335,6 +405,8 @@ function normalizedApproval(stage) {
       source.decision_comment ?? source.comment ?? source.reason ?? "",
     isSelfApproval: Boolean(source.is_self_approval),
     selfApprovalConfirmed: Boolean(source.self_approval_confirmed),
+    directOwnerDecision: Boolean(source.direct_owner_decision),
+    materialSnapshot: source.material_snapshot || null,
     staleAt: source.stale_at ?? null,
     staleReason: source.stale_reason ?? "",
   };
@@ -356,6 +428,10 @@ function normalizeStage(stage, index) {
     allowedActions: Array.isArray(stage?.allowed_actions)
       ? stage.allowed_actions.map((action) => String(action).toLowerCase())
       : [],
+    availability: stage?.availability || "available",
+    availabilityMessage: stage?.availability_message || "",
+    decisionSnapshot: stage?.decision_snapshot || null,
+    earlyAccess: Boolean(stage?.early_access),
   };
 }
 
@@ -4259,7 +4335,7 @@ function OpportunityWorkspace({
   };
 
   const goTo = (index) => {
-    if (index > record.reachedStage) return;
+    if (index > record.reachedStage && !stageAt(record, index)?.earlyAccess) return;
     setSelectedStage(index);
     setError("");
     mainRef.current?.scrollTo({ top: 0, behavior: "smooth" });
@@ -4385,9 +4461,12 @@ function OpportunityWorkspace({
         <nav className="stage-nav bs-scroll" aria-label="Project stages">
           {STAGES.map((stage, index) => {
             const activeStage = index === selectedStage;
-            const locked = index > record.reachedStage;
-            const completed = index < record.reachedStage;
             const workflowStage = stageAt(record, index);
+            const locked =
+              index > record.reachedStage && !workflowStage?.earlyAccess;
+            const completed =
+              index < record.reachedStage &&
+              workflowStage?.availability !== "planned";
             const approvalAccessibility =
               workflowStage?.requiresApproval && !locked
                 ? `, review status ${approvalStateLabel(workflowStage.approvalState)}`
@@ -4532,7 +4611,23 @@ function OpportunityWorkspace({
                 }}
                 onWorkflowRefresh={refreshOpportunity}
               />
-            ) : selectedStage === 3 ? (
+            ) : selectedStage === 2 ? (
+              <AcquisitionStage
+                opportunity={record}
+                stageRecord={selectedStageRecord}
+                role={role}
+                user={user}
+                readOnly={readOnly}
+                isCurrent={selectedStage === record.currentStage}
+                workflowComplete={record.status === "completed"}
+                workflowBusy={pendingAction}
+                workflowError={error}
+                onAdvance={advance}
+                onWorkflowRefresh={refreshOpportunity}
+                onOpenDocuments={() => setDocumentsOpen(true)}
+                onOpenCollaboration={() => setCollaborationOpen(true)}
+              />
+            ) : selectedStage === 4 ? (
               <FinancialScenarioStage
                 opportunity={record}
                 stageRecord={selectedStageRecord}
@@ -4547,27 +4642,13 @@ function OpportunityWorkspace({
                 onWorkflowRefresh={refreshOpportunity}
               />
             ) : (
-              <PhasePlaceholder
+              <PlannedStage
                 stageIndex={selectedStage}
                 opportunity={record}
                 readOnly={readOnly}
-                role={role}
-                user={user}
                 stageRecord={selectedStageRecord}
                 isCurrent={selectedStage === record.currentStage}
                 workflowComplete={record.status === "completed"}
-                pendingAction={pendingAction}
-                error={error}
-                onAdvance={advance}
-                onSubmit={submitApproval}
-                onApprove={() => {
-                  setError("");
-                  setDecisionDialog("approve");
-                }}
-                onReject={() => {
-                  setError("");
-                  setDecisionDialog("reject");
-                }}
               />
             )}
           </main>
@@ -4609,6 +4690,11 @@ function OpportunityWorkspace({
           mode={decisionDialog}
           stage={active}
           approval={selectedStageRecord?.approval}
+          directOwnerDecision={
+            decisionDialog === "approve" &&
+            selectedStageRecord?.approvalState !== "requested"
+          }
+          snapshot={selectedStageRecord?.decisionSnapshot}
           user={user}
           busy={Boolean(pendingAction)}
           error={error}
@@ -4641,9 +4727,10 @@ function FindStage({
   return (
     <div className="stage-page">
       <p className="stage-intro">
-        Review the parcel record that anchors this opportunity. Phase 1 saves
-        this information securely and carries the opportunity’s stage progress
-        across sessions.
+        Review the parcel record that anchors sourcing and initial screening.
+        Parcel facts are available now; structured sourcing-channel,
+        ownership, broker, comparison, rejection, and screening checklists
+        remain a partial paid-beta capability.
       </p>
       <div className="parcel-summary">
         <section className="summary-hero">
@@ -4704,12 +4791,19 @@ function FindStage({
               disabled={busy}
             >
               {busy && <Loader2 className="spinner" size={16} />}
-              Continue to Analyze with AI <ChevronRight size={16} />
+              Continue to Feasibility & Due Diligence{" "}
+              <ChevronRight size={16} />
             </button>
           )}
         </div>
       )}
-      {!isCurrent && <CompletedStageNotice />}
+      {!isCurrent && (
+        <div className="completed-stage-notice planned-history-notice">
+          <AlertTriangle size={16} />
+          Historical lifecycle progress is preserved, but this planned
+          workspace is not presented as a completed customer feature.
+        </div>
+      )}
     </div>
   );
 }
@@ -4930,12 +5024,13 @@ function AiAnalysisStage({
     <div className="stage-page ai-stage" data-testid="ai-analysis-stage">
       <div className="ai-stage-heading">
         <div>
-          <div className="card-eyebrow mono">SERVER-SIDE FEASIBILITY REVIEW</div>
-          <h1 className="disp">Analyze the saved parcel</h1>
+          <div className="card-eyebrow mono">FEASIBILITY TOOL · PAID BETA</div>
+          <h1 className="disp">Feasibility & due diligence</h1>
           <p className="stage-intro">
-            BuildSight sends the saved parcel snapshot to the configured
-            server-side analysis adapter. Results are versioned, validated,
-            and retained with their usage record.
+            AI analysis is one decision-support tool inside feasibility.
+            BuildSight versions and validates each result, while zoning,
+            title, survey, access, utilities, environmental, market, yield,
+            cost, and legal findings still require documented human review.
           </p>
         </div>
         {canStart && (
@@ -4961,6 +5056,15 @@ function AiAnalysisStage({
           <strong>Independent verification required</strong>
           <p>{AI_VERIFICATION_NOTICE}</p>
         </div>
+      </div>
+      <div className="financial-reset-notice" role="note">
+        <AlertTriangle size={17} />
+        <p>
+          This is a partial paid-beta workspace. Structured title, survey,
+          environmental, utilities, market-evidence, and preliminary-cost
+          registers are not yet implemented; use private documents, tasks,
+          and comments for those records. AI output does not replace them.
+        </p>
       </div>
 
       {loadState === "loading" && !analyses.length ? (
@@ -5098,7 +5202,7 @@ function AiAnalysisStage({
           {workflowBusy === "advance" && (
             <Loader2 className="spinner" size={16} />
           )}
-          Save approved analysis and continue to Acquire Land
+          Continue to Site Control & Acquisition
           <ChevronRight size={16} />
         </button>
       )}
@@ -5744,7 +5848,7 @@ function FinancialScenarioStage({
           <p className="stage-intro">
             Build and compare server-calculated rent and for-sale projections
             for this opportunity. The selected approved scenario controls the
-            Finance Project approval gate.
+            Capital Stack & Financing decision gate.
           </p>
         </div>
         {canCreate && (
@@ -5792,8 +5896,8 @@ function FinancialScenarioStage({
           <section className="financial-reset-notice" role="note">
             <RefreshCcw size={17} />
             <p>
-              Revising an approved scenario reopens Finance Project, marks
-              the prior finance approval stale, and relocks Stages 5–9 until
+              Revising an approved scenario reopens Capital Stack & Financing,
+              marks the prior finance approval stale, and relocks Stages 6–9 until
               a new scenario is selected and approved.
             </p>
           </section>
@@ -5801,7 +5905,7 @@ function FinancialScenarioStage({
 
       <section
         className={`finance-gate finance-gate-${stageApprovalState}`}
-        aria-label="Finance Project approval gate"
+        aria-label="Capital Stack & Financing approval gate"
       >
         <div>
           <span className="mono">FINANCE PROJECT GATE</span>
@@ -5904,7 +6008,7 @@ function FinancialScenarioStage({
             {workflowBusy === "advance" && (
               <Loader2 className="spinner" size={16} />
             )}
-            Save progress and continue to Develop Infrastructure
+            Continue to Horizontal Development
             <ChevronRight size={16} />
           </button>
         )}
@@ -5921,6 +6025,11 @@ function FinancialScenarioStage({
               decision.scenario.submittedByEmail ||
               decision.scenario.authorEmail,
           }}
+          directOwnerDecision={
+            decision.mode === "approve" &&
+            decision.scenario.status !== "submitted"
+          }
+          snapshot={stageRecord?.decisionSnapshot}
           user={user}
           busy={pending === `${decision.mode}:${decision.scenario.id}`}
           error={error}
@@ -6407,41 +6516,34 @@ function FinancialComparison({ scenarios, onClear }) {
   );
 }
 
-function PhasePlaceholder({
+function PlannedStage({
   stageIndex: index,
   opportunity,
-  readOnly,
-  role,
-  user,
   stageRecord,
   isCurrent,
   workflowComplete,
-  pendingAction,
-  error,
-  onAdvance,
-  onSubmit,
-  onApprove,
-  onReject,
 }) {
   const stage = STAGES[index];
   const Icon = stage.Icon;
-  const next = STAGES[index + 1];
+  const content = PLANNED_STAGE_CONTENT[stageRecord?.key] || {
+    purpose: "This stage workspace is being designed.",
+    scope: [],
+    unlocks: STAGES[index + 1]?.label || "Workflow completion",
+  };
   return (
-    <div className="stage-page">
+    <div className="stage-page planned-stage" data-testid="planned-stage">
       <p className="stage-intro">
-        This opportunity has reached {stage.label}. Its stage status is saved
-        and can be reopened by every authorized team member.
+        {content.purpose}
       </p>
       <section className="phase-placeholder-card">
         <span className="placeholder-icon">
           <Icon size={25} />
         </span>
-        <div className="phase-tag mono">STEP 2 WORKFLOW CONTROL</div>
+        <div className="phase-tag mono">PLANNED · NOT YET AVAILABLE</div>
         <h1 className="disp">{stage.label}</h1>
         <p>
-          {stageRecord?.requiresApproval
-            ? `Detailed ${stage.label.toLowerCase()} tools are intentionally outside this step. BuildSight records the required human approval before this stage can advance.`
-            : `Detailed ${stage.label.toLowerCase()} tools are intentionally outside this step. This ungated stage retains direct, explicit advancement.`}
+          {stageRecord?.availabilityMessage ||
+            `${stage.label} is not yet implemented in the paid beta.`}
         </p>
         <div className="placeholder-context">
           <span className="mono">ACTIVE OPPORTUNITY</span>
@@ -6449,50 +6551,28 @@ function PhasePlaceholder({
           <small>{opportunity.market || "Market not entered"}</small>
         </div>
       </section>
-      {stageRecord?.requiresApproval && (
-        <StageApprovalPanel
-          stage={stage}
-          stageRecord={stageRecord}
-          role={role}
-          user={user}
-          isCurrent={isCurrent}
-          readOnly={readOnly}
-          pendingAction={pendingAction}
-          onSubmit={onSubmit}
-          onApprove={onApprove}
-          onReject={onReject}
-        />
-      )}
-      <FormError message={error} />
-      {!readOnly &&
-        isCurrent &&
-        !workflowComplete &&
-        allows(stageRecord, "advance") && (
-        <button
-          className="advance-button"
-          type="button"
-          onClick={onAdvance}
-          disabled={Boolean(pendingAction)}
-        >
-          {pendingAction === "advance" && (
-            <Loader2 className="spinner" size={16} />
-          )}
-          {next
-            ? `Save progress and continue to ${next.label}`
-            : "Complete the nine-stage workflow"}
-          <ChevronRight size={16} />
-        </button>
-      )}
-      {!isCurrent && <CompletedStageNotice />}
-      {!next && workflowComplete && (
-        <div className="workflow-end">
-          <Check size={18} />
+      <section className="planned-stage-scope" aria-label="Planned workspace scope">
+        <div className="card-eyebrow mono">PLANNED WORKSPACE SCOPE</div>
+        <ul>
+          {content.scope.map((item) => (
+            <li key={item}>
+              <CircleDot size={14} />
+              <span>{item}</span>
+            </li>
+          ))}
+        </ul>
+      </section>
+      {isCurrent && !workflowComplete && (
+        <div className="acquisition-advance-lock" role="status">
+          <ShieldCheck size={18} />
           <span>
-            All nine workflow stages are reached. Reinvestment actions arrive
-            in a later implementation phase.
+            Advancement is blocked until the real {stage.label} workspace and
+            its business prerequisites are implemented. Completing this empty
+            screen cannot unlock {content.unlocks}.
           </span>
         </div>
       )}
+      {!isCurrent && <CompletedStageNotice />}
     </div>
   );
 }
@@ -6519,9 +6599,11 @@ function StageApprovalPanel({
     isCurrent && !readOnly && owner && allows(stageRecord, "approve");
   const canReject =
     isCurrent && !readOnly && owner && allows(stageRecord, "reject");
+  const directOwnerDecision = canApprove && state !== "requested";
   const statusCopy = {
-    editing:
-      "This stage is being prepared. Submit it when the current information is ready for review.",
+    editing: owner
+      ? "Review the selected, human-verified analysis and make the owner decision directly."
+      : "Complete the selected analysis, then request owner approval.",
     requested: owner
       ? "Review the submitted stage, then approve it or return it with a clear comment."
       : "This stage is waiting for an Organization Owner to review it.",
@@ -6541,7 +6623,11 @@ function StageApprovalPanel({
     >
       <div className="approval-panel-header">
         <div>
-          <div className="approval-kicker mono">REQUIRED HUMAN APPROVAL</div>
+          <div className="approval-kicker mono">
+            {directOwnerDecision
+              ? "DIRECT OWNER DECISION"
+              : "MATERIAL BUSINESS DECISION"}
+          </div>
           <h2
             id={`approval-heading-${stageRecord.sequence}`}
             className="disp"
@@ -6558,6 +6644,11 @@ function StageApprovalPanel({
         </span>
       </div>
       <p className="approval-copy">{statusCopy}</p>
+
+      {approval.materialSnapshot &&
+        ["approved", "rejected", "stale"].includes(state) && (
+          <DecisionSnapshot snapshot={approval.materialSnapshot} />
+        )}
 
       {(approval.requesterEmail || approval.requestedAt) && (
         <div className="approval-meta-grid">
@@ -6676,10 +6767,71 @@ function ApprovalMeta({ label, value }) {
   );
 }
 
+function DecisionSnapshot({ snapshot, compact = false }) {
+  if (!snapshot) {
+    return (
+      <div className="decision-snapshot decision-snapshot-empty" role="note">
+        <ShieldCheck size={16} />
+        <span>
+          BuildSight will capture the current immutable decision snapshot when
+          you confirm.
+        </span>
+      </div>
+    );
+  }
+  const parcel = snapshot.parcel || snapshot.opportunity?.parcel || {};
+  const analysis = snapshot.ai_analysis || {};
+  const scenario = snapshot.financial_scenario || {};
+  const facts = [
+    ["Opportunity", snapshot.opportunity?.name],
+    [
+      "Parcel",
+      [parcel.address_line1, parcel.city, parcel.state]
+        .filter(Boolean)
+        .join(", "),
+    ],
+    [
+      "Analysis",
+      analysis.id
+        ? `Version ${analysis.version || "—"} · ${analysis.model || "configured model"}`
+        : "",
+    ],
+    [
+      "Financial scenario",
+      scenario.id
+        ? `Version ${scenario.version || "—"} · ${scenario.strategy || "strategy"}`
+        : "",
+    ],
+    ["Stage", snapshot.stage?.key?.replaceAll("_", " ")],
+  ].filter(([, value]) => value);
+  return (
+    <div
+      className={`decision-snapshot ${compact ? "decision-snapshot-compact" : ""}`}
+      role="note"
+      aria-label="Decision snapshot"
+    >
+      <div className="decision-snapshot-heading">
+        <ShieldCheck size={16} />
+        <strong>Immutable decision snapshot</strong>
+      </div>
+      <dl>
+        {facts.map(([label, value]) => (
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
+
 function ApprovalDecisionDialog({
   mode,
   stage,
   approval,
+  directOwnerDecision = false,
+  snapshot = null,
   user,
   busy,
   error,
@@ -6692,7 +6844,8 @@ function ApprovalDecisionDialog({
   const dialogRef = useRef(null);
   const isApproval = mode === "approve";
   const requiresSelfConfirmation =
-    isApproval && isSelfApprovalForUser(approval, user);
+    isApproval &&
+    (directOwnerDecision || isSelfApprovalForUser(approval, user));
   const invalid =
     busy ||
     (!isApproval && !comment.trim()) ||
@@ -6801,6 +6954,12 @@ function ApprovalDecisionDialog({
           </button>
         </div>
         <form onSubmit={submit}>
+          {isApproval && (
+            <DecisionSnapshot
+              snapshot={snapshot || approval?.materialSnapshot}
+              compact
+            />
+          )}
           <label className="text-input" htmlFor="approval-comment">
             <span className="field-label">
               {isApproval ? "DECISION COMMENT (OPTIONAL)" : "REJECTION COMMENT"}
@@ -6830,9 +6989,11 @@ function ApprovalDecisionDialog({
               />
               <span>
                 <strong>
-                  I understand I am approving my own submission.
+                  {directOwnerDecision
+                    ? "I reviewed this snapshot and authorize this decision."
+                    : "I understand I am approving my own submission."}
                 </strong>
-                This confirmation will be recorded in the audit history.
+                This acknowledgement will be recorded in the audit history.
               </span>
             </label>
           )}

@@ -34,12 +34,24 @@ from .approval_services import (
     approval_for_advance,
     approval_material_snapshot,
     approve_stage,
+    direct_approve_stage,
     ensure_approval_material_current,
+    latest_stage_approval,
     latest_requested_approval,
     material_changed_fields,
     reject_stage,
     stale_material_approvals,
     submit_stage_approval,
+)
+from .acquisition_services import (
+    acquisition_advancement_metadata,
+    create_acquisition,
+    decide_acquisition_gate,
+    ensure_acquisition_mutator,
+    set_preclosing_finance_policy,
+    stale_changed_acquisition_gates,
+    submit_acquisition_gate,
+    validate_status_transition,
 )
 from .ai_services import (
     AIAnalysisConflict,
@@ -95,6 +107,10 @@ from .collaboration_services import (
 )
 from .models import (
     AIAnalysis,
+    Acquisition,
+    AcquisitionChecklistItem,
+    AcquisitionContact,
+    AcquisitionGateApproval,
     Approval,
     AuditEvent,
     Comment,
@@ -109,6 +125,7 @@ from .models import (
     StageRecord,
     StageTransition,
     Task,
+    UNAVAILABLE_STAGE_KEYS,
     User,
 )
 from .opportunity_search import opportunity_search_queryset
@@ -123,6 +140,15 @@ from .serializers import (
     AIAnalysisCreateSerializer,
     AIAnalysisRetrySerializer,
     AIAnalysisSerializer,
+    AcquisitionChecklistItemSerializer,
+    AcquisitionChecklistUpdateSerializer,
+    AcquisitionContactSerializer,
+    AcquisitionContactUpdateSerializer,
+    AcquisitionCreateSerializer,
+    AcquisitionGateDecisionSerializer,
+    AcquisitionGateSubmitSerializer,
+    AcquisitionSerializer,
+    AcquisitionUpdateSerializer,
     ApprovalApproveSerializer,
     ApprovalRejectSerializer,
     AuditEventSerializer,
@@ -145,6 +171,7 @@ from .serializers import (
     OpportunitySearchSerializer,
     OpportunitySerializer,
     OrganizationSerializer,
+    PreclosingFinancePolicySerializer,
     RegisterSerializer,
     TaskSerializer,
     TaskWriteSerializer,
@@ -437,6 +464,333 @@ class DashboardView(APIView):
         )
 
 
+class AcquisitionViewSet(viewsets.ModelViewSet):
+    permission_classes = [IsAuthenticated, VerifiedUser, OpportunityAccess]
+    http_method_names = [
+        "get",
+        "post",
+        "patch",
+        "head",
+        "options",
+    ]
+
+    def get_serializer_class(self):
+        if self.action == "create":
+            return AcquisitionCreateSerializer
+        if self.action in {"update", "partial_update"}:
+            return AcquisitionUpdateSerializer
+        return AcquisitionSerializer
+
+    def get_queryset(self):
+        membership = request_membership(self.request)
+        if not membership:
+            return Acquisition.objects.none()
+        queryset = (
+            Acquisition.objects.filter(
+                organization=membership.organization,
+            )
+            .select_related(
+                "organization",
+                "organization__preclosing_finance_approved_by",
+                "opportunity",
+                "opportunity__owner",
+                "opportunity__owner__user",
+                "stage_record",
+                "created_by",
+                "updated_by",
+            )
+            .prefetch_related(
+                "contacts__updated_by",
+                "checklist_items__completed_by",
+                "gate_approvals__requested_by",
+                "gate_approvals__decided_by",
+                "gate_approvals__staled_by",
+            )
+        )
+        opportunity_id = self.request.query_params.get("opportunity")
+        if opportunity_id:
+            queryset = queryset.filter(opportunity_id=opportunity_id)
+        return queryset
+
+    def _response(self, request, acquisition):
+        refreshed = self.get_queryset().get(pk=acquisition.pk)
+        return Response(
+            AcquisitionSerializer(
+                refreshed,
+                context={"request": request},
+            ).data
+        )
+
+    def _locked(self, pk):
+        return get_object_or_404(
+            self.get_queryset().select_for_update(of=("self",)),
+            pk=pk,
+        )
+
+    @transaction.atomic
+    def create(self, request, *args, **kwargs):
+        serializer = AcquisitionCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        membership = request.user.membership
+        opportunity = get_object_or_404(
+            Opportunity.objects.select_for_update(of=("self",)).filter(
+                organization=membership.organization,
+            ),
+            pk=serializer.validated_data["opportunity"],
+        )
+        acquisition, created = create_acquisition(
+            opportunity=opportunity,
+            actor=request.user,
+        )
+        response = self._response(request, acquisition)
+        response.status_code = (
+            status.HTTP_201_CREATED if created else status.HTTP_200_OK
+        )
+        return response
+
+    @transaction.atomic
+    def partial_update(self, request, *args, **kwargs):
+        acquisition = self._locked(kwargs["pk"])
+        ensure_acquisition_mutator(
+            acquisition=acquisition,
+            actor=request.user,
+        )
+        serializer = AcquisitionUpdateSerializer(
+            acquisition,
+            data=request.data,
+            partial=True,
+        )
+        serializer.is_valid(raise_exception=True)
+        before_status = acquisition.status
+        for field, value in serializer.validated_data.items():
+            setattr(acquisition, field, value)
+        validate_status_transition(
+            acquisition,
+            serializer.validated_data.get("status", before_status),
+            current_status=before_status,
+        )
+        acquisition.updated_by = request.user
+        acquisition.save()
+        stale_changed_acquisition_gates(
+            acquisition,
+            actor=request.user,
+        )
+        changed_fields = sorted(serializer.validated_data)
+        record_audit(
+            organization=acquisition.organization,
+            actor=request.user,
+            event_type="acquisition.updated",
+            target=acquisition,
+            description="Acquisition details updated.",
+            metadata={
+                "changed_fields": changed_fields,
+                "status_before": before_status,
+                "status_after": acquisition.status,
+            },
+        )
+        return self._response(request, acquisition)
+
+    @action(
+        detail=True,
+        methods=["patch"],
+        url_path=r"contacts/(?P<role>[a-z_]+)",
+    )
+    @transaction.atomic
+    def contact(self, request, pk=None, role=None):
+        acquisition = self._locked(pk)
+        ensure_acquisition_mutator(
+            acquisition=acquisition,
+            actor=request.user,
+        )
+        if role not in AcquisitionContact.Role.values:
+            raise serializers.ValidationError(
+                {"role": "Select a valid transaction contact role."}
+            )
+        payload = AcquisitionContactUpdateSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        contact, created = AcquisitionContact.objects.get_or_create(
+            acquisition=acquisition,
+            role=role,
+            defaults={
+                "organization": acquisition.organization,
+                "opportunity": acquisition.opportunity,
+                "created_by": request.user,
+                "updated_by": request.user,
+            },
+        )
+        for field, value in payload.validated_data.items():
+            setattr(contact, field, value)
+        contact.updated_by = request.user
+        contact.save()
+        stale_changed_acquisition_gates(
+            acquisition,
+            actor=request.user,
+        )
+        record_audit(
+            organization=acquisition.organization,
+            actor=request.user,
+            event_type=(
+                "acquisition.contact_created"
+                if created
+                else "acquisition.contact_updated"
+            ),
+            target=contact,
+            description=f"{contact.get_role_display()} contact updated.",
+            metadata={"acquisition_id": str(acquisition.pk), "role": role},
+        )
+        response = self._response(request, acquisition)
+        response.status_code = (
+            status.HTTP_201_CREATED if created else status.HTTP_200_OK
+        )
+        return response
+
+    @action(
+        detail=True,
+        methods=["patch"],
+        url_path=r"checklist/(?P<item_type>[a-z_]+)",
+    )
+    @transaction.atomic
+    def checklist(self, request, pk=None, item_type=None):
+        acquisition = self._locked(pk)
+        ensure_acquisition_mutator(
+            acquisition=acquisition,
+            actor=request.user,
+        )
+        payload = AcquisitionChecklistUpdateSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        item = get_object_or_404(
+            AcquisitionChecklistItem.objects.select_for_update().filter(
+                organization=acquisition.organization,
+                acquisition=acquisition,
+            ),
+            item_type=item_type,
+        )
+        item.status = payload.validated_data["status"]
+        if "notes" in payload.validated_data:
+            item.notes = payload.validated_data["notes"]
+        if item.status in {
+            AcquisitionChecklistItem.Status.COMPLETE,
+            AcquisitionChecklistItem.Status.WAIVED,
+        }:
+            item.completed_by = request.user
+            item.completed_at = timezone.now()
+        else:
+            item.completed_by = None
+            item.completed_at = None
+        item.save()
+        stale_changed_acquisition_gates(
+            acquisition,
+            actor=request.user,
+        )
+        record_audit(
+            organization=acquisition.organization,
+            actor=request.user,
+            event_type="acquisition.checklist_updated",
+            target=item,
+            description=f"{item.get_item_type_display()} checklist updated.",
+            metadata={
+                "acquisition_id": str(acquisition.pk),
+                "item_type": item.item_type,
+                "status": item.status,
+            },
+        )
+        return self._response(request, acquisition)
+
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path=r"gates/(?P<gate>[a-z_]+)/submit",
+    )
+    @transaction.atomic
+    def submit_gate(self, request, pk=None, gate=None):
+        payload = AcquisitionGateSubmitSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        acquisition = self._locked(pk)
+        submit_acquisition_gate(
+            acquisition=acquisition,
+            gate=gate,
+            actor=request.user,
+            comment=payload.validated_data["comment"],
+        )
+        return self._response(request, acquisition)
+
+    def _decide_gate(self, request, *, pk, gate, approved):
+        payload = AcquisitionGateDecisionSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        acquisition = self._locked(pk)
+        decide_acquisition_gate(
+            acquisition=acquisition,
+            gate=gate,
+            actor=request.user,
+            approved=approved,
+            comment=payload.validated_data["comment"],
+            confirm_self_approval=payload.validated_data[
+                "confirm_self_approval"
+            ],
+        )
+        return self._response(request, acquisition)
+
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path=r"gates/(?P<gate>[a-z_]+)/approve",
+        permission_classes=[
+            IsAuthenticated,
+            VerifiedUser,
+            OwnerOnly,
+        ],
+    )
+    @transaction.atomic
+    def approve_gate(self, request, pk=None, gate=None):
+        return self._decide_gate(
+            request,
+            pk=pk,
+            gate=gate,
+            approved=True,
+        )
+
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path=r"gates/(?P<gate>[a-z_]+)/reject",
+        permission_classes=[
+            IsAuthenticated,
+            VerifiedUser,
+            OwnerOnly,
+        ],
+    )
+    @transaction.atomic
+    def reject_gate(self, request, pk=None, gate=None):
+        return self._decide_gate(
+            request,
+            pk=pk,
+            gate=gate,
+            approved=False,
+        )
+
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="preclosing-finance-policy",
+        permission_classes=[
+            IsAuthenticated,
+            VerifiedUser,
+            OwnerOnly,
+        ],
+    )
+    @transaction.atomic
+    def preclosing_finance_policy(self, request, pk=None):
+        payload = PreclosingFinancePolicySerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        acquisition = self._locked(pk)
+        set_preclosing_finance_policy(
+            acquisition=acquisition,
+            actor=request.user,
+            enabled=payload.validated_data["enabled"],
+        )
+        return self._response(request, acquisition)
+
+
 class MembershipViewSet(viewsets.ModelViewSet):
     serializer_class = MembershipSerializer
     http_method_names = ["get", "patch", "delete", "head", "options"]
@@ -627,7 +981,9 @@ class OpportunityViewSet(viewsets.ModelViewSet):
             "ai_analysis",
             "financial_scenario",
         ).order_by("-attempt", "-requested_at")
-        stage_queryset = StageRecord.objects.prefetch_related(
+        stage_queryset = StageRecord.objects.filter(
+            is_legacy=False,
+        ).prefetch_related(
             Prefetch(
                 "approvals",
                 queryset=approval_queryset,
@@ -783,7 +1139,7 @@ class OpportunityViewSet(viewsets.ModelViewSet):
             pk=pk,
         )
         stage_record = get_object_or_404(
-            StageRecord.objects.select_for_update(),
+            StageRecord.objects.select_for_update().filter(is_legacy=False),
             opportunity=opportunity,
             sequence=int(sequence),
         )
@@ -862,29 +1218,49 @@ class OpportunityViewSet(viewsets.ModelViewSet):
                 "Approve the selected financial scenario from the financial "
                 "scenario workspace.",
             )
-        approval = latest_requested_approval(opportunity, stage_record)
-        if not ensure_approval_material_current(
-            approval,
-            actor=request.user,
-        ):
-            return Response(
-                {
-                    "code": "approval_stale",
-                    "detail": (
-                        "Material data changed. Submit a new approval request."
-                    ),
-                    "status": status.HTTP_409_CONFLICT,
-                },
-                status=status.HTTP_409_CONFLICT,
+        latest = latest_stage_approval(stage_record, for_update=True)
+        if (
+            stage_record.key == "analyze_with_ai"
+            and (
+                not latest
+                or latest.status != Approval.Status.REQUESTED
             )
-        approve_stage(
-            approval,
-            actor=request.user,
-            comment=serializer.validated_data["comment"],
-            confirm_self_approval=serializer.validated_data[
-                "confirm_self_approval"
-            ],
-        )
+        ):
+            analysis = opportunity.selected_ai_analysis
+            direct_approve_stage(
+                opportunity,
+                stage_record,
+                actor=request.user,
+                comment=serializer.validated_data["comment"],
+                confirm_self_approval=serializer.validated_data[
+                    "confirm_self_approval"
+                ],
+                ai_analysis=analysis,
+            )
+        else:
+            approval = latest_requested_approval(opportunity, stage_record)
+            if not ensure_approval_material_current(
+                approval,
+                actor=request.user,
+            ):
+                return Response(
+                    {
+                        "code": "approval_stale",
+                        "detail": (
+                            "Material data changed. Submit a new approval request."
+                        ),
+                        "status": status.HTTP_409_CONFLICT,
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+            approve_stage(
+                approval,
+                actor=request.user,
+                comment=serializer.validated_data["comment"],
+                confirm_self_approval=serializer.validated_data[
+                    "confirm_self_approval"
+                ],
+            )
         return self._refreshed_response(request, opportunity)
 
     @action(
@@ -964,11 +1340,32 @@ class OpportunityViewSet(viewsets.ModelViewSet):
                 }
             )
         current = StageRecord.objects.select_for_update().get(
-            opportunity=opportunity, sequence=from_sequence
+            opportunity=opportunity,
+            sequence=from_sequence,
+            is_legacy=False,
         )
         if current.status != StageRecord.Status.CURRENT:
             raise serializers.ValidationError(
                 {"from_stage": "The selected stage is not currently active."}
+            )
+        if current.key in UNAVAILABLE_STAGE_KEYS:
+            return Response(
+                {
+                    "code": "stage_unavailable",
+                    "detail": (
+                        f"{current.name} is planned but its customer workspace "
+                        "is not implemented. Advancement is disabled so an "
+                        "empty placeholder cannot be treated as completed."
+                    ),
+                    "status": status.HTTP_409_CONFLICT,
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        transition_metadata = {}
+        if current.key == "acquire_land":
+            transition_metadata = acquisition_advancement_metadata(
+                opportunity,
+                actor=request.user,
             )
         approval, approval_conflict = approval_for_advance(
             opportunity,
@@ -991,7 +1388,9 @@ class OpportunityViewSet(viewsets.ModelViewSet):
         next_stage = None
         if from_sequence < 9:
             next_stage = StageRecord.objects.select_for_update().get(
-                opportunity=opportunity, sequence=from_sequence + 1
+                opportunity=opportunity,
+                sequence=from_sequence + 1,
+                is_legacy=False,
             )
             if next_stage.status != StageRecord.Status.LOCKED:
                 raise serializers.ValidationError(
@@ -1013,6 +1412,7 @@ class OpportunityViewSet(viewsets.ModelViewSet):
             to_stage=next_stage,
             performed_by=request.user,
             approval=approval,
+            metadata=transition_metadata,
         )
         record_audit(
             organization=opportunity.organization,
@@ -1028,6 +1428,7 @@ class OpportunityViewSet(viewsets.ModelViewSet):
                 "to_stage": next_stage.sequence if next_stage else None,
                 "approval_id": str(approval.pk) if approval else None,
                 "stage_key": current.key,
+                **transition_metadata,
             },
         )
         return self._refreshed_response(request, opportunity)

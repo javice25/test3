@@ -6,6 +6,11 @@ class AIProviderError(Exception):
     safe_message = "The analysis provider could not complete the request."
 
 
+class AIProviderAuthenticationError(AIProviderError):
+    code = "provider_authentication_failed"
+    safe_message = "The analysis provider credentials were rejected."
+
+
 class AIProviderTimeoutError(AIProviderError):
     code = "provider_timeout"
     safe_message = "The analysis provider timed out."

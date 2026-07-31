@@ -48,6 +48,8 @@ from .job_services import (
 )
 from .models import (
     AIAnalysis,
+    Acquisition,
+    AcquisitionGateApproval,
     Approval,
     Document,
     ExportRecord,
@@ -321,7 +323,7 @@ def _effective_search_approval_state(opportunity):
 def _finance_is_effective(opportunity):
     stages = getattr(opportunity, "search_effective_stage_records", ())
     finance_stage = next(
-        (stage for stage in stages if stage.sequence == 4),
+        (stage for stage in stages if stage.sequence == 5),
         None,
     )
     if not finance_stage:
@@ -528,7 +530,9 @@ def _loaded_opportunity(*, organization, opportunity_id):
         "financial_scenario",
         "ai_analysis",
     ).order_by("-attempt", "-requested_at")
-    stage_queryset = StageRecord.objects.prefetch_related(
+    stage_queryset = StageRecord.objects.filter(
+        is_legacy=False,
+    ).prefetch_related(
         Prefetch(
             "approvals",
             queryset=approval_queryset,
@@ -546,13 +550,19 @@ def _loaded_opportunity(*, organization, opportunity_id):
         )
         .select_related(
             "organization",
+            "organization__preclosing_finance_approved_by",
             "parcel",
             "owner__user",
+            "acquisition",
             "selected_ai_analysis",
             "selected_financial_scenario",
         )
         .prefetch_related(
             Prefetch("stages", queryset=stage_queryset),
+            "acquisition__contacts",
+            "acquisition__checklist_items",
+            "acquisition__gate_approvals__requested_by",
+            "acquisition__gate_approvals__decided_by",
             Prefetch(
                 "assigned_members",
                 queryset=assignments,
@@ -572,7 +582,7 @@ def _approval_snapshot(stage):
         ):
             effective_state = "stale"
         if (
-            stage.sequence == 4
+            stage.sequence == 5
             and not finance_stage_has_effective_scenario_approval(stage)
         ):
             effective_state = "stale"
@@ -587,6 +597,8 @@ def _approval_snapshot(stage):
         "decided_at": _json_value(approval.decided_at),
         "stale_at": _json_value(approval.stale_at),
         "decision_comment": approval.comment,
+        "direct_owner_decision": approval.direct_owner_decision,
+        "material_snapshot": _json_value(approval.material_snapshot),
         "requested_by": (
             approval.requested_by.email
             if approval.requested_by_id
@@ -644,6 +656,121 @@ def _analysis_snapshot(analysis):
     }
 
 
+def _acquisition_snapshot(opportunity):
+    try:
+        acquisition = opportunity.acquisition
+    except Acquisition.DoesNotExist:
+        return None
+    latest_gates = {}
+    for approval in acquisition.gate_approvals.all():
+        latest_gates.setdefault(
+            approval.gate,
+            {
+                "gate": approval.gate,
+                "label": approval.get_gate_display(),
+                "attempt": approval.attempt,
+                "status": approval.status,
+                "effective_state": approval.effective_state,
+                "requested_by": approval.requested_by.email,
+                "requested_at": _json_value(approval.requested_at),
+                "request_comment": approval.request_comment,
+                "decided_by": (
+                    approval.decided_by.email
+                    if approval.decided_by_id
+                    else None
+                ),
+                "decided_at": _json_value(approval.decided_at),
+                "comment": approval.comment,
+            },
+        )
+    organization = opportunity.organization
+    return {
+        "id": str(acquisition.pk),
+        "status": acquisition.status,
+        "status_label": acquisition.get_status_display(),
+        "deal_terms": {
+            "initial_offer_amount": _json_value(
+                acquisition.initial_offer_amount
+            ),
+            "accepted_purchase_price": _json_value(
+                acquisition.accepted_purchase_price
+            ),
+            "earnest_money_deposit": _json_value(
+                acquisition.earnest_money_deposit
+            ),
+            "option_extension_fees": _json_value(
+                acquisition.option_extension_fees
+            ),
+            "financing_contingency": acquisition.financing_contingency,
+            "inspection_contingency": acquisition.inspection_contingency,
+            "entitlement_contingency": acquisition.entitlement_contingency,
+            "notes": acquisition.notes,
+            "special_terms": acquisition.special_terms,
+        },
+        "critical_dates": {
+            field: _json_value(getattr(acquisition, field))
+            for field in (
+                "loi_date",
+                "contract_execution_date",
+                "earnest_money_due_date",
+                "due_diligence_deadline",
+                "financing_deadline",
+                "entitlement_deadline",
+                "scheduled_closing_date",
+                "actual_closing_date",
+            )
+        },
+        "contacts": [
+            {
+                "role": contact.role,
+                "role_label": contact.get_role_display(),
+                "name": contact.name,
+                "company": contact.company,
+                "email": contact.email,
+                "phone": contact.phone,
+                "notes": contact.notes,
+            }
+            for contact in acquisition.contacts.all()
+        ],
+        "internal_owner": _member_label(opportunity.owner),
+        "checklist": [
+            {
+                "item_type": item.item_type,
+                "label": item.get_item_type_display(),
+                "status": item.status,
+                "status_label": item.get_status_display(),
+                "notes": item.notes,
+                "completed_at": _json_value(item.completed_at),
+            }
+            for item in acquisition.checklist_items.all()
+        ],
+        "gates": [
+            latest_gates.get(
+                gate,
+                {
+                    "gate": gate,
+                    "label": label,
+                    "effective_state": "editing",
+                },
+            )
+            for gate, label in AcquisitionGateApproval.Gate.choices
+        ],
+        "preclosing_finance_policy": {
+            "enabled": organization.allow_preclosing_finance,
+            "approved_by": (
+                organization.preclosing_finance_approved_by.email
+                if organization.preclosing_finance_approved_by_id
+                else None
+            ),
+            "approved_at": _json_value(
+                organization.preclosing_finance_approved_at
+            ),
+        },
+        "created_at": _json_value(acquisition.created_at),
+        "updated_at": _json_value(acquisition.updated_at),
+    }
+
+
 def build_pdf_request_snapshot(
     *,
     organization,
@@ -665,7 +792,7 @@ def build_pdf_request_snapshot(
         assigned_members=opportunity.workspace_assigned_members,
     )
     finance_stage = next(
-        (stage for stage in stages if stage.sequence == 4),
+        (stage for stage in stages if stage.sequence == 5),
         None,
     )
     finance_effective = bool(
@@ -827,6 +954,7 @@ def build_pdf_request_snapshot(
         "selected_financial_scenario": _scenario_snapshot(
             opportunity.selected_financial_scenario
         ),
+        "acquisition": _acquisition_snapshot(opportunity),
         "finance_approval_effective": finance_effective,
         "tasks": _json_value(task_counts),
         "documents": _json_value(document_counts),

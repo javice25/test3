@@ -625,33 +625,145 @@ def _acquisition_summary(snapshot, styles):
         ),
         None,
     ) or {}
-    approval = stage.get("approval") or {}
+    acquisition = snapshot.get("acquisition")
+    if not acquisition:
+        return [
+            *_parcel_section(snapshot, styles),
+            Paragraph("Acquisition workflow", styles["h2"]),
+            _key_value_table(
+                [
+                    ("Stage status", _label(stage.get("status"))),
+                    (
+                        "Reached",
+                        _format_timestamp(snapshot, stage.get("reached_at")),
+                    ),
+                    (
+                        "Completed",
+                        _format_timestamp(snapshot, stage.get("completed_at")),
+                    ),
+                    ("Acquisition record", "Not created"),
+                ],
+                styles,
+            ),
+            Spacer(1, 7),
+            Paragraph(
+                "No acquisition workspace was recorded as of this report. "
+                "Human review is required; this report is not professional advice.",
+                styles["body"],
+            ),
+        ]
+    terms = acquisition.get("deal_terms", {})
+    dates = acquisition.get("critical_dates", {})
+    contacts = acquisition.get("contacts", [])
+    checklist = acquisition.get("checklist", [])
+    gates = acquisition.get("gates", [])
+    policy = acquisition.get("preclosing_finance_policy", {})
+    contact_values = [
+        (
+            f"{contact.get('role_label')}: "
+            f"{contact.get('name') or 'Not recorded'}"
+            + (
+                f" — {contact.get('company')}"
+                if contact.get("company")
+                else ""
+            )
+            + (
+                f" — {contact.get('email')}"
+                if contact.get("email")
+                else ""
+            )
+        )
+        for contact in contacts
+    ]
+    checklist_values = [
+        f"{item.get('label')}: {_label(item.get('status'))}"
+        + (f" — {item.get('notes')}" if item.get("notes") else "")
+        for item in checklist
+    ]
+    gate_values = [
+        f"{gate.get('label')}: {_label(gate.get('effective_state'))}"
+        + (
+            f" by {gate.get('decided_by')}"
+            if gate.get("decided_by")
+            else ""
+        )
+        for gate in gates
+    ]
     return [
         *_parcel_section(snapshot, styles),
         Paragraph("Acquisition workflow", styles["h2"]),
         _key_value_table(
             [
                 ("Stage status", _label(stage.get("status"))),
+                ("Acquisition status", acquisition.get("status_label")),
+                ("Internal owner", acquisition.get("internal_owner")),
                 (
-                    "Reached",
-                    _format_timestamp(snapshot, stage.get("reached_at")),
+                    "Pre-closing finance policy",
+                    (
+                        f"Approved by {policy.get('approved_by')}"
+                        if policy.get("enabled")
+                        else "Not approved"
+                    ),
                 ),
-                (
-                    "Completed",
-                    _format_timestamp(snapshot, stage.get("completed_at")),
-                ),
-                ("Approval state", _label(approval.get("effective_state"))),
-                ("Decision comment", approval.get("decision_comment")),
-                ("Saved stage data", stage.get("data")),
             ],
             styles,
         ),
+        Paragraph("Deal terms", styles["h2"]),
+        _key_value_table(
+            [
+                (
+                    "Initial offer",
+                    _format_value("land_cost", terms.get("initial_offer_amount")),
+                ),
+                (
+                    "Accepted purchase price",
+                    _format_value(
+                        "land_cost",
+                        terms.get("accepted_purchase_price"),
+                    ),
+                ),
+                (
+                    "Earnest-money deposit",
+                    _format_value(
+                        "land_cost",
+                        terms.get("earnest_money_deposit"),
+                    ),
+                ),
+                (
+                    "Option / extension fees",
+                    _format_value(
+                        "land_cost",
+                        terms.get("option_extension_fees"),
+                    ),
+                ),
+                ("Financing contingency", terms.get("financing_contingency")),
+                ("Inspection contingency", terms.get("inspection_contingency")),
+                (
+                    "Entitlement contingency",
+                    terms.get("entitlement_contingency"),
+                ),
+                ("Special terms", terms.get("special_terms")),
+                ("Notes", terms.get("notes")),
+            ],
+            styles,
+        ),
+        Paragraph("Critical dates", styles["h2"]),
+        _key_value_table(
+            [
+                (_label(field), value)
+                for field, value in dates.items()
+            ],
+            styles,
+        ),
+        *_list_flowables("Transaction contacts", contact_values, styles),
+        *_list_flowables("Due-diligence checklist", checklist_values, styles),
+        *_list_flowables("Acquisition gates", gate_values, styles),
         Spacer(1, 7),
         Paragraph(
-            "<b>REALIZED:</b> Final acquisition price, closing costs, title "
-            "results, and diligence details are not recorded in this Paid Beta "
-            "report. Human review is required; this report is not professional "
-            "advice.",
+            "<b>REALIZED:</b> Accepted purchase price and actual closing date "
+            "are shown only when recorded in the acquisition workspace. Title, "
+            "diligence, legal, engineering, environmental, appraisal, lending, "
+            "and investment conclusions require professional verification.",
             styles["body"],
         ),
     ]

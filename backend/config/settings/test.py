@@ -32,7 +32,10 @@ EXPORT_MAX_CSV_ROWS = 10000
 EXPORT_MAX_SNAPSHOT_BYTES = 10 * 1024 * 1024
 EXPORT_MAX_FILE_BYTES = 25 * 1024 * 1024
 EXPORT_REPORT_VERSION = "paid-beta-report-v1"
-AI_ANALYSIS_PROVIDER_CLASS = "core.ai.fake.DeterministicFakeAIProvider"
+AI_ANALYSIS_ALLOW_TEST_PROVIDERS = True
+AI_ANALYSIS_PROVIDER_CLASS = (
+    "core.tests.ai_providers.DeterministicFakeAIProvider"
+)
 AI_ANALYSIS_MODEL_NAME = "deterministic-fake-v1"
 AI_ANALYSIS_PROMPT_VERSION = "paid-beta-ai-v1"
 AI_ANALYSIS_SCHEMA_VERSION = "paid-beta-ai-v1"

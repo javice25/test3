@@ -14,6 +14,7 @@ from core.financial_services import (
     _ratio,
 )
 from core.models import (
+    Acquisition,
     Approval,
     AuditEvent,
     FinancialScenario,
@@ -39,6 +40,12 @@ class FinancialScenarioTests(APITestCase):
         self.organization = workspace_for(
             self.owner,
             "Financial Engine Development",
+        )
+        self.team_user = verified_user("finance-team@example.com")
+        Membership.objects.create(
+            organization=self.organization,
+            user=self.team_user,
+            role=Membership.Role.TEAM_MEMBER,
         )
         self.client.force_authenticate(self.owner)
         self.opportunity = self.create_opportunity()
@@ -88,40 +95,62 @@ class FinancialScenarioTests(APITestCase):
         actor = actor or opportunity.created_by or self.owner
         response = self.advance_stage(opportunity, 1)
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
-        for sequence in (2, 3):
-            if sequence == 2:
-                analysis, created = create_ai_analysis(
-                    opportunity=opportunity,
-                    actor=actor,
-                    idempotency_key=f"finance-test-ai-{opportunity.pk}",
-                    enqueue=False,
-                )
-                self.assertTrue(created)
-                result = execute_job.apply(
-                    args=[str(analysis.job_id)],
-                    throw=False,
-                )
-                self.assertTrue(result.successful(), result.result)
-            response = self.submit_stage(opportunity, sequence)
-            self.assertEqual(
-                response.status_code,
-                status.HTTP_200_OK,
-                response.data,
-            )
-            response = self.approve_stage(opportunity, sequence)
-            self.assertEqual(
-                response.status_code,
-                status.HTTP_200_OK,
-                response.data,
-            )
-            response = self.advance_stage(opportunity, sequence)
-            self.assertEqual(
-                response.status_code,
-                status.HTTP_200_OK,
-                response.data,
-            )
+        analysis, created = create_ai_analysis(
+            opportunity=opportunity,
+            actor=actor,
+            idempotency_key=f"finance-test-ai-{opportunity.pk}",
+            enqueue=False,
+        )
+        self.assertTrue(created)
+        result = execute_job.apply(
+            args=[str(analysis.job_id)],
+            throw=False,
+        )
+        self.assertTrue(result.successful(), result.result)
+        response = self.approve_stage(opportunity, 2)
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+            response.data,
+        )
+        response = self.advance_stage(opportunity, 2)
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+            response.data,
+        )
+        acquisition = self.client.post(
+            reverse("acquisition-list"),
+            {"opportunity": str(opportunity.pk)},
+            format="json",
+        )
+        self.assertIn(
+            acquisition.status_code,
+            {status.HTTP_200_OK, status.HTTP_201_CREATED},
+            acquisition.data,
+        )
+        Acquisition.objects.filter(pk=acquisition.data["id"]).update(
+            status=Acquisition.Status.ACQUIRED,
+            actual_closing_date=timezone.localdate(),
+        )
+        response = self.advance_stage(opportunity, 3)
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK,
+            response.data,
+        )
         opportunity.refresh_from_db()
         self.assertEqual(opportunity.current_stage, 4)
+        opportunity.stages.filter(sequence=4).update(
+            status=StageRecord.Status.COMPLETED,
+            completed_at=timezone.now(),
+        )
+        opportunity.stages.filter(sequence=5).update(
+            status=StageRecord.Status.CURRENT,
+            reached_at=timezone.now(),
+        )
+        opportunity.current_stage = 5
+        opportunity.save(update_fields=["current_stage", "updated_at"])
 
     def create_scenario(self, payload=None, *, opportunity=None):
         opportunity = opportunity or self.opportunity
@@ -155,12 +184,6 @@ class FinancialScenarioTests(APITestCase):
         return selected
 
     def submit_and_approve(self, scenario_id, *, self_approval=True):
-        submitted = self.scenario_action(scenario_id, "submit")
-        self.assertEqual(
-            submitted.status_code,
-            status.HTTP_200_OK,
-            submitted.data,
-        )
         approved = self.scenario_action(
             scenario_id,
             "approve",
@@ -488,20 +511,17 @@ class FinancialScenarioTests(APITestCase):
             accepted.data,
         )
 
-    def test_select_submit_owner_approve_and_stage_advance_are_separate(self):
+    def test_owner_direct_approval_and_stage_advance_are_separate(self):
         selected = self.create_and_select()
         scenario_id = selected.data["id"]
         self.assertTrue(selected.data["is_selected"])
         self.assertEqual(
             selected.data["allowed_actions"],
-            ["edit", "duplicate", "submit"],
+            ["edit", "duplicate", "approve"],
         )
-        submitted = self.scenario_action(scenario_id, "submit")
-        self.assertEqual(submitted.status_code, status.HTTP_200_OK, submitted.data)
-        self.assertEqual(submitted.data["status"], "submitted")
-        calculation_hash = submitted.data["calculation_hash"]
+        calculation_hash = selected.data["calculation_hash"]
         self.opportunity.refresh_from_db()
-        self.assertEqual(self.opportunity.current_stage, 4)
+        self.assertEqual(self.opportunity.current_stage, 5)
 
         missing_confirmation = self.scenario_action(
             scenario_id,
@@ -524,28 +544,32 @@ class FinancialScenarioTests(APITestCase):
         self.assertEqual(approved.data["status"], "approved")
         self.assertEqual(approved.data["calculation_hash"], calculation_hash)
         self.opportunity.refresh_from_db()
-        self.assertEqual(self.opportunity.current_stage, 4)
+        self.assertEqual(self.opportunity.current_stage, 5)
 
         approval = Approval.objects.get(
-            stage_record__sequence=4,
+            stage_record__sequence=5,
             financial_scenario_id=scenario_id,
         )
         self.assertEqual(approval.status, Approval.Status.APPROVED)
-        advanced = self.advance_stage(self.opportunity, 4)
+        self.assertTrue(approval.direct_owner_decision)
+        self.assertTrue(approval.material_snapshot)
+        advanced = self.advance_stage(self.opportunity, 5)
         self.assertEqual(advanced.status_code, status.HTTP_200_OK, advanced.data)
         transition = StageTransition.objects.get(
             opportunity=self.opportunity,
-            from_stage__sequence=4,
+            from_stage__sequence=5,
         )
         self.assertEqual(transition.approval, approval)
 
     def test_generic_finance_approval_endpoints_cannot_bypass_scenario(self):
         selected = self.create_and_select()
         scenario_id = selected.data["id"]
+        self.client.force_authenticate(self.team_user)
         submitted = self.scenario_action(scenario_id, "submit")
         self.assertEqual(submitted.status_code, status.HTTP_200_OK)
+        self.client.force_authenticate(self.owner)
 
-        generic_submit = self.submit_stage(self.opportunity, 4)
+        generic_submit = self.submit_stage(self.opportunity, 5)
         self.assertEqual(
             generic_submit.status_code,
             status.HTTP_409_CONFLICT,
@@ -555,7 +579,7 @@ class FinancialScenarioTests(APITestCase):
             generic_submit.data["code"],
             "financial_scenario_required",
         )
-        generic_approve = self.approve_stage(self.opportunity, 4)
+        generic_approve = self.approve_stage(self.opportunity, 5)
         self.assertEqual(
             generic_approve.status_code,
             status.HTTP_409_CONFLICT,
@@ -564,7 +588,7 @@ class FinancialScenarioTests(APITestCase):
         generic_reject = self.client.post(
             reverse(
                 "opportunity-reject-approval",
-                args=[self.opportunity.pk, 4],
+                args=[self.opportunity.pk, 5],
             ),
             {"comment": "Attempted generic decision."},
             format="json",
@@ -582,7 +606,7 @@ class FinancialScenarioTests(APITestCase):
     def test_unlinked_legacy_finance_approval_does_not_expose_advance(self):
         created = self.create_scenario()
         scenario = FinancialScenario.objects.get(pk=created.data["id"])
-        stage = self.opportunity.stages.get(sequence=4)
+        stage = self.opportunity.stages.get(sequence=5)
         approval = Approval.objects.create(
             organization=self.organization,
             opportunity=self.opportunity,
@@ -602,21 +626,15 @@ class FinancialScenarioTests(APITestCase):
             reverse("opportunity-detail", args=[self.opportunity.pk])
         )
         self.assertEqual(detail.status_code, status.HTTP_200_OK)
-        finance_stage = detail.data["stages"][3]
+        finance_stage = detail.data["stages"][4]
         self.assertEqual(finance_stage["approval_state"], "editing")
         self.assertEqual(finance_stage["allowed_actions"], ["edit"])
-        blocked = self.advance_stage(self.opportunity, 4)
+        blocked = self.advance_stage(self.opportunity, 5)
         self.assertEqual(blocked.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(blocked.data["code"], "approval_required")
 
     def test_team_member_can_create_select_submit_but_cannot_decide(self):
-        team_member = verified_user("finance-team@example.com")
-        Membership.objects.create(
-            organization=self.organization,
-            user=team_member,
-            role=Membership.Role.TEAM_MEMBER,
-        )
-        self.client.force_authenticate(team_member)
+        self.client.force_authenticate(self.team_user)
         selected = self.create_and_select(
             rent_scenario_payload(self.opportunity.pk, name="Team Projection")
         )
@@ -678,7 +696,9 @@ class FinancialScenarioTests(APITestCase):
     def test_rejection_requires_comment_then_edit_and_resubmit(self):
         selected = self.create_and_select()
         scenario_id = selected.data["id"]
+        self.client.force_authenticate(self.team_user)
         self.scenario_action(scenario_id, "submit")
+        self.client.force_authenticate(self.owner)
         missing = self.scenario_action(
             scenario_id,
             "reject",
@@ -703,6 +723,7 @@ class FinancialScenarioTests(APITestCase):
         )
         self.assertEqual(edited.status_code, status.HTTP_200_OK, edited.data)
         self.assertEqual(edited.data["status"], "draft")
+        self.client.force_authenticate(self.team_user)
         resubmitted = self.scenario_action(scenario_id, "submit")
         self.assertEqual(resubmitted.status_code, status.HTTP_200_OK)
         approvals = Approval.objects.filter(financial_scenario_id=scenario_id)
@@ -781,7 +802,7 @@ class FinancialScenarioTests(APITestCase):
             str(self.opportunity.selected_financial_scenario_id),
             second.data["id"],
         )
-        blocked = self.advance_stage(self.opportunity, 4)
+        blocked = self.advance_stage(self.opportunity, 5)
         self.assertEqual(blocked.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(blocked.data["code"], "approval_required")
         stale_event = AuditEvent.objects.get(
@@ -812,29 +833,19 @@ class FinancialScenarioTests(APITestCase):
         self.assertEqual(selected.status_code, status.HTTP_200_OK, selected.data)
         self.submit_and_approve(effective.data["id"])
 
-        response = self.advance_stage(self.opportunity, 4)
-        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
         response = self.advance_stage(self.opportunity, 5)
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
-        response = self.submit_stage(self.opportunity, 6)
-        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
-        response = self.approve_stage(self.opportunity, 6)
-        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
-        response = self.advance_stage(self.opportunity, 6)
-        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
-        for sequence in (7, 8):
-            response = self.advance_stage(self.opportunity, sequence)
-            self.assertEqual(
-                response.status_code,
-                status.HTTP_200_OK,
-                response.data,
-            )
-        response = self.submit_stage(self.opportunity, 9)
-        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
-        response = self.approve_stage(self.opportunity, 9)
-        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
-        response = self.advance_stage(self.opportunity, 9)
-        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        completed_at = timezone.now()
+        self.opportunity.stages.filter(sequence__gte=6).update(
+            status=StageRecord.Status.COMPLETED,
+            reached_at=completed_at,
+            completed_at=completed_at,
+        )
+        self.opportunity.status = Opportunity.Status.COMPLETED
+        self.opportunity.current_stage = 9
+        self.opportunity.save(
+            update_fields=["status", "current_stage", "updated_at"],
+        )
 
         self.opportunity.refresh_from_db()
         self.assertEqual(
@@ -893,7 +904,7 @@ class FinancialScenarioTests(APITestCase):
 
         self.opportunity.refresh_from_db()
         self.assertEqual(self.opportunity.status, Opportunity.Status.ACTIVE)
-        self.assertEqual(self.opportunity.current_stage, 4)
+        self.assertEqual(self.opportunity.current_stage, 5)
         self.assertIsNone(self.opportunity.selected_financial_scenario_id)
         stages_after = {
             stage.sequence: stage
@@ -906,7 +917,7 @@ class FinancialScenarioTests(APITestCase):
                 for sequence, snapshot in stages_before.items()
             },
         )
-        for sequence in (1, 2, 3):
+        for sequence in (1, 2, 3, 4):
             self.assertEqual(
                 stages_after[sequence].status,
                 StageRecord.Status.COMPLETED,
@@ -916,15 +927,15 @@ class FinancialScenarioTests(APITestCase):
                 stages_before[sequence]["completed_at"],
             )
         self.assertEqual(
-            stages_after[4].status,
+            stages_after[5].status,
             StageRecord.Status.CURRENT,
         )
         self.assertEqual(
-            stages_after[4].reached_at,
-            stages_before[4]["reached_at"],
+            stages_after[5].reached_at,
+            stages_before[5]["reached_at"],
         )
-        self.assertIsNone(stages_after[4].completed_at)
-        for sequence in (5, 6, 7, 8, 9):
+        self.assertIsNone(stages_after[5].completed_at)
+        for sequence in (6, 7, 8, 9):
             self.assertEqual(
                 stages_after[sequence].status,
                 StageRecord.Status.LOCKED,
@@ -944,19 +955,18 @@ class FinancialScenarioTests(APITestCase):
             ),
             scenario_ids,
         )
-        for sequence in (4, 6, 9):
-            approval = Approval.objects.filter(
-                opportunity=self.opportunity,
-                stage_record__sequence=sequence,
-                status=Approval.Status.APPROVED,
-                stale_at__isnull=False,
-            ).order_by("-attempt").first()
-            self.assertIsNotNone(approval)
-            self.assertEqual(approval.staled_by, self.owner)
-            self.assertIn(
-                "revised after Finance Project completion",
-                approval.stale_reason,
-            )
+        approval = Approval.objects.filter(
+            opportunity=self.opportunity,
+            stage_record__sequence=5,
+            status=Approval.Status.APPROVED,
+            stale_at__isnull=False,
+        ).order_by("-attempt").first()
+        self.assertIsNotNone(approval)
+        self.assertEqual(approval.staled_by, self.owner)
+        self.assertIn(
+            "revised after Capital Stack & Financing completion",
+            approval.stale_reason,
+        )
 
         reset_event = AuditEvent.objects.get(
             event_type="opportunity.finance_reset",
@@ -980,11 +990,11 @@ class FinancialScenarioTests(APITestCase):
         )
         self.assertEqual(
             reset_event.metadata["reset_workflow"]["relocked_stages"],
-            [5, 6, 7, 8, 9],
+            [6, 7, 8, 9],
         )
         self.assertEqual(
             len(reset_event.metadata["staled_approval_ids"]),
-            3,
+            1,
         )
         self.assertTrue(
             AuditEvent.objects.filter(
@@ -992,7 +1002,7 @@ class FinancialScenarioTests(APITestCase):
                 object_id=revision.data["id"],
             ).exists()
         )
-        blocked = self.advance_stage(self.opportunity, 4)
+        blocked = self.advance_stage(self.opportunity, 5)
         self.assertEqual(blocked.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(blocked.data["code"], "approval_required")
 
@@ -1005,12 +1015,12 @@ class FinancialScenarioTests(APITestCase):
             status.HTTP_200_OK,
             selected_revision.data,
         )
-        blocked = self.advance_stage(self.opportunity, 4)
+        blocked = self.advance_stage(self.opportunity, 5)
         self.assertEqual(blocked.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(blocked.data["code"], "approval_required")
 
         self.submit_and_approve(revision.data["id"])
-        readvanced = self.advance_stage(self.opportunity, 4)
+        readvanced = self.advance_stage(self.opportunity, 5)
         self.assertEqual(
             readvanced.status_code,
             status.HTTP_200_OK,
@@ -1018,14 +1028,16 @@ class FinancialScenarioTests(APITestCase):
         )
         self.assertEqual(
             self.opportunity.transitions.filter(
-                from_stage__sequence=4,
+                from_stage__sequence=5,
             ).count(),
             2,
         )
 
     def test_pending_decision_blocks_selecting_another_scenario(self):
         first = self.create_and_select()
+        self.client.force_authenticate(self.team_user)
         self.scenario_action(first.data["id"], "submit")
+        self.client.force_authenticate(self.owner)
         second = self.create_scenario(
             sell_scenario_payload(self.opportunity.pk, name="Pending Alternative")
         )
@@ -1036,8 +1048,10 @@ class FinancialScenarioTests(APITestCase):
     def test_material_edit_reopens_stale_submitted_scenario_for_resubmission(self):
         selected = self.create_and_select()
         scenario_id = selected.data["id"]
+        self.client.force_authenticate(self.team_user)
         submitted = self.scenario_action(scenario_id, "submit")
         self.assertEqual(submitted.status_code, status.HTTP_200_OK)
+        self.client.force_authenticate(self.owner)
         changed = self.client.patch(
             reverse("opportunity-detail", args=[self.opportunity.pk]),
             {"description": "Updated underwriting basis."},
@@ -1054,6 +1068,7 @@ class FinancialScenarioTests(APITestCase):
                 object_id=str(scenario.pk),
             ).exists()
         )
+        self.client.force_authenticate(self.team_user)
         resubmitted = self.scenario_action(scenario_id, "submit")
         self.assertEqual(
             resubmitted.status_code,
@@ -1109,7 +1124,7 @@ class FinancialScenarioTests(APITestCase):
         other.selected_financial_scenario = scenario
         with self.assertRaises(DjangoValidationError):
             other.save()
-        other_stage = other.stages.get(sequence=4)
+        other_stage = other.stages.get(sequence=5)
         with self.assertRaises(DjangoValidationError):
             Approval.objects.create(
                 organization=self.organization,
@@ -1135,7 +1150,7 @@ class FinancialScenarioTests(APITestCase):
         Opportunity.objects.filter(pk=other.pk).update(
             selected_financial_scenario=scenario
         )
-        corrupted = self.advance_stage(other, 4)
+        corrupted = self.advance_stage(other, 5)
         self.assertEqual(corrupted.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(
             corrupted.data["code"],
@@ -1160,7 +1175,7 @@ class FinancialScenarioTests(APITestCase):
 
         selected = self.create_and_select()
         self.submit_and_approve(selected.data["id"])
-        advanced = self.advance_stage(self.opportunity, 4)
+        advanced = self.advance_stage(self.opportunity, 5)
         self.assertEqual(advanced.status_code, status.HTTP_200_OK)
         for action in ("duplicate", "select"):
             with self.subTest(action=action):
@@ -1191,7 +1206,9 @@ class FinancialScenarioTests(APITestCase):
             format="json",
         )
         self.scenario_action(scenario_id, "select")
+        self.client.force_authenticate(self.team_user)
         self.scenario_action(scenario_id, "submit")
+        self.client.force_authenticate(self.owner)
         self.scenario_action(
             scenario_id,
             "reject",

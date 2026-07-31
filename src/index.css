@@ -1957,6 +1957,98 @@ button:disabled {
   box-shadow: 0 12px 34px rgba(50, 44, 31, 0.045);
 }
 
+.planned-stage .phase-placeholder-card {
+  border-style: dashed;
+}
+
+.planned-stage-scope {
+  padding: 22px;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.58);
+}
+
+.planned-stage-scope ul {
+  display: grid;
+  gap: 10px;
+  padding: 0;
+  margin: 16px 0 0;
+  list-style: none;
+}
+
+.planned-stage-scope li {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  color: var(--text-secondary);
+}
+
+.planned-stage-scope li svg {
+  flex: 0 0 auto;
+  margin-top: 3px;
+  color: var(--gold);
+}
+
+.planned-history-notice {
+  border-color: rgba(181, 130, 48, 0.3);
+  background: rgba(181, 130, 48, 0.08);
+}
+
+.decision-snapshot {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  margin: 14px 0;
+  border: 1px solid rgba(17, 55, 49, 0.16);
+  border-radius: 14px;
+  background: rgba(17, 55, 49, 0.045);
+}
+
+.decision-snapshot-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--forest);
+}
+
+.decision-snapshot dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  margin: 0;
+}
+
+.decision-snapshot dl div {
+  min-width: 0;
+}
+
+.decision-snapshot dt {
+  margin-bottom: 3px;
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 0.69rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.decision-snapshot dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-primary);
+  font-weight: 700;
+}
+
+.decision-snapshot-compact {
+  padding: 13px;
+}
+
+.decision-snapshot-empty {
+  display: flex;
+  grid-template-columns: none;
+  align-items: center;
+  color: var(--text-secondary);
+}
+
 .placeholder-icon {
   display: grid;
   width: 55px;
@@ -5674,6 +5766,610 @@ button:disabled {
     width: 100%;
     align-items: flex-start;
     flex-direction: column;
+  }
+}
+
+.acquisition-page {
+  gap: 18px;
+}
+
+.acquisition-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(210px, 0.34fr);
+  gap: 24px;
+  align-items: stretch;
+  padding: 25px;
+  border: 1px solid #d8cfbd;
+  border-radius: 16px;
+  background:
+    radial-gradient(circle at 92% 12%, rgba(176, 137, 78, 0.24), transparent 42%),
+    #fbf8f1;
+  box-shadow: 0 14px 42px rgba(39, 34, 25, 0.06);
+}
+
+.acquisition-hero h1 {
+  margin: 7px 0 9px;
+  color: #1c2e28;
+  font-size: clamp(29px, 3.3vw, 43px);
+  font-weight: 580;
+  line-height: 1.04;
+}
+
+.acquisition-hero p,
+.acquisition-connected-section > div:first-child p,
+.preclosing-policy-card p {
+  max-width: 700px;
+  margin: 0;
+  color: #68665e;
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.acquisition-status-card {
+  display: flex;
+  min-height: 130px;
+  flex-direction: column;
+  justify-content: center;
+  padding: 19px;
+  border: 1px solid #afc0b1;
+  border-radius: 13px;
+  color: #f8f3e8;
+  background: #14312a;
+}
+
+.acquisition-status-card span {
+  color: #c6b080;
+  font-size: 8px;
+  letter-spacing: 0.12em;
+}
+
+.acquisition-status-card strong {
+  margin-top: 9px;
+  font-family: "Fraunces", Georgia, serif;
+  font-size: 24px;
+  font-weight: 570;
+}
+
+.acquisition-status-card small {
+  margin-top: 8px;
+  color: #c8d2cd;
+  font-size: 10px;
+}
+
+.acquisition-deadline-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 13px 15px;
+  border: 1px solid #d7a293;
+  border-radius: 11px;
+  color: #893b2b;
+  background: #f8eae5;
+}
+
+.acquisition-deadline-alert svg {
+  flex: 0 0 auto;
+}
+
+.acquisition-deadline-alert strong,
+.acquisition-deadline-alert span {
+  display: block;
+}
+
+.acquisition-deadline-alert span {
+  margin-top: 3px;
+  font-size: 11px;
+}
+
+.acquisition-workspace-form {
+  display: contents;
+}
+
+.acquisition-section {
+  padding: 21px;
+  border: 1px solid #d8cfbd;
+  border-radius: 15px;
+  background: #fbf8f1;
+  box-shadow: 0 9px 28px rgba(50, 44, 31, 0.035);
+}
+
+.acquisition-section-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  margin-bottom: 17px;
+}
+
+.acquisition-section-heading h2,
+.acquisition-connected-section h2,
+.preclosing-policy-card h2 {
+  margin: 4px 0 0;
+  color: #20322c;
+  font-size: 24px;
+  font-weight: 580;
+}
+
+.section-support-copy {
+  max-width: 380px;
+  color: #77736a;
+  font-size: 10px;
+  line-height: 1.5;
+  text-align: right;
+}
+
+.acquisition-form-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 13px;
+}
+
+.acquisition-status-input {
+  grid-column: span 2;
+}
+
+.acquisition-status-input small {
+  color: #7c776c;
+  font-size: 9px;
+  line-height: 1.45;
+}
+
+.acquisition-contingencies {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 15px;
+}
+
+.acquisition-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-height: 72px;
+  padding: 12px;
+  border: 1px solid #ded7c6;
+  border-radius: 10px;
+  background: #f5f0e6;
+}
+
+.acquisition-check input {
+  width: 17px;
+  height: 17px;
+  flex: 0 0 17px;
+  margin: 1px 0 0;
+  accent-color: #14312a;
+}
+
+.acquisition-check strong,
+.acquisition-check small {
+  display: block;
+}
+
+.acquisition-check strong {
+  color: #30332d;
+  font-size: 11.5px;
+}
+
+.acquisition-check small {
+  margin-top: 4px;
+  color: #7a766c;
+  font-size: 9px;
+  line-height: 1.4;
+}
+
+.acquisition-notes-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 13px;
+  margin-top: 15px;
+}
+
+.acquisition-date-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.date-overdue input {
+  border-color: #c86c54;
+  color: #8f3f2d;
+  background: #fff8f5;
+}
+
+.date-overdue .field-label {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: #8f3f2d;
+}
+
+.date-overdue em {
+  font-size: 7px;
+  font-style: normal;
+  letter-spacing: 0.08em;
+}
+
+.acquisition-contact-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.acquisition-contact-card {
+  padding: 14px;
+  border: 1px solid #ded7c6;
+  border-radius: 11px;
+  background: #f5f0e6;
+}
+
+.acquisition-contact-card h3 {
+  margin: 0 0 12px;
+  color: #283a34;
+  font-size: 13px;
+}
+
+.compact-input {
+  margin-top: 8px;
+}
+
+.compact-input input,
+.compact-input textarea {
+  padding: 8px 9px;
+  font-size: 10.5px;
+}
+
+.acquisition-contact-card .secondary-button {
+  width: 100%;
+  justify-content: center;
+  margin-top: 10px;
+}
+
+.acquisition-checklist {
+  display: grid;
+  gap: 7px;
+}
+
+.acquisition-checklist-item {
+  display: grid;
+  grid-template-columns: 30px minmax(150px, 0.7fr) 150px minmax(210px, 1fr) 18px;
+  gap: 10px;
+  align-items: center;
+  min-height: 58px;
+  padding: 9px 10px;
+  border: 1px solid #ded7c6;
+  border-radius: 9px;
+  background: #f8f4eb;
+}
+
+.checklist-state-icon {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border-radius: 8px;
+  color: #7c776c;
+  background: #eae3d5;
+}
+
+.checklist-complete .checklist-state-icon {
+  color: #31533a;
+  background: #dfeadd;
+}
+
+.checklist-waived .checklist-state-icon {
+  color: #6b5a48;
+  background: #e8ddd0;
+}
+
+.acquisition-checklist-item strong,
+.acquisition-checklist-item small {
+  display: block;
+}
+
+.acquisition-checklist-item strong {
+  color: #30332d;
+  font-size: 11px;
+}
+
+.acquisition-checklist-item small {
+  margin-top: 3px;
+  color: #747168;
+  font-size: 8.5px;
+}
+
+.acquisition-checklist-item select,
+.acquisition-checklist-item input {
+  min-width: 0;
+  padding: 8px 9px;
+  border: 1px solid #d8cfbd;
+  border-radius: 7px;
+  color: #33332e;
+  background: #fffdf8;
+  font-size: 10px;
+}
+
+.acquisition-gate-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.acquisition-gate {
+  min-height: 220px;
+  padding: 16px;
+  border: 1px solid #d9d1c1;
+  border-top: 4px solid #b0894e;
+  border-radius: 11px;
+  background: #f6f1e7;
+}
+
+.acquisition-gate.gate-approved {
+  border-top-color: #5b7a5e;
+}
+
+.acquisition-gate.gate-requested {
+  border-top-color: #d49a3a;
+}
+
+.acquisition-gate.gate-rejected {
+  border-top-color: #b0553e;
+}
+
+.acquisition-gate.gate-stale {
+  border-top-color: #8f684e;
+}
+
+.acquisition-gate-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: #315149;
+}
+
+.acquisition-gate h3 {
+  margin: 14px 0 7px;
+  color: #26352f;
+  font-size: 14px;
+}
+
+.acquisition-gate > p {
+  min-height: 46px;
+  margin: 0;
+  color: #6c6961;
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+.acquisition-gate-meta {
+  display: grid;
+  gap: 3px;
+  margin-top: 10px;
+  color: #69665e;
+  font-size: 8.5px;
+}
+
+.acquisition-gate-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 14px;
+}
+
+.acquisition-connected-section {
+  display: grid;
+  grid-template-columns: minmax(0, 0.8fr) minmax(360px, 1.2fr);
+  gap: 20px;
+}
+
+.acquisition-record-counts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.acquisition-record-counts button {
+  display: grid;
+  min-height: 112px;
+  place-items: center;
+  align-content: center;
+  gap: 5px;
+  padding: 12px;
+  border: 1px solid #d5ccba;
+  border-radius: 10px;
+  color: #31483f;
+  background: #f5f0e6;
+  cursor: pointer;
+}
+
+.acquisition-record-counts button:hover {
+  border-color: #b0894e;
+  background: #f8f3e9;
+}
+
+.acquisition-record-counts strong {
+  font-family: "Fraunces", Georgia, serif;
+  font-size: 22px;
+}
+
+.acquisition-record-counts span {
+  color: #6f6b62;
+  font-size: 8.5px;
+  text-align: center;
+}
+
+.acquisition-activity {
+  grid-column: 1 / -1;
+  padding-top: 16px;
+  border-top: 1px solid #ded7c6;
+}
+
+.acquisition-activity h3 {
+  margin: 0 0 10px;
+  color: #303a35;
+  font-size: 12px;
+}
+
+.acquisition-activity-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 8px 0;
+  border-bottom: 1px solid #e4ddcf;
+}
+
+.acquisition-activity-row svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  color: #8c7146;
+}
+
+.acquisition-activity-row strong,
+.acquisition-activity-row small {
+  display: block;
+}
+
+.acquisition-activity-row strong {
+  font-size: 10.5px;
+}
+
+.acquisition-activity-row small {
+  margin-top: 2px;
+  color: #77736a;
+  font-size: 8.5px;
+}
+
+.preclosing-policy-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  border-color: #b8c7bb;
+  background: #edf1e9;
+}
+
+.preclosing-policy-card > div {
+  max-width: 720px;
+}
+
+.policy-approval-record {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  color: #386142;
+  font-size: 10px;
+  font-weight: 650;
+}
+
+.acquisition-advance-lock,
+.completed-stage-notice {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 13px 15px;
+  border: 1px solid #d8cfbd;
+  border-radius: 10px;
+  color: #5f625a;
+  background: #eee8dc;
+  font-size: 10.5px;
+}
+
+.acquisition-empty {
+  display: grid;
+  min-height: 360px;
+  place-items: center;
+  align-content: center;
+  padding: 35px;
+  border: 1px solid #d8cfbd;
+  border-radius: 16px;
+  text-align: center;
+  background: #fbf8f1;
+}
+
+.acquisition-empty h1 {
+  margin: 7px 0;
+}
+
+.acquisition-empty p {
+  max-width: 540px;
+  margin: 0;
+  color: #6b6860;
+  line-height: 1.6;
+}
+
+.acquisition-gate-dialog > .dialog-close {
+  float: right;
+}
+
+.acquisition-gate-dialog > p {
+  color: #69665e;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+@media (max-width: 1100px) {
+  .acquisition-form-grid,
+  .acquisition-contact-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .acquisition-date-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .acquisition-status-input {
+    grid-column: auto;
+  }
+
+  .acquisition-checklist-item {
+    grid-template-columns: 30px minmax(150px, 1fr) 140px;
+  }
+
+  .acquisition-checklist-item > input {
+    grid-column: 2 / -1;
+  }
+
+  .acquisition-connected-section {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 720px) {
+  .acquisition-hero,
+  .acquisition-form-grid,
+  .acquisition-date-grid,
+  .acquisition-contact-grid,
+  .acquisition-gate-grid,
+  .acquisition-contingencies {
+    grid-template-columns: 1fr;
+  }
+
+  .acquisition-section-heading,
+  .preclosing-policy-card {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .section-support-copy {
+    text-align: left;
+  }
+
+  .acquisition-record-counts {
+    grid-template-columns: 1fr;
+  }
+
+  .acquisition-record-counts button {
+    min-height: 84px;
+  }
+
+  .acquisition-checklist-item {
+    grid-template-columns: 30px 1fr;
+  }
+
+  .acquisition-checklist-item select,
+  .acquisition-checklist-item > input {
+    grid-column: 1 / -1;
   }
 }
 

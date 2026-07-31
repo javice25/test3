@@ -4,12 +4,16 @@ from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from django.contrib.auth import password_validation
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, models, transaction
 from django.utils import timezone
 from rest_framework import serializers
 
 from .models import (
     AIAnalysis,
+    Acquisition,
+    AcquisitionChecklistItem,
+    AcquisitionContact,
+    AcquisitionGateApproval,
     Approval,
     AuditEvent,
     Comment,
@@ -26,6 +30,7 @@ from .models import (
     Parcel,
     StageRecord,
     Task,
+    UNAVAILABLE_STAGE_KEYS,
     User,
 )
 from .financial_services import (
@@ -44,6 +49,7 @@ from .financial_services import (
     apply_scenario_calculation,
     calculate_financial_scenario,
     finance_stage_has_effective_scenario_approval,
+    finance_work_is_authorized,
     scenario_input_values,
 )
 from .approval_services import (
@@ -153,6 +159,12 @@ class RegisterSerializer(serializers.Serializer):
 
 
 class OrganizationSerializer(serializers.ModelSerializer):
+    preclosing_finance_approved_by_email = serializers.EmailField(
+        source="preclosing_finance_approved_by.email",
+        read_only=True,
+        allow_null=True,
+    )
+
     class Meta:
         model = Organization
         fields = [
@@ -160,10 +172,21 @@ class OrganizationSerializer(serializers.ModelSerializer):
             "name",
             "slug",
             "timezone_name",
+            "allow_preclosing_finance",
+            "preclosing_finance_approved_by_email",
+            "preclosing_finance_approved_at",
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["id", "slug", "created_at", "updated_at"]
+        read_only_fields = [
+            "id",
+            "slug",
+            "allow_preclosing_finance",
+            "preclosing_finance_approved_by_email",
+            "preclosing_finance_approved_at",
+            "created_at",
+            "updated_at",
+        ]
 
 
 class MembershipSerializer(serializers.ModelSerializer):
@@ -387,6 +410,8 @@ class ApprovalSerializer(serializers.ModelSerializer):
             "comment",
             "is_self_approval",
             "self_approval_confirmed",
+            "direct_owner_decision",
+            "material_snapshot",
             "ai_analysis_id",
             "ai_analysis_version",
             "stale_at",
@@ -427,11 +452,544 @@ class ApprovalRejectSerializer(serializers.Serializer):
         return value
 
 
+class AcquisitionContactSerializer(serializers.ModelSerializer):
+    role_label = serializers.CharField(source="get_role_display", read_only=True)
+    updated_by_email = serializers.EmailField(
+        source="updated_by.email",
+        read_only=True,
+    )
+
+    class Meta:
+        model = AcquisitionContact
+        fields = [
+            "id",
+            "role",
+            "role_label",
+            "name",
+            "company",
+            "email",
+            "phone",
+            "notes",
+            "updated_by_email",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = fields
+
+
+class AcquisitionContactUpdateSerializer(serializers.Serializer):
+    name = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=200,
+        trim_whitespace=True,
+    )
+    company = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=200,
+        trim_whitespace=True,
+    )
+    email = serializers.EmailField(
+        required=False,
+        allow_blank=True,
+        max_length=254,
+    )
+    phone = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=50,
+        trim_whitespace=True,
+    )
+    notes = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=2000,
+        trim_whitespace=True,
+    )
+
+
+class AcquisitionChecklistItemSerializer(serializers.ModelSerializer):
+    item_type_label = serializers.CharField(
+        source="get_item_type_display",
+        read_only=True,
+    )
+    status_label = serializers.CharField(
+        source="get_status_display",
+        read_only=True,
+    )
+    completed_by_email = serializers.EmailField(
+        source="completed_by.email",
+        read_only=True,
+        allow_null=True,
+    )
+
+    class Meta:
+        model = AcquisitionChecklistItem
+        fields = [
+            "id",
+            "item_type",
+            "item_type_label",
+            "status",
+            "status_label",
+            "notes",
+            "completed_by_email",
+            "completed_at",
+            "updated_at",
+        ]
+        read_only_fields = fields
+
+
+class AcquisitionChecklistUpdateSerializer(serializers.Serializer):
+    status = serializers.ChoiceField(
+        choices=AcquisitionChecklistItem.Status.choices,
+    )
+    notes = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=2000,
+        trim_whitespace=True,
+    )
+
+
+class AcquisitionGateApprovalSerializer(serializers.ModelSerializer):
+    gate_label = serializers.CharField(source="get_gate_display", read_only=True)
+    approval_state = serializers.CharField(
+        source="effective_state",
+        read_only=True,
+    )
+    requested_by_email = serializers.EmailField(
+        source="requested_by.email",
+        read_only=True,
+    )
+    decided_by_email = serializers.EmailField(
+        source="decided_by.email",
+        read_only=True,
+        allow_null=True,
+    )
+    staled_by_email = serializers.EmailField(
+        source="staled_by.email",
+        read_only=True,
+        allow_null=True,
+    )
+    is_self_approval = serializers.SerializerMethodField()
+
+    class Meta:
+        model = AcquisitionGateApproval
+        fields = [
+            "id",
+            "gate",
+            "gate_label",
+            "attempt",
+            "status",
+            "approval_state",
+            "requested_by_email",
+            "requested_at",
+            "request_comment",
+            "material_snapshot",
+            "decided_by_email",
+            "decided_at",
+            "comment",
+            "is_self_approval",
+            "self_approval_confirmed",
+            "direct_owner_decision",
+            "stale_at",
+            "staled_by_email",
+            "stale_reason",
+        ]
+        read_only_fields = fields
+
+    def get_is_self_approval(self, instance):
+        return bool(
+            instance.status == AcquisitionGateApproval.Status.APPROVED
+            and instance.requested_by_id == instance.decided_by_id
+        )
+
+
+class AcquisitionCreateSerializer(serializers.Serializer):
+    opportunity = serializers.UUIDField()
+
+
+class AcquisitionGateSubmitSerializer(serializers.Serializer):
+    comment = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=2000,
+        default="",
+        trim_whitespace=True,
+    )
+
+
+class AcquisitionGateDecisionSerializer(serializers.Serializer):
+    comment = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=2000,
+        default="",
+        trim_whitespace=True,
+    )
+    confirm_self_approval = serializers.BooleanField(default=False)
+
+
+class PreclosingFinancePolicySerializer(serializers.Serializer):
+    enabled = serializers.BooleanField()
+
+
+ACQUISITION_MONEY_FIELDS = (
+    "initial_offer_amount",
+    "accepted_purchase_price",
+    "earnest_money_deposit",
+    "option_extension_fees",
+)
+ACQUISITION_DATE_FIELDS = (
+    "loi_date",
+    "contract_execution_date",
+    "earnest_money_due_date",
+    "due_diligence_deadline",
+    "financing_deadline",
+    "entitlement_deadline",
+    "scheduled_closing_date",
+    "actual_closing_date",
+)
+
+
+class AcquisitionUpdateSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Acquisition
+        fields = [
+            "status",
+            *ACQUISITION_MONEY_FIELDS,
+            "financing_contingency",
+            "inspection_contingency",
+            "entitlement_contingency",
+            "notes",
+            "special_terms",
+            *ACQUISITION_DATE_FIELDS,
+        ]
+        extra_kwargs = {
+            "notes": {"required": False, "allow_blank": True},
+            "special_terms": {"required": False, "allow_blank": True},
+        }
+
+    def validate(self, attrs):
+        values = {
+            field: attrs.get(field, getattr(self.instance, field, None))
+            for field in ACQUISITION_DATE_FIELDS
+        }
+        loi_date = values["loi_date"]
+        contract_date = values["contract_execution_date"]
+        if loi_date and contract_date and loi_date > contract_date:
+            raise serializers.ValidationError(
+                {"contract_execution_date": "Contract execution cannot precede the LOI."}
+            )
+        if contract_date:
+            for field in (
+                "earnest_money_due_date",
+                "due_diligence_deadline",
+                "financing_deadline",
+                "entitlement_deadline",
+                "scheduled_closing_date",
+                "actual_closing_date",
+            ):
+                if values[field] and values[field] < contract_date:
+                    raise serializers.ValidationError(
+                        {
+                            field: (
+                                "This date cannot precede contract execution."
+                            )
+                        }
+                    )
+        scheduled = values["scheduled_closing_date"]
+        if scheduled:
+            for field in (
+                "due_diligence_deadline",
+                "financing_deadline",
+                "entitlement_deadline",
+            ):
+                if values[field] and values[field] > scheduled:
+                    raise serializers.ValidationError(
+                        {
+                            field: (
+                                "This deadline cannot be after scheduled closing."
+                            )
+                        }
+                    )
+        return attrs
+
+    def validate_initial_offer_amount(self, value):
+        return self._validate_money(value)
+
+    def validate_accepted_purchase_price(self, value):
+        return self._validate_money(value)
+
+    def validate_earnest_money_deposit(self, value):
+        return self._validate_money(value)
+
+    def validate_option_extension_fees(self, value):
+        return self._validate_money(value)
+
+    def _validate_money(self, value):
+        if value is not None and value < Decimal("0"):
+            raise serializers.ValidationError("Amount cannot be negative.")
+        return value
+
+
+class AcquisitionSerializer(serializers.ModelSerializer):
+    status_label = serializers.CharField(
+        source="get_status_display",
+        read_only=True,
+    )
+    opportunity_id = serializers.UUIDField(
+        source="opportunity.id",
+        read_only=True,
+    )
+    stage_record_id = serializers.UUIDField(
+        source="stage_record.id",
+        read_only=True,
+    )
+    internal_owner = MembershipSerializer(
+        source="opportunity.owner",
+        read_only=True,
+        allow_null=True,
+    )
+    contacts = AcquisitionContactSerializer(many=True, read_only=True)
+    checklist = AcquisitionChecklistItemSerializer(
+        source="checklist_items",
+        many=True,
+        read_only=True,
+    )
+    gates = serializers.SerializerMethodField()
+    connected_records = serializers.SerializerMethodField()
+    critical_deadlines = serializers.SerializerMethodField()
+    recent_activity = serializers.SerializerMethodField()
+    preclosing_finance_policy = serializers.SerializerMethodField()
+    allowed_actions = serializers.SerializerMethodField()
+    created_by_email = serializers.EmailField(
+        source="created_by.email",
+        read_only=True,
+    )
+    updated_by_email = serializers.EmailField(
+        source="updated_by.email",
+        read_only=True,
+    )
+
+    class Meta:
+        model = Acquisition
+        fields = [
+            "id",
+            "opportunity_id",
+            "stage_record_id",
+            "status",
+            "status_label",
+            *ACQUISITION_MONEY_FIELDS,
+            "financing_contingency",
+            "inspection_contingency",
+            "entitlement_contingency",
+            "notes",
+            "special_terms",
+            *ACQUISITION_DATE_FIELDS,
+            "internal_owner",
+            "contacts",
+            "checklist",
+            "gates",
+            "connected_records",
+            "critical_deadlines",
+            "recent_activity",
+            "preclosing_finance_policy",
+            "allowed_actions",
+            "created_by_email",
+            "updated_by_email",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = fields
+
+    def get_gates(self, instance):
+        from .acquisition_services import (
+            acquisition_gate_digest,
+            latest_acquisition_gate,
+        )
+
+        request = self.context.get("request")
+        role = None
+        if request and request.user.is_authenticated:
+            try:
+                role = request.user.membership.role
+            except Membership.DoesNotExist:
+                pass
+        is_mutable = (
+            role != Membership.Role.VIEWER
+            and instance.opportunity.status == Opportunity.Status.ACTIVE
+            and instance.opportunity.current_stage == 3
+            and instance.stage_record.status == StageRecord.Status.CURRENT
+            and instance.status
+            not in {
+                Acquisition.Status.ACQUIRED,
+                Acquisition.Status.TERMINATED,
+            }
+        )
+        result = []
+        for gate, label in AcquisitionGateApproval.Gate.choices:
+            approval = latest_acquisition_gate(instance, gate)
+            state = approval.effective_state if approval else "editing"
+            if (
+                approval
+                and state == "approved"
+                and approval.material_digest
+                != acquisition_gate_digest(instance, gate)
+            ):
+                state = "stale"
+            actions = []
+            if is_mutable:
+                if state in {"editing", "rejected", "stale"}:
+                    actions = [
+                        "approve"
+                        if role == Membership.Role.OWNER
+                        else "submit"
+                    ]
+                elif state == "requested" and role == Membership.Role.OWNER:
+                    actions = ["approve", "reject"]
+            result.append(
+                {
+                    "gate": gate,
+                    "label": label,
+                    "state": state,
+                    "allowed_actions": actions,
+                    "approval": (
+                        AcquisitionGateApprovalSerializer(approval).data
+                        if approval
+                        else None
+                    ),
+                }
+            )
+        return result
+
+    def get_connected_records(self, instance):
+        stage = instance.stage_record
+        stage_tasks = Task.objects.filter(
+            organization=instance.organization,
+            opportunity=instance.opportunity,
+            stage_record=stage,
+        )
+        return {
+            "documents": Document.objects.filter(
+                organization=instance.organization,
+                opportunity=instance.opportunity,
+                stage_record=stage,
+                is_current=True,
+                archived_at__isnull=True,
+            ).count(),
+            "tasks": stage_tasks.count(),
+            "open_tasks": stage_tasks.exclude(
+                status__in=[Task.Status.COMPLETED, Task.Status.CANCELLED]
+            ).count(),
+            "comments": Comment.objects.filter(
+                organization=instance.organization,
+            )
+            .filter(
+                models.Q(opportunity=instance.opportunity)
+                | models.Q(task__in=stage_tasks)
+            )
+            .count(),
+        }
+
+    def get_critical_deadlines(self, instance):
+        today = timezone.localdate()
+        labels = {
+            "earnest_money_due_date": "Earnest money due",
+            "due_diligence_deadline": "Due diligence",
+            "financing_deadline": "Financing",
+            "entitlement_deadline": "Entitlement",
+            "scheduled_closing_date": "Scheduled closing",
+        }
+        return [
+            {
+                "field": field,
+                "label": label,
+                "date": value.isoformat(),
+                "is_overdue": (
+                    value < today
+                    and instance.status
+                    not in {
+                        Acquisition.Status.ACQUIRED,
+                        Acquisition.Status.TERMINATED,
+                    }
+                ),
+            }
+            for field, label in labels.items()
+            if (value := getattr(instance, field))
+        ]
+
+    def get_recent_activity(self, instance):
+        events = AuditEvent.objects.filter(
+            organization=instance.organization,
+            event_type__startswith="acquisition.",
+            metadata__opportunity_id=str(instance.opportunity_id),
+        ).select_related("actor")[:12]
+        return [
+            {
+                "id": str(event.pk),
+                "event_type": event.event_type,
+                "description": event.description,
+                "actor_email": event.actor.email if event.actor else None,
+                "occurred_at": event.occurred_at.isoformat(),
+            }
+            for event in events
+        ]
+
+    def get_preclosing_finance_policy(self, instance):
+        organization = instance.organization
+        return {
+            "enabled": organization.allow_preclosing_finance,
+            "approved_by_email": (
+                organization.preclosing_finance_approved_by.email
+                if organization.preclosing_finance_approved_by_id
+                else None
+            ),
+            "approved_at": (
+                organization.preclosing_finance_approved_at.isoformat()
+                if organization.preclosing_finance_approved_at
+                else None
+            ),
+        }
+
+    def get_allowed_actions(self, instance):
+        request = self.context.get("request")
+        if not request or not request.user.is_authenticated:
+            return []
+        try:
+            membership = request.user.membership
+        except Membership.DoesNotExist:
+            return []
+        if (
+            membership.role == Membership.Role.VIEWER
+            or instance.opportunity.status != Opportunity.Status.ACTIVE
+            or instance.opportunity.current_stage != 3
+            or instance.stage_record.status != StageRecord.Status.CURRENT
+        ):
+            return []
+        actions = []
+        if instance.status not in {
+            Acquisition.Status.ACQUIRED,
+            Acquisition.Status.TERMINATED,
+        }:
+            actions.extend(["edit", "update_contacts", "update_checklist"])
+        if instance.status == Acquisition.Status.ACQUIRED:
+            actions.append("advance")
+        if membership.role == Membership.Role.OWNER:
+            actions.append("manage_preclosing_finance_policy")
+        return actions
+
+
 class StageRecordSerializer(serializers.ModelSerializer):
     requires_approval = serializers.SerializerMethodField()
     approval_state = serializers.SerializerMethodField()
     approval = serializers.SerializerMethodField()
     allowed_actions = serializers.SerializerMethodField()
+    availability = serializers.SerializerMethodField()
+    availability_message = serializers.SerializerMethodField()
+    decision_snapshot = serializers.SerializerMethodField()
+    early_access = serializers.SerializerMethodField()
 
     class Meta:
         model = StageRecord
@@ -449,11 +1007,45 @@ class StageRecordSerializer(serializers.ModelSerializer):
             "approval_state",
             "approval",
             "allowed_actions",
+            "availability",
+            "availability_message",
+            "decision_snapshot",
+            "early_access",
         ]
         read_only_fields = fields
 
     def get_requires_approval(self, instance):
         return stage_requires_approval(instance)
+
+    def get_availability(self, instance):
+        return (
+            "planned"
+            if instance.key in UNAVAILABLE_STAGE_KEYS
+            else "available"
+        )
+
+    def get_availability_message(self, instance):
+        if instance.key not in UNAVAILABLE_STAGE_KEYS:
+            return ""
+        return (
+            f"{instance.name} is planned and is not yet available in the "
+            "paid beta. BuildSight will not allow this opportunity to "
+            "advance through an empty placeholder."
+        )
+
+    def get_early_access(self, instance):
+        return bool(
+            instance.key == "finance_project"
+            and instance.opportunity.current_stage != 5
+            and finance_work_is_authorized(instance.opportunity)
+        )
+
+    def get_decision_snapshot(self, instance):
+        if instance.key not in {"analyze_with_ai", "finance_project"}:
+            return None
+        from .approval_services import approval_material_snapshot
+
+        return approval_material_snapshot(instance.opportunity, instance)
 
     def get_approval_state(self, instance):
         state = stage_approval_state(instance)
@@ -472,6 +1064,8 @@ class StageRecordSerializer(serializers.ModelSerializer):
         return state
 
     def get_approval(self, instance):
+        if instance.key == "acquire_land":
+            return None
         approval = latest_stage_approval(instance)
         if not approval:
             return None
@@ -488,11 +1082,35 @@ class StageRecordSerializer(serializers.ModelSerializer):
         if membership.role == Membership.Role.VIEWER:
             return []
         if (
+            instance.key == "finance_project"
+            and instance.opportunity.current_stage != 5
+            and finance_work_is_authorized(instance.opportunity)
+        ):
+            return ["edit"]
+        if (
             instance.opportunity.status != Opportunity.Status.ACTIVE
             or instance.status != StageRecord.Status.CURRENT
             or instance.sequence != instance.opportunity.current_stage
         ):
             return []
+
+        if instance.key in UNAVAILABLE_STAGE_KEYS:
+            return []
+
+        if instance.key == "acquire_land":
+            try:
+                acquisition = instance.opportunity.acquisition
+            except Acquisition.DoesNotExist:
+                return ["edit"]
+            actions = []
+            if acquisition.status not in {
+                Acquisition.Status.ACQUIRED,
+                Acquisition.Status.TERMINATED,
+            }:
+                actions.append("edit")
+            if acquisition.status == Acquisition.Status.ACQUIRED:
+                actions.append("advance")
+            return actions
 
         state = stage_approval_state(instance)
         if instance.key == "analyze_with_ai":
@@ -502,6 +1120,17 @@ class StageRecordSerializer(serializers.ModelSerializer):
                 if membership.role == Membership.Role.OWNER:
                     return ["approve", "reject"]
                 return []
+            latest = latest_stage_approval(instance)
+            if (
+                state == "stale"
+                and latest
+                and latest.status == Approval.Status.REQUESTED
+            ):
+                return (
+                    ["edit", "submit"]
+                    if membership.role == Membership.Role.TEAM_MEMBER
+                    else ["edit"]
+                )
             actions = ["edit"]
             analysis = selected_completed_ai_analysis(instance.opportunity)
             if (
@@ -509,7 +1138,11 @@ class StageRecordSerializer(serializers.ModelSerializer):
                 and analysis
                 and analysis.review_status != AIAnalysis.ReviewStatus.STALE
             ):
-                actions.append("submit")
+                actions.append(
+                    "approve"
+                    if membership.role == Membership.Role.OWNER
+                    else "submit"
+                )
             return actions
         if instance.key == "finance_project":
             if finance_stage_has_effective_scenario_approval(instance):
@@ -532,7 +1165,7 @@ class StageRecordSerializer(serializers.ModelSerializer):
 
 class OpportunitySerializer(serializers.ModelSerializer):
     parcel = ParcelSerializer()
-    stages = StageRecordSerializer(many=True, read_only=True)
+    stages = serializers.SerializerMethodField()
     owner = serializers.PrimaryKeyRelatedField(
         queryset=Membership.objects.none(),
         required=False,
@@ -633,6 +1266,19 @@ class OpportunitySerializer(serializers.ModelSerializer):
                         "Opportunity code is already in use."
                     )
         return value
+
+    def get_stages(self, instance):
+        stages = [
+            stage
+            for stage in instance.stages.all()
+            if not stage.is_legacy
+        ]
+        stages.sort(key=lambda item: item.sequence)
+        return StageRecordSerializer(
+            stages,
+            many=True,
+            context=self.context,
+        ).data
 
     def validate_assigned_members(self, value):
         unique_memberships = []
@@ -893,7 +1539,7 @@ def effective_opportunity_search_approval_state(opportunity):
     state = getattr(opportunity, "search_approval_state", "editing")
     if (
         state != Approval.Status.APPROVED
-        or opportunity.current_stage not in {2, 4}
+        or opportunity.current_stage not in {2, 5}
     ):
         return state
 

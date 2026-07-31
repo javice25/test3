@@ -102,7 +102,7 @@ def _approved_financial_totals(opportunities, organization):
         "ai_analysis",
     ).order_by("-attempt", "-requested_at")
     finance_stage_queryset = (
-        StageRecord.objects.filter(sequence=4)
+        StageRecord.objects.filter(sequence=5, is_legacy=False)
         .prefetch_related(
             Prefetch(
                 "approvals",

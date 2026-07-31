@@ -28,6 +28,81 @@ RESULT_KEYS = {
 ESTIMATED_YIELD_KEYS = {"minimum_units", "maximum_units", "basis"}
 RISK_KEYS = {"risk", "severity", "basis"}
 
+AI_RESULT_JSON_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "verdict": {
+            "type": "string",
+            "enum": sorted(VERDICTS),
+        },
+        "executive_summary": {"type": "string"},
+        "estimated_yield": {
+            "type": "object",
+            "properties": {
+                "minimum_units": {
+                    "type": ["integer", "null"],
+                    "minimum": 0,
+                },
+                "maximum_units": {
+                    "type": ["integer", "null"],
+                    "minimum": 0,
+                },
+                "basis": {"type": "string"},
+            },
+            "required": sorted(ESTIMATED_YIELD_KEYS),
+            "additionalProperties": False,
+        },
+        "assumptions": {
+            "type": "array",
+            "items": {"type": "string"},
+            "minItems": 1,
+        },
+        "unknown_information": {
+            "type": "array",
+            "items": {"type": "string"},
+            "minItems": 1,
+        },
+        "market_considerations": {
+            "type": "array",
+            "items": {"type": "string"},
+            "minItems": 1,
+        },
+        "risks": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "risk": {"type": "string"},
+                    "severity": {
+                        "type": "string",
+                        "enum": sorted(SEVERITIES),
+                    },
+                    "basis": {"type": "string"},
+                },
+                "required": sorted(RISK_KEYS),
+                "additionalProperties": False,
+            },
+            "minItems": 1,
+        },
+        "mitigations": {
+            "type": "array",
+            "items": {"type": "string"},
+            "minItems": 1,
+        },
+        "recommended_next_actions": {
+            "type": "array",
+            "items": {"type": "string"},
+            "minItems": 1,
+        },
+        "verification_notice": {
+            "type": "string",
+            "enum": [UNVERIFIED_NOTICE],
+        },
+    },
+    "required": sorted(RESULT_KEYS),
+    "additionalProperties": False,
+}
+
 
 def _nonblank_string(value):
     return isinstance(value, str) and bool(value.strip())

@@ -194,7 +194,10 @@ def _with_effective_approval_data(queryset):
         "ai_analysis",
     ).order_by("-attempt", "-requested_at")
     stage_queryset = (
-        StageRecord.objects.filter(sequence__in={2, 4})
+        StageRecord.objects.filter(
+            sequence__in={2, 5},
+            is_legacy=False,
+        )
         .prefetch_related(
             Prefetch(
                 "approvals",
@@ -219,7 +222,7 @@ def _with_effective_approval_data(queryset):
 def _ineffective_approved_opportunity_ids(queryset):
     candidates = _with_effective_approval_data(
         queryset.filter(
-            current_stage__in={2, 4},
+            current_stage__in={2, 5},
             search_approval_state=Approval.Status.APPROVED,
         )
     )

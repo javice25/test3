@@ -4,6 +4,10 @@ from django.contrib.auth.admin import UserAdmin as DjangoUserAdmin
 from .job_services import queue_health
 from .models import (
     AIAnalysis,
+    Acquisition,
+    AcquisitionChecklistItem,
+    AcquisitionContact,
+    AcquisitionGateApproval,
     Approval,
     AuditEvent,
     Comment,
@@ -87,6 +91,10 @@ admin.site.register(StageRecord, ReadOnlyLifecycleAdmin)
 admin.site.register(StageTransition, ReadOnlyLifecycleAdmin)
 admin.site.register(AuditEvent, ReadOnlyLifecycleAdmin)
 admin.site.register(FinancialScenario, ReadOnlyLifecycleAdmin)
+admin.site.register(Acquisition, ReadOnlyLifecycleAdmin)
+admin.site.register(AcquisitionContact, ReadOnlyLifecycleAdmin)
+admin.site.register(AcquisitionChecklistItem, ReadOnlyLifecycleAdmin)
+admin.site.register(AcquisitionGateApproval, ReadOnlyLifecycleAdmin)
 
 
 @admin.register(Task)

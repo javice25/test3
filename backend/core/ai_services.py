@@ -202,7 +202,7 @@ def _ensure_analysis_stage_current(opportunity):
     ):
         raise AIAnalysisConflict(
             "analysis_stage_not_current",
-            "AI analysis can only run while Analyze with AI is the current stage.",
+            "AI analysis can only run while Feasibility & Due Diligence is the current stage.",
         )
     stage = StageRecord.objects.select_for_update().get(
         opportunity=opportunity,
@@ -214,7 +214,7 @@ def _ensure_analysis_stage_current(opportunity):
     ):
         raise AIAnalysisConflict(
             "analysis_stage_not_current",
-            "AI analysis can only run while Analyze with AI is the current stage.",
+            "AI analysis can only run while Feasibility & Due Diligence is the current stage.",
         )
     return stage
 
@@ -441,13 +441,32 @@ def retry_ai_analysis(
 
 
 def get_ai_provider():
+    provider_path = str(
+        getattr(settings, "AI_ANALYSIS_PROVIDER_CLASS", "") or ""
+    ).strip()
+    if not provider_path:
+        raise ImproperlyConfigured(
+            "AI_ANALYSIS_PROVIDER_CLASS is required."
+        )
+    if (
+        not getattr(settings, "AI_ANALYSIS_ALLOW_TEST_PROVIDERS", False)
+        and provider_path
+        != settings.AI_ANALYSIS_PRODUCTION_PROVIDER_CLASS
+    ):
+        raise ImproperlyConfigured(
+            "Test AI providers are not permitted by normal settings."
+        )
+    provider_load_failed = False
     try:
-        provider_class = import_string(settings.AI_ANALYSIS_PROVIDER_CLASS)
+        provider_class = import_string(provider_path)
         provider = provider_class()
-    except Exception as exc:
+    except Exception:
+        provider_load_failed = True
+        provider = None
+    if provider_load_failed:
         raise ImproperlyConfigured(
             "AI_ANALYSIS_PROVIDER_CLASS could not be loaded."
-        ) from exc
+        )
     if (
         not isinstance(provider, AIProvider)
         or not isinstance(provider.provider_name, str)
@@ -462,7 +481,7 @@ def get_ai_provider():
 def _transition_analysis_running(analysis_id):
     with transaction.atomic():
         analysis = (
-            AIAnalysis.objects.select_for_update()
+            AIAnalysis.objects.select_for_update(of=("self",))
             .select_related("job", "opportunity")
             .get(pk=analysis_id)
         )

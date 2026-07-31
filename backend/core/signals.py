@@ -9,7 +9,10 @@ from .models import Opportunity, STAGE_DEFINITIONS, StageRecord
 def ensure_opportunity_stages(sender, instance, **kwargs):
     now = timezone.now()
     existing_sequences = set(
-        instance.stages.values_list("sequence", flat=True)
+        instance.stages.filter(is_legacy=False).values_list(
+            "sequence",
+            flat=True,
+        )
     )
     missing = []
     for sequence, key, name in STAGE_DEFINITIONS:

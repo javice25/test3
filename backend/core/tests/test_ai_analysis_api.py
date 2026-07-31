@@ -343,10 +343,10 @@ class AIAnalysisApiTests(APITestCase):
         self.assertEqual(before["allowed_actions"], ["edit"])
         missing = self.client.post(
             reverse(
-                "opportunity-submit-approval",
+                "opportunity-approve-approval",
                 args=[self.opportunity.pk, 2],
             ),
-            {},
+            {"confirm_self_approval": True},
             format="json",
         )
         self.assertEqual(missing.status_code, status.HTTP_409_CONFLICT)
@@ -354,33 +354,7 @@ class AIAnalysisApiTests(APITestCase):
 
         _, analysis = self.create_analysis(execute=True)
         ready = self.stage_two()
-        self.assertEqual(ready["allowed_actions"], ["edit", "submit"])
-        submitted = self.client.post(
-            reverse(
-                "opportunity-submit-approval",
-                args=[self.opportunity.pk, 2],
-            ),
-            {},
-            format="json",
-        )
-        self.assertEqual(submitted.status_code, status.HTTP_200_OK)
-        self.assertEqual(
-            submitted.data["stages"][1]["approval"]["ai_analysis_id"],
-            str(analysis.pk),
-        )
-        analysis.refresh_from_db()
-        self.assertEqual(
-            analysis.review_status,
-            AIAnalysis.ReviewStatus.PENDING_APPROVAL,
-        )
-        bypass = self.client.post(
-            reverse("opportunity-advance", args=[self.opportunity.pk]),
-            {"from_stage": 2},
-            format="json",
-        )
-        self.assertEqual(bypass.status_code, status.HTTP_409_CONFLICT)
-        self.assertEqual(bypass.data["code"], "approval_requested")
-
+        self.assertEqual(ready["allowed_actions"], ["edit", "approve"])
         unconfirmed = self.client.post(
             reverse(
                 "opportunity-approve-approval",
@@ -390,6 +364,13 @@ class AIAnalysisApiTests(APITestCase):
             format="json",
         )
         self.assertEqual(unconfirmed.status_code, status.HTTP_400_BAD_REQUEST)
+        bypass = self.client.post(
+            reverse("opportunity-advance", args=[self.opportunity.pk]),
+            {"from_stage": 2},
+            format="json",
+        )
+        self.assertEqual(bypass.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(bypass.data["code"], "approval_required")
         approved = self.client.post(
             reverse(
                 "opportunity-approve-approval",
@@ -402,6 +383,10 @@ class AIAnalysisApiTests(APITestCase):
             format="json",
         )
         self.assertEqual(approved.status_code, status.HTTP_200_OK, approved.data)
+        self.assertEqual(
+            approved.data["stages"][1]["approval"]["ai_analysis_id"],
+            str(analysis.pk),
+        )
         analysis.refresh_from_db()
         self.assertEqual(
             analysis.review_status,
@@ -449,10 +434,10 @@ class AIAnalysisApiTests(APITestCase):
         self.assertEqual(changed.data["stages"][1]["allowed_actions"], ["edit"])
         blocked = self.client.post(
             reverse(
-                "opportunity-submit-approval",
+                "opportunity-approve-approval",
                 args=[self.opportunity.pk, 2],
             ),
-            {},
+            {"confirm_self_approval": True},
             format="json",
         )
         self.assertEqual(blocked.status_code, status.HTTP_409_CONFLICT)
@@ -470,7 +455,7 @@ class AIAnalysisApiTests(APITestCase):
         _, second = self.retry_analysis(first, execute=True)
         self.opportunity.refresh_from_db()
         self.assertEqual(self.opportunity.selected_ai_analysis_id, second.id)
-        self.assertEqual(self.stage_two()["allowed_actions"], ["edit", "submit"])
+        self.assertEqual(self.stage_two()["allowed_actions"], ["edit", "approve"])
         current_result = self.client.get(
             reverse("ai-analysis-detail", args=[second.pk]),
         )
@@ -483,15 +468,6 @@ class AIAnalysisApiTests(APITestCase):
 
     def test_new_selected_result_stales_prior_approval_and_blocks_bypass(self):
         _, first = self.create_analysis(execute=True)
-        submitted = self.client.post(
-            reverse(
-                "opportunity-submit-approval",
-                args=[self.opportunity.pk, 2],
-            ),
-            {},
-            format="json",
-        )
-        self.assertEqual(submitted.status_code, status.HTTP_200_OK)
         approved = self.client.post(
             reverse(
                 "opportunity-approve-approval",
@@ -513,7 +489,7 @@ class AIAnalysisApiTests(APITestCase):
         )
         self.opportunity.refresh_from_db()
         self.assertEqual(self.opportunity.selected_ai_analysis_id, second.id)
-        self.assertEqual(self.stage_two()["allowed_actions"], ["edit", "submit"])
+        self.assertEqual(self.stage_two()["allowed_actions"], ["edit", "approve"])
 
         bypass = self.client.post(
             reverse("opportunity-advance", args=[self.opportunity.pk]),

@@ -37,18 +37,21 @@ from .helpers import (
 
 EXPECTED_GATE_KEYS = {
     "analyze_with_ai",
-    "acquire_land",
     "finance_project",
-    "build_homes",
-    "reinvest_profits",
 }
-GATED_SEQUENCES = {2, 3, 4, 6, 9}
+GATED_SEQUENCES = {2, 5}
 
 
 class ApprovalWorkflowTests(APITestCase):
     def setUp(self):
         self.owner = verified_user("owner@example.com")
         self.organization = workspace_for(self.owner, "Northstar Development")
+        self.team_member = verified_user("workflow-staff@example.com")
+        Membership.objects.create(
+            organization=self.organization,
+            user=self.team_member,
+            role=Membership.Role.TEAM_MEMBER,
+        )
         self.client.force_authenticate(self.owner)
         self.opportunity = self.create_opportunity()
 
@@ -70,9 +73,11 @@ class ApprovalWorkflowTests(APITestCase):
     def stage(self, response, sequence):
         return response.data["stages"][sequence - 1]
 
-    def submit(self, sequence, opportunity=None):
+    def submit(self, sequence, opportunity=None, *, as_current_user=False):
         opportunity = opportunity or self.opportunity
-        return self.client.post(
+        if not as_current_user:
+            self.client.force_authenticate(self.team_member)
+        response = self.client.post(
             reverse(
                 "opportunity-submit-approval",
                 args=[opportunity.pk, sequence],
@@ -80,6 +85,11 @@ class ApprovalWorkflowTests(APITestCase):
             {},
             format="json",
         )
+        if not as_current_user:
+            self.client.force_authenticate(self.owner)
+            if response.status_code == status.HTTP_200_OK:
+                return self.detail(opportunity)
+        return response
 
     def approve(
         self,
@@ -191,7 +201,7 @@ class ApprovalWorkflowTests(APITestCase):
         opportunity = opportunity or self.opportunity
         response = self.detail(opportunity)
         for sequence in range(opportunity.current_stage, target_sequence):
-            if sequence == 4:
+            if sequence == 5:
                 self.approve_financial_scenario(opportunity)
             elif sequence == 2:
                 self.complete_ai_analysis(opportunity)
@@ -206,6 +216,22 @@ class ApprovalWorkflowTests(APITestCase):
                     approved.status_code,
                     status.HTTP_200_OK,
                     approved.data,
+                )
+            elif sequence == 3:
+                acquisition = self.client.post(
+                    reverse("acquisition-list"),
+                    {"opportunity": str(opportunity.pk)},
+                    format="json",
+                )
+                self.assertIn(
+                    acquisition.status_code,
+                    {status.HTTP_200_OK, status.HTTP_201_CREATED},
+                    acquisition.data,
+                )
+                from core.models import Acquisition
+
+                Acquisition.objects.filter(pk=acquisition.data["id"]).update(
+                    status=Acquisition.Status.ACQUIRED,
                 )
             elif sequence in GATED_SEQUENCES:
                 submitted = self.submit(sequence, opportunity)
@@ -273,28 +299,33 @@ class ApprovalWorkflowTests(APITestCase):
         )
         self.assertEqual(self.stage(response, 2)["allowed_actions"], [])
 
-    def test_all_five_gates_block_bypass_including_stage_nine(self):
-        for sequence in sorted(GATED_SEQUENCES):
+    def test_unavailable_stages_block_placeholder_advancement(self):
+        for sequence in (4, 6, 7, 8, 9):
             with self.subTest(sequence=sequence):
                 opportunity = self.create_opportunity(
-                    name=f"Gate {sequence}",
-                    address=f"{sequence} Gate Street",
+                    name=f"Unavailable {sequence}",
+                    address=f"{sequence} Planned Street",
                 )
-                self.advance_to(sequence, opportunity)
+                opportunity.stages.filter(is_legacy=False).update(
+                    status=StageRecord.Status.LOCKED
+                )
+                opportunity.stages.filter(
+                    sequence__lt=sequence,
+                    is_legacy=False,
+                ).update(status=StageRecord.Status.COMPLETED)
+                opportunity.stages.filter(
+                    sequence=sequence,
+                    is_legacy=False,
+                ).update(status=StageRecord.Status.CURRENT)
+                opportunity.current_stage = sequence
+                opportunity.save(update_fields=["current_stage", "updated_at"])
                 bypass = self.advance(sequence, opportunity)
                 self.assertEqual(
                     bypass.status_code,
                     status.HTTP_409_CONFLICT,
                     bypass.data,
                 )
-                self.assertEqual(bypass.data["code"], "approval_required")
-                opportunity.refresh_from_db()
-                self.assertEqual(opportunity.current_stage, sequence)
-                if sequence == 9:
-                    self.assertEqual(
-                        opportunity.status,
-                        Opportunity.Status.ACTIVE,
-                    )
+                self.assertEqual(bypass.data["code"], "stage_unavailable")
 
     def test_ungated_current_stage_advances_without_approval(self):
         response = self.advance(1)
@@ -316,7 +347,7 @@ class ApprovalWorkflowTests(APITestCase):
         editing = self.detail()
         self.assertEqual(
             self.stage(editing, 2)["allowed_actions"],
-            ["edit", "submit"],
+            ["edit", "approve"],
         )
         submitted = self.submit(2)
         self.assertEqual(submitted.status_code, status.HTTP_200_OK)
@@ -336,8 +367,8 @@ class ApprovalWorkflowTests(APITestCase):
         stage = self.stage(approved, 2)
         self.assertEqual(stage["approval_state"], "approved")
         self.assertEqual(stage["allowed_actions"], ["edit", "advance"])
-        self.assertTrue(stage["approval"]["is_self_approval"])
-        self.assertTrue(stage["approval"]["self_approval_confirmed"])
+        self.assertFalse(stage["approval"]["is_self_approval"])
+        self.assertFalse(stage["approval"]["self_approval_confirmed"])
 
         advanced = self.advance(2)
         self.assertEqual(advanced.status_code, status.HTTP_200_OK, advanced.data)
@@ -354,20 +385,22 @@ class ApprovalWorkflowTests(APITestCase):
         )
         self.assertEqual(event.metadata["approval_id"], str(approval.pk))
 
-    def test_owner_must_explicitly_confirm_self_approval(self):
+    def test_owner_makes_direct_decision_with_snapshot_acknowledgement(self):
         self.advance_to(2)
-        self.submit(2)
         missing = self.approve(2, confirm_self_approval=False)
         self.assertEqual(missing.status_code, status.HTTP_400_BAD_REQUEST)
-        approval = Approval.objects.get()
-        self.assertEqual(approval.status, Approval.Status.REQUESTED)
-        self.assertIsNone(approval.decided_at)
+        self.assertFalse(Approval.objects.exists())
 
         accepted = self.approve(2, confirm_self_approval=True)
         self.assertEqual(accepted.status_code, status.HTTP_200_OK)
-        approval.refresh_from_db()
+        approval = Approval.objects.get()
         self.assertEqual(approval.status, Approval.Status.APPROVED)
+        self.assertTrue(approval.direct_owner_decision)
         self.assertTrue(approval.self_approval_confirmed)
+        self.assertTrue(approval.material_snapshot)
+        self.assertFalse(
+            AuditEvent.objects.filter(event_type="approval.requested").exists()
+        )
 
     def test_team_member_can_submit_but_only_owner_can_decide(self):
         self.advance_to(2)
@@ -378,7 +411,7 @@ class ApprovalWorkflowTests(APITestCase):
             role=Membership.Role.TEAM_MEMBER,
         )
         self.client.force_authenticate(team_member)
-        submitted = self.submit(2)
+        submitted = self.submit(2, as_current_user=True)
         self.assertEqual(submitted.status_code, status.HTTP_200_OK)
         self.assertEqual(self.stage(submitted, 2)["allowed_actions"], [])
         forbidden = self.approve(2, confirm_self_approval=False)
@@ -407,7 +440,7 @@ class ApprovalWorkflowTests(APITestCase):
         self.client.force_authenticate(viewer)
         detail = self.detail()
         self.assertEqual(self.stage(detail, 2)["allowed_actions"], [])
-        submitted = self.submit(2)
+        submitted = self.submit(2, as_current_user=True)
         self.assertEqual(submitted.status_code, status.HTTP_403_FORBIDDEN)
         approve = self.approve(2, confirm_self_approval=False)
         self.assertEqual(approve.status_code, status.HTTP_403_FORBIDDEN)
@@ -432,7 +465,7 @@ class ApprovalWorkflowTests(APITestCase):
         self.assertEqual(rejected.status_code, status.HTTP_200_OK)
         stage = self.stage(rejected, 2)
         self.assertEqual(stage["approval_state"], "rejected")
-        self.assertEqual(stage["allowed_actions"], ["edit", "submit"])
+        self.assertEqual(stage["allowed_actions"], ["edit", "approve"])
         self.opportunity.refresh_from_db()
         self.assertEqual(self.opportunity.current_stage, 2)
         analysis = self.opportunity.selected_ai_analysis
@@ -471,7 +504,10 @@ class ApprovalWorkflowTests(APITestCase):
             duplicate_approval.status_code,
             status.HTTP_409_CONFLICT,
         )
-        self.assertEqual(duplicate_approval.data["code"], "approval_terminal")
+        self.assertEqual(
+            duplicate_approval.data["code"],
+            "approval_already_approved",
+        )
         duplicate_submit = self.submit(2)
         self.assertEqual(duplicate_submit.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(
@@ -535,15 +571,13 @@ class ApprovalWorkflowTests(APITestCase):
             2,
         )
 
-    def test_material_edit_stales_current_and_historical_approved_records(self):
+    def test_material_edit_stales_historical_approved_record(self):
         self.advance_to(2)
         self.submit(2)
         self.approve(2)
         self.advance(2)
-        self.submit(3)
-        self.approve(3)
         approvals = list(Approval.objects.order_by("attempt", "stage_record__sequence"))
-        self.assertEqual(len(approvals), 2)
+        self.assertEqual(len(approvals), 1)
         self.assertTrue(all(item.status == Approval.Status.APPROVED for item in approvals))
 
         changed = self.client.patch(
@@ -556,11 +590,11 @@ class ApprovalWorkflowTests(APITestCase):
         self.assertEqual(self.opportunity.current_stage, 3)
         self.assertEqual(
             Approval.objects.filter(stale_at__isnull=False).count(),
-            2,
+            1,
         )
         self.assertEqual(
             AuditEvent.objects.filter(event_type="approval.stale").count(),
-            2,
+            1,
         )
         historical = Approval.objects.get(stage_record__sequence=2)
         self.assertEqual(historical.status, Approval.Status.APPROVED)
@@ -572,9 +606,6 @@ class ApprovalWorkflowTests(APITestCase):
             ).approval,
             historical,
         )
-        blocked = self.advance(3)
-        self.assertEqual(blocked.status_code, status.HTTP_409_CONFLICT)
-        self.assertEqual(blocked.data["code"], "approval_stale")
 
     def test_changing_data_back_does_not_revive_stale_approval(self):
         self.advance_to(2)

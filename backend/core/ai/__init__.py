@@ -1,5 +1,6 @@
 from .base import (
     AIProvider,
+    AIProviderAuthenticationError,
     AIProviderError,
     AIProviderInvalidOutputError,
     AIProviderRateLimitError,
@@ -12,6 +13,7 @@ from .base import (
 
 __all__ = (
     "AIProvider",
+    "AIProviderAuthenticationError",
     "AIProviderError",
     "AIProviderInvalidOutputError",
     "AIProviderRateLimitError",

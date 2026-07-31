@@ -12,6 +12,7 @@ from rest_framework import serializers
 from .approval_services import (
     approval_material_digest,
     approve_stage,
+    direct_approve_stage,
     ensure_approval_material_current,
     latest_requested_approval,
     latest_stage_approval,
@@ -345,7 +346,25 @@ def finance_stage_for(opportunity, *, for_update=False):
     queryset = StageRecord.objects
     if for_update:
         queryset = queryset.select_for_update()
-    return queryset.get(opportunity=opportunity, sequence=4)
+    return queryset.get(
+        opportunity=opportunity,
+        sequence=5,
+        is_legacy=False,
+    )
+
+
+def finance_work_is_authorized(opportunity):
+    if opportunity.status != Opportunity.Status.ACTIVE:
+        return False
+    if opportunity.current_stage == 5:
+        return True
+    organization = opportunity.organization
+    return bool(
+        opportunity.current_stage in {3, 4}
+        and organization.allow_preclosing_finance
+        and organization.preclosing_finance_approved_by_id
+        and organization.preclosing_finance_approved_at
+    )
 
 
 def ensure_finance_stage_current(opportunity):
@@ -354,28 +373,30 @@ def ensure_finance_stage_current(opportunity):
             "opportunity_not_active",
             "Financial scenarios can only change on active opportunities.",
         )
-    if opportunity.current_stage != 4:
+    if not finance_work_is_authorized(opportunity):
         raise ApprovalConflict(
             "finance_stage_not_current",
-            "Financial scenarios can only change while Finance Project is current.",
+            (
+                "Financial scenarios can only change while Capital Stack & "
+                "Financing is current, or while an Organization Owner's "
+                "pre-closing finance policy authorizes overlapping work."
+            ),
         )
 
 
 def allowed_financial_scenario_actions(scenario, membership):
     if not membership or membership.role == Membership.Role.VIEWER:
         return []
-    if (
-        scenario.status == FinancialScenario.Status.APPROVED
-        and scenario.opportunity.status
-        in {
-            Opportunity.Status.ACTIVE,
-            Opportunity.Status.COMPLETED,
-        }
-        and scenario.opportunity.current_stage >= 4
+    finance_work_allowed = finance_work_is_authorized(scenario.opportunity)
+    if scenario.status == FinancialScenario.Status.APPROVED and (
+        finance_work_allowed
+        or (
+            scenario.opportunity.status == Opportunity.Status.COMPLETED
+            and scenario.opportunity.current_stage >= 5
+        )
     ):
         if (
-            scenario.opportunity.status == Opportunity.Status.ACTIVE
-            and scenario.opportunity.current_stage == 4
+            finance_work_allowed
         ):
             return ["duplicate", "revise"]
         if (
@@ -384,10 +405,7 @@ def allowed_financial_scenario_actions(scenario, membership):
         ):
             return ["revise"]
         return []
-    if (
-        scenario.opportunity.status != Opportunity.Status.ACTIVE
-        or scenario.opportunity.current_stage != 4
-    ):
+    if not finance_work_allowed:
         return []
 
     actions = ["duplicate"]
@@ -401,12 +419,12 @@ def allowed_financial_scenario_actions(scenario, membership):
             != scenario.id
         ):
             actions.append("select")
-        if (
-            scenario.opportunity.current_stage == 4
-            and scenario.opportunity.selected_financial_scenario_id
-            == scenario.id
-        ):
-            actions.append("submit")
+        if scenario.opportunity.selected_financial_scenario_id == scenario.id:
+            actions.append(
+                "approve"
+                if membership.role == Membership.Role.OWNER
+                else "submit"
+            )
     elif scenario.status == FinancialScenario.Status.SUBMITTED:
         if membership.role == Membership.Role.OWNER:
             actions.extend(["approve", "reject"])
@@ -515,7 +533,7 @@ def _reset_completed_finance_workflow(
     }
 
     for stage in stages:
-        if stage.sequence < 5:
+        if stage.is_legacy or stage.sequence < 6:
             continue
         stage.status = StageRecord.Status.LOCKED
         stage.reached_at = None
@@ -536,7 +554,7 @@ def _reset_completed_finance_workflow(
     )
 
     opportunity.status = Opportunity.Status.ACTIVE
-    opportunity.current_stage = 4
+    opportunity.current_stage = 5
     opportunity.selected_financial_scenario = None
     opportunity.save(
         update_fields=[
@@ -557,7 +575,7 @@ def _reset_completed_finance_workflow(
         Approval.objects.select_for_update(of=("self",))
         .filter(
             opportunity=opportunity,
-            stage_record__sequence__gte=4,
+            stage_record__sequence__gte=5,
             stale_at__isnull=True,
             status__in=[
                 Approval.Status.REQUESTED,
@@ -573,7 +591,7 @@ def _reset_completed_finance_workflow(
             actor=actor,
             reason=(
                 "An approved financial scenario was revised after "
-                "Finance Project completion."
+                "Capital Stack & Financing completion."
             ),
             changed_fields=changed_fields,
             material_digest_after=approval_material_digest(
@@ -589,7 +607,7 @@ def _reset_completed_finance_workflow(
         event_type="opportunity.finance_reset",
         target=opportunity,
         description=(
-            "Finance Project reopened after an approved scenario was revised."
+            "Capital Stack & Financing reopened after an approved scenario was revised."
         ),
         metadata={
             "source_scenario_id": str(source_scenario.pk),
@@ -600,7 +618,7 @@ def _reset_completed_finance_workflow(
                 "current_stage": opportunity.current_stage,
                 "selected_financial_scenario_id": None,
                 "finance_stage_status": finance_stage.status,
-                "relocked_stages": [5, 6, 7, 8, 9],
+                "relocked_stages": [6, 7, 8, 9],
             },
             "staled_approval_ids": staled_approval_ids,
         },
@@ -621,18 +639,14 @@ def revise_financial_scenario(
             "Only an approved scenario can be revised.",
         )
     opportunity = scenario.opportunity
-    finance_is_current = (
-        opportunity.status == Opportunity.Status.ACTIVE
-        and opportunity.current_stage == 4
-        and finance_stage.status == StageRecord.Status.CURRENT
-    )
+    finance_is_current = finance_work_is_authorized(opportunity)
     finance_was_completed = (
         finance_stage.status == StageRecord.Status.COMPLETED
         and (
             opportunity.status == Opportunity.Status.COMPLETED
             or (
                 opportunity.status == Opportunity.Status.ACTIVE
-                and opportunity.current_stage > 4
+                and opportunity.current_stage > 5
             )
         )
     )
@@ -654,7 +668,7 @@ def revise_financial_scenario(
         ):
             raise ApprovalConflict(
                 "finance_scenario_not_effective",
-                "Only the approved scenario used to complete Finance Project "
+                "Only the approved scenario used to complete Capital Stack & Financing "
                 "can reopen the downstream workflow.",
             )
     highest_version = (
@@ -747,7 +761,7 @@ def select_financial_scenario(scenario, *, opportunity, stage_record, actor):
         actor=actor,
         event_type="financial_scenario.selected",
         target=scenario,
-        description=f"{scenario.name} selected for Finance Project.",
+        description=f"{scenario.name} selected for Capital Stack & Financing.",
         metadata={
             "opportunity_id": str(opportunity.pk),
             "previous_scenario_id": str(prior_id) if prior_id else None,
@@ -772,14 +786,7 @@ def submit_financial_scenario(scenario, *, opportunity, stage_record, actor):
             "scenario_not_selected",
             "Select this scenario before submitting it.",
         )
-    if (
-        opportunity.current_stage != 4
-        or stage_record.status != StageRecord.Status.CURRENT
-    ):
-        raise ApprovalConflict(
-            "finance_stage_not_current",
-            "A scenario can only be submitted while Finance Project is current.",
-        )
+    ensure_finance_stage_current(opportunity)
     approval = submit_stage_approval(
         opportunity,
         stage_record,
@@ -860,18 +867,57 @@ def approve_financial_scenario(
     comment,
     confirm_self_approval,
 ):
-    approval = _requested_scenario_approval(
-        scenario,
-        opportunity=opportunity,
-        stage_record=stage_record,
-        actor=actor,
-    )
-    approve_stage(
-        approval,
-        actor=actor,
-        comment=comment,
-        confirm_self_approval=confirm_self_approval,
-    )
+    direct_owner_decision = scenario.status in {
+        FinancialScenario.Status.DRAFT,
+        FinancialScenario.Status.REJECTED,
+    }
+    if direct_owner_decision:
+        ensure_finance_stage_current(opportunity)
+        if opportunity.selected_financial_scenario_id != scenario.id:
+            raise ApprovalConflict(
+                "scenario_not_selected",
+                "Select this scenario before approving it.",
+            )
+        approval = direct_approve_stage(
+            opportunity,
+            stage_record,
+            actor=actor,
+            comment=comment,
+            confirm_self_approval=confirm_self_approval,
+            financial_scenario=scenario,
+        )
+        scenario.status = FinancialScenario.Status.SUBMITTED
+        scenario.submitted_by = actor
+        scenario.submitted_at = timezone.now()
+        scenario.decided_by = None
+        scenario.decided_at = None
+        scenario.decision_comment = ""
+        scenario.updated_by = actor
+        scenario.save(
+            update_fields=[
+                "status",
+                "submitted_by",
+                "submitted_at",
+                "decided_by",
+                "decided_at",
+                "decision_comment",
+                "updated_by",
+                "updated_at",
+            ]
+        )
+    else:
+        approval = _requested_scenario_approval(
+            scenario,
+            opportunity=opportunity,
+            stage_record=stage_record,
+            actor=actor,
+        )
+        approve_stage(
+            approval,
+            actor=actor,
+            comment=comment,
+            confirm_self_approval=confirm_self_approval,
+        )
     scenario.status = FinancialScenario.Status.APPROVED
     scenario.decided_by = actor
     scenario.decided_at = timezone.now()
@@ -892,11 +938,14 @@ def approve_financial_scenario(
         actor=actor,
         event_type="financial_scenario.approved",
         target=scenario,
-        description=f"{scenario.name} approved for Finance Project.",
+        description=(
+            f"{scenario.name} approved for Capital Stack & Financing."
+        ),
         metadata={
             "opportunity_id": str(opportunity.pk),
             "approval_id": str(approval.pk),
             "calculation_hash": scenario.calculation_hash,
+            "direct_owner_decision": direct_owner_decision,
         },
     )
     return scenario

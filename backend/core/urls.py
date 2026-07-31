@@ -4,6 +4,7 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     AcceptInvitationView,
     AIAnalysisViewSet,
+    AcquisitionViewSet,
     AuditEventViewSet,
     CommentViewSet,
     CsrfView,
@@ -30,6 +31,7 @@ from .views import (
 )
 
 router = DefaultRouter()
+router.register("acquisitions", AcquisitionViewSet, basename="acquisition")
 router.register("ai-analyses", AIAnalysisViewSet, basename="ai-analysis")
 router.register("comments", CommentViewSet, basename="comment")
 router.register("documents", DocumentViewSet, basename="document")

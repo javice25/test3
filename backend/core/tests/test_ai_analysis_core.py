@@ -19,7 +19,6 @@ from core.ai import (
     AIProviderUnavailableError,
     AIProviderUsage,
 )
-from core.ai.fake import DeterministicFakeAIProvider
 from core.ai.schema import RESULT_KEYS, UNVERIFIED_NOTICE, validate_ai_result
 from core.ai_services import (
     AIAnalysisConflict,
@@ -27,6 +26,7 @@ from core.ai_services import (
     ai_analysis_matches_current_inputs,
     ai_usage_summary,
     create_ai_analysis,
+    _transition_analysis_running,
     retry_ai_analysis,
 )
 from core.job_services import _publish_job, cancel_job
@@ -39,6 +39,7 @@ from core.models import (
 )
 from core.tasks import cleanup_expired_jobs, execute_job
 
+from .ai_providers import DeterministicFakeAIProvider
 from .helpers import verified_user, workspace_for
 
 
@@ -162,7 +163,7 @@ class AIAnalysisCoreTests(TestCase):
         self,
         *,
         key="analysis-1",
-        provider="core.ai.fake.DeterministicFakeAIProvider",
+        provider="core.tests.ai_providers.DeterministicFakeAIProvider",
         source_analysis=None,
     ):
         with override_settings(AI_ANALYSIS_PROVIDER_CLASS=provider):
@@ -175,7 +176,10 @@ class AIAnalysisCoreTests(TestCase):
             )
 
     def execute(self, analysis, *, provider=None):
-        provider = provider or "core.ai.fake.DeterministicFakeAIProvider"
+        provider = (
+            provider
+            or "core.tests.ai_providers.DeterministicFakeAIProvider"
+        )
         with override_settings(AI_ANALYSIS_PROVIDER_CLASS=provider):
             return execute_job.apply(
                 args=[str(analysis.job_id)],
@@ -229,6 +233,20 @@ class AIAnalysisCoreTests(TestCase):
                 "ai_analysis.completed",
             ],
         )
+
+    def test_running_transition_locks_only_the_analysis_row(self):
+        analysis, created = self.create_analysis(key="lock-scope")
+        self.assertTrue(created)
+
+        with patch.object(
+            AIAnalysis.objects,
+            "select_for_update",
+            wraps=AIAnalysis.objects.select_for_update,
+        ) as select_for_update:
+            transitioned = _transition_analysis_running(analysis.pk)
+
+        select_for_update.assert_called_once_with(of=("self",))
+        self.assertEqual(transitioned.status, AIAnalysis.Status.RUNNING)
 
     def test_schema_rejects_missing_extra_wrong_and_invalid_nested_values(self):
         response = DeterministicFakeAIProvider().analyze(

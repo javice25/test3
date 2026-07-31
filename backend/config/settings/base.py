@@ -402,22 +402,61 @@ CELERY_BEAT_SCHEDULE = {
     },
 }
 
+AI_ANALYSIS_PRODUCTION_PROVIDER_CLASS = (
+    "core.ai.openai_provider.OpenAIResponsesProvider"
+)
+AI_ANALYSIS_ALLOW_TEST_PROVIDERS = False
 AI_ANALYSIS_PROVIDER_CLASS = os.getenv(
     "AI_ANALYSIS_PROVIDER_CLASS",
-    "core.ai.fake.DeterministicFakeAIProvider",
-)
+    "",
+).strip()
 AI_ANALYSIS_MODEL_NAME = os.getenv(
     "AI_ANALYSIS_MODEL_NAME",
-    "deterministic-fake-v1",
-)
+    "",
+).strip()
 AI_ANALYSIS_PROMPT_VERSION = os.getenv(
     "AI_ANALYSIS_PROMPT_VERSION",
     "paid-beta-ai-v1",
-)
+).strip()
 AI_ANALYSIS_SCHEMA_VERSION = os.getenv(
     "AI_ANALYSIS_SCHEMA_VERSION",
     "paid-beta-ai-v1",
+).strip()
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
+OPENAI_PROJECT_ID = os.getenv("OPENAI_PROJECT_ID", "").strip()
+OPENAI_ORGANIZATION_ID = os.getenv(
+    "OPENAI_ORGANIZATION_ID",
+    "",
+).strip()
+_AUTOMATED_TEST_SETTINGS = (
+    os.getenv("DJANGO_SETTINGS_MODULE", "").strip()
+    == "config.settings.test"
 )
+if not _AUTOMATED_TEST_SETTINGS:
+    if not AI_ANALYSIS_PROVIDER_CLASS or not AI_ANALYSIS_MODEL_NAME:
+        raise ImproperlyConfigured(
+            "AI analysis provider and model configuration are required."
+        )
+    if (
+        AI_ANALYSIS_PROVIDER_CLASS
+        != AI_ANALYSIS_PRODUCTION_PROVIDER_CLASS
+    ):
+        raise ImproperlyConfigured(
+            "AI_ANALYSIS_PROVIDER_CLASS must select the approved "
+            "production provider."
+        )
+    if not OPENAI_API_KEY:
+        raise ImproperlyConfigured(
+            "OpenAI API credentials are required for AI analysis."
+        )
+    if AI_ANALYSIS_PROMPT_VERSION != "paid-beta-ai-v1":
+        raise ImproperlyConfigured(
+            "AI_ANALYSIS_PROMPT_VERSION is not supported."
+        )
+    if AI_ANALYSIS_SCHEMA_VERSION != "paid-beta-ai-v1":
+        raise ImproperlyConfigured(
+            "AI_ANALYSIS_SCHEMA_VERSION is not supported."
+        )
 AI_ANALYSIS_TIMEOUT_SECONDS = env_int(
     "AI_ANALYSIS_TIMEOUT_SECONDS",
     60,

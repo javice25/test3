@@ -185,6 +185,81 @@ export function rejectStageApproval(
   });
 }
 
+export function listAcquisitions(opportunityId) {
+  const query = new URLSearchParams({ opportunity: opportunityId });
+  return api(`/api/acquisitions/?${query.toString()}`);
+}
+
+export function createAcquisition(opportunityId) {
+  return api("/api/acquisitions/", {
+    method: "POST",
+    body: { opportunity: opportunityId },
+  });
+}
+
+export function updateAcquisition(acquisitionId, values) {
+  return api(`/api/acquisitions/${encodeURIComponent(acquisitionId)}/`, {
+    method: "PATCH",
+    body: values,
+  });
+}
+
+export function updateAcquisitionContact(
+  acquisitionId,
+  role,
+  values,
+) {
+  return api(
+    `/api/acquisitions/${encodeURIComponent(acquisitionId)}/contacts/${encodeURIComponent(role)}/`,
+    {
+      method: "PATCH",
+      body: values,
+    },
+  );
+}
+
+export function updateAcquisitionChecklist(
+  acquisitionId,
+  itemType,
+  values,
+) {
+  return api(
+    `/api/acquisitions/${encodeURIComponent(acquisitionId)}/checklist/${encodeURIComponent(itemType)}/`,
+    {
+      method: "PATCH",
+      body: values,
+    },
+  );
+}
+
+export function acquisitionGateAction(
+  acquisitionId,
+  gate,
+  action,
+  values = {},
+) {
+  return api(
+    `/api/acquisitions/${encodeURIComponent(acquisitionId)}/gates/${encodeURIComponent(gate)}/${encodeURIComponent(action)}/`,
+    {
+      method: "POST",
+      body: values,
+    },
+  );
+}
+
+export function setAcquisitionPreclosingPolicy(
+  acquisitionId,
+  enabled,
+) {
+  return api(
+    `/api/acquisitions/${encodeURIComponent(acquisitionId)}/preclosing-finance-policy/`,
+    {
+      method: "POST",
+      body: { enabled },
+    },
+  );
+}
+
 export function listFinancialScenarios(opportunityId) {
   const query = new URLSearchParams({ opportunity: opportunityId });
   return api(`/api/financial-scenarios/?${query.toString()}`);

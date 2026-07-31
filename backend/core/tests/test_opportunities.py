@@ -5,6 +5,7 @@ from rest_framework.test import APITestCase
 
 from core.ai_services import create_ai_analysis
 from core.models import (
+    Acquisition,
     AuditEvent,
     Membership,
     Opportunity,
@@ -120,113 +121,75 @@ class OpportunityPersistenceTests(APITestCase):
         )
         self.assertEqual(stage_post.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
 
-    def test_nine_forward_transitions_complete_the_opportunity(self):
+    def test_unfinished_stage_cannot_be_treated_as_completed(self):
         response = self.create_opportunity()
         opportunity_id = response.data["id"]
-        for sequence in range(1, 10):
-            stage = response.data["stages"][sequence - 1]
-            if sequence == 4:
-                created_scenario = self.client.post(
-                    reverse("financial-scenario-list"),
-                    rent_scenario_payload(opportunity_id),
-                    format="json",
-                )
-                self.assertEqual(
-                    created_scenario.status_code,
-                    status.HTTP_201_CREATED,
-                    created_scenario.data,
-                )
-                scenario_id = created_scenario.data["id"]
-                selected = self.client.post(
-                    reverse("financial-scenario-select", args=[scenario_id]),
-                    {},
-                    format="json",
-                )
-                self.assertEqual(
-                    selected.status_code,
-                    status.HTTP_200_OK,
-                    selected.data,
-                )
-                submitted = self.client.post(
-                    reverse("financial-scenario-submit", args=[scenario_id]),
-                    {},
-                    format="json",
-                )
-                self.assertEqual(
-                    submitted.status_code,
-                    status.HTTP_200_OK,
-                    submitted.data,
-                )
-                response = self.client.post(
-                    reverse("financial-scenario-approve", args=[scenario_id]),
-                    {"confirm_self_approval": True},
-                    format="json",
-                )
-                self.assertEqual(
-                    response.status_code,
-                    status.HTTP_200_OK,
-                    response.data,
-                )
-            elif stage["key"] in APPROVAL_GATE_STAGE_KEYS:
-                if sequence == 2:
-                    opportunity = Opportunity.objects.get(pk=opportunity_id)
-                    analysis, created = create_ai_analysis(
-                        opportunity=opportunity,
-                        actor=self.owner,
-                        idempotency_key=f"workflow-ai-{opportunity_id}",
-                        enqueue=False,
-                    )
-                    self.assertTrue(created)
-                    result = execute_job.apply(
-                        args=[str(analysis.job_id)],
-                        throw=False,
-                    )
-                    self.assertTrue(result.successful(), result.result)
-                submitted = self.client.post(
-                    reverse(
-                        "opportunity-submit-approval",
-                        args=[opportunity_id, sequence],
-                    ),
-                    {},
-                    format="json",
-                )
-                self.assertEqual(
-                    submitted.status_code,
-                    status.HTTP_200_OK,
-                    submitted.data,
-                )
-                response = self.client.post(
-                    reverse(
-                        "opportunity-approve-approval",
-                        args=[opportunity_id, sequence],
-                    ),
-                    {"confirm_self_approval": True},
-                    format="json",
-                )
-                self.assertEqual(
-                    response.status_code,
-                    status.HTTP_200_OK,
-                    response.data,
-                )
-            response = self.client.post(
-                reverse("opportunity-advance", args=[opportunity_id]),
-                {"from_stage": sequence},
-                format="json",
-            )
-            self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
-        self.assertEqual(response.data["status"], "completed")
-        self.assertEqual(response.data["current_stage"], 9)
-        self.assertEqual(
-            [stage["status"] for stage in response.data["stages"]],
-            ["completed"] * 9,
-        )
-        self.assertEqual(StageTransition.objects.count(), 9)
-        repeat = self.client.post(
+
+        response = self.client.post(
             reverse("opportunity-advance", args=[opportunity_id]),
-            {"from_stage": 9},
+            {"from_stage": 1},
             format="json",
         )
-        self.assertEqual(repeat.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        opportunity = Opportunity.objects.get(pk=opportunity_id)
+        analysis, created = create_ai_analysis(
+            opportunity=opportunity,
+            actor=self.owner,
+            idempotency_key=f"workflow-ai-{opportunity_id}",
+            enqueue=False,
+        )
+        self.assertTrue(created)
+        result = execute_job.apply(
+            args=[str(analysis.job_id)],
+            throw=False,
+        )
+        self.assertTrue(result.successful(), result.result)
+        approved = self.client.post(
+            reverse(
+                "opportunity-approve-approval",
+                args=[opportunity_id, 2],
+            ),
+            {"confirm_self_approval": True},
+            format="json",
+        )
+        self.assertEqual(approved.status_code, status.HTTP_200_OK, approved.data)
+        response = self.client.post(
+            reverse("opportunity-advance", args=[opportunity_id]),
+            {"from_stage": 2},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        acquisition = self.client.post(
+            reverse("acquisition-list"),
+            {"opportunity": str(opportunity_id)},
+            format="json",
+        )
+        self.assertIn(
+            acquisition.status_code,
+            {status.HTTP_200_OK, status.HTTP_201_CREATED},
+            acquisition.data,
+        )
+        Acquisition.objects.filter(pk=acquisition.data["id"]).update(
+            status=Acquisition.Status.ACQUIRED,
+        )
+        response = self.client.post(
+            reverse("opportunity-advance", args=[opportunity_id]),
+            {"from_stage": 3},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        self.assertEqual(response.data["current_stage"], 4)
+        self.assertEqual(response.data["stages"][3]["availability"], "planned")
+        self.assertEqual(response.data["stages"][3]["allowed_actions"], [])
+
+        blocked = self.client.post(
+            reverse("opportunity-advance", args=[opportunity_id]),
+            {"from_stage": 4},
+            format="json",
+        )
+        self.assertEqual(blocked.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(blocked.data["code"], "stage_unavailable")
+        self.assertEqual(StageTransition.objects.count(), 3)
 
     def test_archive_is_soft_delete_and_hidden_from_default_list(self):
         created = self.create_opportunity()

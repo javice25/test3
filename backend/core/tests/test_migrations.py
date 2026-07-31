@@ -24,7 +24,12 @@ STAGE_DEFINITIONS = (
 
 class ApprovalWorkflowMigrationTests(TransactionTestCase):
     migrate_from = [("core", "0003_stage_approval_workflow")]
-    migrate_to = [("core", "0011_reports_exports")]
+    migrate_to = [
+        (
+            "core",
+            "0013_corrected_development_lifecycle",
+        )
+    ]
 
     def setUp(self):
         super().setUp()
@@ -261,9 +266,10 @@ class ApprovalWorkflowMigrationTests(TransactionTestCase):
         self.assertEqual(str(parcel.asking_price), "875000.00")
 
         stages = list(
-            StageRecord.objects.filter(opportunity_id=opportunity.pk).order_by(
-                "sequence"
-            )
+            StageRecord.objects.filter(
+                opportunity_id=opportunity.pk,
+                is_legacy=False,
+            ).order_by("sequence")
         )
         self.assertEqual(len(stages), 9)
         self.assertEqual(
@@ -271,10 +277,26 @@ class ApprovalWorkflowMigrationTests(TransactionTestCase):
             ["completed", "current", *["locked"] * 7],
         )
         for stage in stages:
+            if stage.key == "entitlements_design_approvals":
+                self.assertIn("lifecycle_compatibility", stage.data)
+                continue
             snapshot = self.stage_snapshot[stage.pk]
-            self.assertEqual(stage.data, snapshot["data"])
-            self.assertEqual(stage.reached_at, snapshot["reached_at"])
-            self.assertEqual(stage.completed_at, snapshot["completed_at"])
+            if stage.key == "sell_or_rent":
+                active_data = dict(stage.data)
+                self.assertIn("legacy_manage_assets", active_data)
+                active_data.pop("legacy_manage_assets")
+                self.assertEqual(active_data, snapshot["data"])
+            else:
+                self.assertEqual(stage.data, snapshot["data"])
+        legacy_manage = StageRecord.objects.get(
+            opportunity_id=opportunity.pk,
+            is_legacy=True,
+        )
+        self.assertEqual(legacy_manage.key, "legacy_manage_assets")
+        self.assertEqual(
+            legacy_manage.data,
+            self.stage_snapshot[legacy_manage.pk]["data"],
+        )
 
         transitions = StageTransition.objects.filter(
             pk__in=self.transition_ids
@@ -321,7 +343,15 @@ class ApprovalWorkflowMigrationTests(TransactionTestCase):
 
         self.assertEqual(Opportunity.objects.count(), 4)
         self.assertEqual(Parcel.objects.count(), 4)
-        self.assertEqual(StageRecord.objects.count(), 36)
+        self.assertEqual(StageRecord.objects.count(), 40)
+        self.assertEqual(
+            StageRecord.objects.filter(is_legacy=False).count(),
+            36,
+        )
+        self.assertEqual(
+            StageRecord.objects.filter(is_legacy=True).count(),
+            4,
+        )
         self.assertEqual(StageTransition.objects.count(), 2)
         self.assertEqual(Approval.objects.count(), 1)
         self.assertEqual(Document.objects.count(), 0)
@@ -374,7 +404,7 @@ class ApprovalWorkflowMigrationTests(TransactionTestCase):
 
         self.assertEqual(ExportRecord.objects.count(), 0)
         self.assertEqual(Opportunity.objects.count(), 4)
-        self.assertEqual(StageRecord.objects.count(), 36)
+        self.assertEqual(StageRecord.objects.count(), 40)
         self.assertEqual(StageTransition.objects.count(), 2)
         self.assertTrue(
             Approval.objects.filter(pk=self.legacy_approval_id).exists()
@@ -398,7 +428,10 @@ class ApprovalWorkflowMigrationTests(TransactionTestCase):
         self.assertEqual(archived.status, "archived")
         self.assertEqual(
             list(
-                StageRecord.objects.filter(opportunity_id=archived.pk)
+                StageRecord.objects.filter(
+                    opportunity_id=archived.pk,
+                    is_legacy=False,
+                )
                 .order_by("sequence")
                 .values_list("status", flat=True)
             ),
@@ -410,7 +443,10 @@ class ApprovalWorkflowMigrationTests(TransactionTestCase):
         self.assertEqual(completed.status, "active")
         self.assertEqual(
             list(
-                StageRecord.objects.filter(opportunity_id=completed.pk)
+                StageRecord.objects.filter(
+                    opportunity_id=completed.pk,
+                    is_legacy=False,
+                )
                 .order_by("sequence")
                 .values_list("status", flat=True)
             ),
@@ -422,7 +458,10 @@ class ApprovalWorkflowMigrationTests(TransactionTestCase):
         self.assertEqual(boundary.status, "active")
         self.assertEqual(
             list(
-                StageRecord.objects.filter(opportunity_id=boundary.pk)
+                StageRecord.objects.filter(
+                    opportunity_id=boundary.pk,
+                    is_legacy=False,
+                )
                 .order_by("sequence")
                 .values_list("status", flat=True)
             ),
@@ -467,10 +506,10 @@ class ApprovalWorkflowMigrationTests(TransactionTestCase):
 
         blocked_submission = client.post(
             reverse(
-                "opportunity-submit-approval",
+                "opportunity-approve-approval",
                 args=[self.reset_opportunity_id, 2],
             ),
-            {},
+            {"confirm_self_approval": True},
             format="json",
         )
         self.assertEqual(
@@ -515,30 +554,6 @@ class ApprovalWorkflowMigrationTests(TransactionTestCase):
             "approval_stale",
         )
 
-        submitted = client.post(
-            reverse(
-                "opportunity-submit-approval",
-                args=[self.reset_opportunity_id, 2],
-            ),
-            {},
-            format="json",
-        )
-        self.assertEqual(submitted.status_code, status.HTTP_200_OK)
-        self.assertEqual(submitted.data["stages"][1]["approval_state"], "requested")
-        replacement_approval = Approval.objects.get(
-            stage_record__opportunity_id=self.reset_opportunity_id,
-            stage_record__sequence=2,
-            attempt=2,
-        )
-        self.assertEqual(replacement_approval.ai_analysis_id, analysis.id)
-        self.assertEqual(
-            Approval.objects.filter(
-                stage_record__opportunity_id=self.reset_opportunity_id,
-                stage_record__sequence=2,
-            ).count(),
-            2,
-        )
-
         approved = client.post(
             reverse(
                 "opportunity-approve-approval",
@@ -549,6 +564,21 @@ class ApprovalWorkflowMigrationTests(TransactionTestCase):
         )
         self.assertEqual(approved.status_code, status.HTTP_200_OK)
         self.assertEqual(approved.data["stages"][1]["approval_state"], "approved")
+        replacement_approval = Approval.objects.get(
+            stage_record__opportunity_id=self.reset_opportunity_id,
+            stage_record__sequence=2,
+            attempt=2,
+        )
+        self.assertEqual(replacement_approval.ai_analysis_id, analysis.id)
+        self.assertTrue(replacement_approval.direct_owner_decision)
+        self.assertTrue(replacement_approval.material_snapshot)
+        self.assertEqual(
+            Approval.objects.filter(
+                stage_record__opportunity_id=self.reset_opportunity_id,
+                stage_record__sequence=2,
+            ).count(),
+            2,
+        )
 
         advanced = client.post(
             advance_url,

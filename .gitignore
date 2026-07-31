@@ -30,6 +30,9 @@ staticfiles/
 .private-document-storage/
 .private-export-storage/
 
+# Local database backups
+/backups/
+
 # IDE and operating-system files
 .idea/
 .vscode/

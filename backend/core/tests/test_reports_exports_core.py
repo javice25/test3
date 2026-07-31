@@ -29,6 +29,7 @@ from core.models import (
     Opportunity,
     OpportunityAssignment,
     Parcel,
+    StageRecord,
 )
 from core.opportunity_search import opportunity_search_queryset
 from core.report_services import (
@@ -202,35 +203,40 @@ class ReportExportCoreTests(TestCase):
         )
         self.assertEqual(response.status_code, 200, response.data)
         self.complete_ai_analysis(opportunity)
-        for sequence in (2, 3):
-            response = client.post(
-                reverse(
-                    "opportunity-submit-approval",
-                    args=[opportunity.pk, sequence],
-                ),
-                {},
-                format="json",
-            )
-            self.assertEqual(response.status_code, 200, response.data)
-            response = client.post(
-                reverse(
-                    "opportunity-approve-approval",
-                    args=[opportunity.pk, sequence],
-                ),
-                {
-                    "comment": "Approved for report testing.",
-                    "confirm_self_approval": True,
-                },
-                format="json",
-            )
-            self.assertEqual(response.status_code, 200, response.data)
-            response = client.post(
-                reverse("opportunity-advance", args=[opportunity.pk]),
-                {"from_stage": sequence},
-                format="json",
-            )
-            self.assertEqual(response.status_code, 200, response.data)
+        response = client.post(
+            reverse(
+                "opportunity-approve-approval",
+                args=[opportunity.pk, 2],
+            ),
+            {
+                "comment": "Approved for report testing.",
+                "confirm_self_approval": True,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        response = client.post(
+            reverse("opportunity-advance", args=[opportunity.pk]),
+            {"from_stage": 2},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
 
+        acquisition = client.post(
+            reverse("acquisition-list"),
+            {"opportunity": str(opportunity.pk)},
+            format="json",
+        )
+        self.assertIn(acquisition.status_code, {200, 201}, acquisition.data)
+        policy = client.post(
+            reverse(
+                "acquisition-preclosing-finance-policy",
+                args=[acquisition.data["id"]],
+            ),
+            {"enabled": True},
+            format="json",
+        )
+        self.assertEqual(policy.status_code, 200, policy.data)
         created = client.post(
             reverse("financial-scenario-list"),
             rent_scenario_payload(
@@ -243,7 +249,6 @@ class ReportExportCoreTests(TestCase):
         scenario_id = created.data["id"]
         for action, body in (
             ("select", {}),
-            ("submit", {}),
             (
                 "approve",
                 {
@@ -368,51 +373,24 @@ class ReportExportCoreTests(TestCase):
             )
         )
 
-    def test_csv_preserves_approved_state_for_non_special_approval_gate(self):
-        client = APIClient()
-        client.force_authenticate(self.owner)
-        response = client.post(
-            reverse("opportunity-advance", args=[self.opportunity.pk]),
-            {"from_stage": 1},
-            format="json",
+    def test_csv_marks_non_gated_planned_stage_as_not_required(self):
+        self.opportunity.stages.filter(sequence=1).update(
+            status=StageRecord.Status.COMPLETED,
+            completed_at=timezone.now(),
         )
-        self.assertEqual(response.status_code, 200, response.data)
-        self.complete_ai_analysis()
-        for sequence in (2, 3):
-            response = client.post(
-                reverse(
-                    "opportunity-submit-approval",
-                    args=[self.opportunity.pk, sequence],
-                ),
-                {},
-                format="json",
-            )
-            self.assertEqual(response.status_code, 200, response.data)
-            response = client.post(
-                reverse(
-                    "opportunity-approve-approval",
-                    args=[self.opportunity.pk, sequence],
-                ),
-                {
-                    "comment": "Approved for CSV state testing.",
-                    "confirm_self_approval": True,
-                },
-                format="json",
-            )
-            self.assertEqual(response.status_code, 200, response.data)
-            if sequence == 2:
-                response = client.post(
-                    reverse(
-                        "opportunity-advance",
-                        args=[self.opportunity.pk],
-                    ),
-                    {"from_stage": sequence},
-                    format="json",
-                )
-                self.assertEqual(response.status_code, 200, response.data)
-
+        self.opportunity.stages.filter(sequence__in=[2, 3, 4, 5]).update(
+            status=StageRecord.Status.COMPLETED,
+            reached_at=timezone.now(),
+            completed_at=timezone.now(),
+        )
+        self.opportunity.stages.filter(sequence=6).update(
+            status=StageRecord.Status.CURRENT,
+            reached_at=timezone.now(),
+        )
+        self.opportunity.current_stage = 6
+        self.opportunity.save(update_fields=["current_stage", "updated_at"])
         self.opportunity.refresh_from_db()
-        self.assertEqual(self.opportunity.current_stage, 3)
+        self.assertEqual(self.opportunity.current_stage, 6)
         snapshot = build_csv_request_snapshot(
             organization=self.organization,
             actor=self.owner,
@@ -421,7 +399,7 @@ class ReportExportCoreTests(TestCase):
         self.assertEqual(snapshot["row_count"], 1)
         self.assertEqual(
             snapshot["rows"][0]["current_stage_approval_state"],
-            "approved",
+            "not_required",
         )
 
     def test_all_six_export_types_generate_private_valid_artifacts(self):
@@ -896,7 +874,7 @@ class ReportExportCoreTests(TestCase):
         )
 
         finance_approval = self.opportunity.approvals.filter(
-            stage_record__sequence=4
+            stage_record__sequence=5
         ).first()
         type(finance_approval)._base_manager.filter(
             pk=finance_approval.pk

@@ -1,18 +1,19 @@
 import { expect, test } from "@playwright/test";
 
 const STAGES = [
-  ["find_land", "Find Land"],
-  ["analyze_with_ai", "Analyze with AI"],
-  ["acquire_land", "Acquire Land"],
-  ["finance_project", "Finance Project"],
-  ["develop_infrastructure", "Develop Infrastructure"],
-  ["build_homes", "Build Homes"],
-  ["sell_or_rent", "Sell or Rent"],
-  ["manage_assets", "Manage Assets"],
-  ["reinvest_profits", "Reinvest Profits"],
+  ["find_land", "Source & Screen Land"],
+  ["analyze_with_ai", "Feasibility & Due Diligence"],
+  ["acquire_land", "Site Control & Acquisition"],
+  ["entitlements_design_approvals", "Entitlements, Design & Approvals"],
+  ["finance_project", "Capital Stack & Financing"],
+  ["develop_infrastructure", "Horizontal Development"],
+  ["build_homes", "Vertical Construction"],
+  ["sell_or_rent", "Sell, Lease, or Operate"],
+  ["reinvest_profits", "Exit, Distribute & Reinvest"],
 ];
 
-const APPROVAL_GATES = new Set([2, 3, 4, 6, 9]);
+const APPROVAL_GATES = new Set([2, 5]);
+const PLANNED_STAGES = new Set([4, 6, 7, 8, 9]);
 const NOW = "2026-07-26T20:00:00Z";
 const LATER = "2026-07-26T21:00:00Z";
 const AI_NOTICE =
@@ -148,6 +149,11 @@ function makeStages(currentStage = 1, options = {}) {
         approvalOverrides[sequence],
       ),
       allowed_actions: [],
+      availability: PLANNED_STAGES.has(sequence) ? "planned" : "available",
+      availability_message: PLANNED_STAGES.has(sequence)
+        ? `${name} is planned and is not yet available in the paid beta.`
+        : "",
+      early_access: false,
       reached_at: workflowStatus === "locked" ? null : NOW,
       completed_at: workflowStatus === "completed" ? LATER : null,
       updated_at: LATER,
@@ -215,6 +221,106 @@ function makeOpportunity(overrides = {}) {
     created_by_email: USERS.owner.email,
     created_at: overrides.created_at ?? NOW,
     updated_at: overrides.updated_at ?? LATER,
+  };
+}
+
+const ACQUISITION_CHECKLIST = [
+  ["title_report", "Title report"],
+  ["survey", "Survey"],
+  ["zoning_verification", "Zoning verification"],
+  ["environmental_review", "Environmental review"],
+  ["utilities", "Utilities"],
+  ["legal_physical_access", "Legal and physical access"],
+  ["appraisal", "Appraisal"],
+  ["financing", "Financing"],
+  ["purchase_agreement_review", "Purchase agreement review"],
+  ["closing_documents", "Closing documents"],
+];
+
+const ACQUISITION_GATES = [
+  ["offer", "Approve offer"],
+  ["purchase_agreement", "Approve executed purchase agreement"],
+  ["closing", "Approve closing"],
+  ["termination", "Terminate acquisition"],
+];
+
+function makeAcquisition(overrides = {}) {
+  const opportunityId = overrides.opportunity_id ?? "opportunity-one";
+  const checklistOverrides = Object.fromEntries(
+    (overrides.checklist ?? []).map((item) => [item.item_type, item]),
+  );
+  const gateOverrides = overrides.gates ?? {};
+  return {
+    id: overrides.id ?? `acquisition-${opportunityId}`,
+    opportunity_id: opportunityId,
+    stage_record_id: overrides.stage_record_id ?? "stage-3",
+    status: overrides.status ?? "evaluating",
+    status_label:
+      overrides.status_label ??
+      String(overrides.status ?? "evaluating")
+        .replaceAll("_", " ")
+        .replace(/\b\w/g, (character) => character.toUpperCase()),
+    initial_offer_amount: overrides.initial_offer_amount ?? null,
+    accepted_purchase_price: overrides.accepted_purchase_price ?? null,
+    earnest_money_deposit: overrides.earnest_money_deposit ?? null,
+    option_extension_fees: overrides.option_extension_fees ?? null,
+    financing_contingency: overrides.financing_contingency ?? false,
+    inspection_contingency: overrides.inspection_contingency ?? false,
+    entitlement_contingency: overrides.entitlement_contingency ?? false,
+    notes: overrides.notes ?? "",
+    special_terms: overrides.special_terms ?? "",
+    loi_date: overrides.loi_date ?? null,
+    contract_execution_date: overrides.contract_execution_date ?? null,
+    earnest_money_due_date: overrides.earnest_money_due_date ?? null,
+    due_diligence_deadline: overrides.due_diligence_deadline ?? null,
+    financing_deadline: overrides.financing_deadline ?? null,
+    entitlement_deadline: overrides.entitlement_deadline ?? null,
+    scheduled_closing_date: overrides.scheduled_closing_date ?? null,
+    actual_closing_date: overrides.actual_closing_date ?? null,
+    internal_owner: MEMBERSHIPS[0],
+    contacts: (overrides.contacts ?? []).map((contact, index) => ({
+      id: contact.id ?? `acquisition-contact-${index + 1}`,
+      role_label: contact.role
+        .replaceAll("_", " ")
+        .replace(/\b\w/g, (character) => character.toUpperCase()),
+      name: "",
+      company: "",
+      email: "",
+      phone: "",
+      notes: "",
+      updated_by_email: USERS.owner.email,
+      created_at: NOW,
+      updated_at: LATER,
+      ...contact,
+    })),
+    checklist: ACQUISITION_CHECKLIST.map(([itemType, label], index) => ({
+      id: `acquisition-checklist-${index + 1}`,
+      item_type: itemType,
+      item_type_label: label,
+      status: "not_started",
+      status_label: "Not started",
+      notes: "",
+      completed_by_email: null,
+      completed_at: null,
+      updated_at: LATER,
+      ...(checklistOverrides[itemType] ?? {}),
+    })),
+    gateApprovals: Object.fromEntries(
+      ACQUISITION_GATES.map(([gate]) => [
+        gate,
+        gateOverrides[gate] ?? null,
+      ]),
+    ),
+    preclosing_finance_policy: {
+      enabled: false,
+      approved_by_email: null,
+      approved_at: null,
+      ...(overrides.preclosing_finance_policy ?? {}),
+    },
+    created_by_email: USERS.owner.email,
+    updated_by_email: USERS.owner.email,
+    created_at: NOW,
+    updated_at: LATER,
   };
 }
 
@@ -335,6 +441,16 @@ function makeFinancialScenario(overrides = {}) {
   };
 }
 
+function preclosingFinanceAllowed(state, opportunity) {
+  const acquisition = state.acquisitions.find(
+    (item) => item.opportunity_id === opportunity.id,
+  );
+  return Boolean(
+    [3, 4].includes(opportunity.current_stage) &&
+      acquisition?.preclosing_finance_policy?.enabled,
+  );
+}
+
 function financialAllowedActions(state, scenario) {
   const opportunity = state.opportunities.find(
     (item) => item.id === scenario.opportunity,
@@ -349,14 +465,17 @@ function financialAllowedActions(state, scenario) {
   if (
     scenario.status === "approved" &&
     scenario.is_selected &&
-    opportunity.current_stage >= 4 &&
+    opportunity.current_stage >= 5 &&
     (opportunity.status === "completed" ||
-      opportunity.current_stage > 4)
+      opportunity.current_stage > 5)
   ) {
     return ["revise"];
   }
   if (opportunity.status !== "active") return [];
-  if (opportunity.current_stage !== 4) {
+  if (
+    opportunity.current_stage !== 5 &&
+    !preclosingFinanceAllowed(state, opportunity)
+  ) {
     return [];
   }
   if (scenario.status === "submitted") {
@@ -369,7 +488,9 @@ function financialAllowedActions(state, scenario) {
     "edit",
     "duplicate",
     ...(scenario.is_selected ? [] : ["select"]),
-    ...(scenario.is_selected ? ["submit"] : []),
+    ...(scenario.is_selected
+      ? [state.role === "owner" ? "approve" : "submit"]
+      : []),
   ];
 }
 
@@ -1191,10 +1312,32 @@ function opportunitySearchPayload(state, url) {
 function allowedActions(state, opportunity, stage) {
   if (
     state.role === "viewer" ||
-    opportunity.status !== "active" ||
-    stage.status !== "current"
+    opportunity.status !== "active"
   ) {
     return [];
+  }
+  if (
+    stage.sequence === 5 &&
+    opportunity.current_stage !== 5 &&
+    preclosingFinanceAllowed(state, opportunity)
+  ) {
+    return ["edit"];
+  }
+  if (stage.status !== "current") return [];
+  if (stage.availability === "planned") return [];
+
+  if (stage.sequence === 3) {
+    const acquisition = state.acquisitions.find(
+      (item) => item.opportunity_id === opportunity.id,
+    );
+    if (!acquisition) return ["edit"];
+    const actions = ["acquired", "terminated"].includes(acquisition.status)
+      ? []
+      : ["edit"];
+    if (acquisition.status === "acquired") {
+      actions.push("advance");
+    }
+    return actions;
   }
 
   if (!stage.requires_approval) return ["edit", "advance"];
@@ -1217,8 +1360,12 @@ function allowedActions(state, opportunity, stage) {
   switch (stage.approval_state) {
     case "editing":
     case "rejected":
+      return ["edit", state.role === "owner" ? "approve" : "submit"];
     case "stale":
-      return ["edit", "submit"];
+      if (stage.approval?.status === "requested") {
+        return state.role === "team_member" ? ["edit", "submit"] : ["edit"];
+      }
+      return ["edit", state.role === "owner" ? "approve" : "submit"];
     case "requested":
       return state.role === "owner" ? ["approve", "reject"] : [];
     case "approved":
@@ -1228,15 +1375,128 @@ function allowedActions(state, opportunity, stage) {
   }
 }
 
+function acquisitionGateState(approval) {
+  if (!approval) return "editing";
+  return approval.stale_at ? "stale" : approval.status;
+}
+
+function serializeAcquisition(state, acquisition) {
+  const opportunity = state.opportunities.find(
+    (item) => item.id === acquisition.opportunity_id,
+  );
+  const stage = opportunity?.stages[2];
+  const mutable =
+    state.role !== "viewer" &&
+    opportunity?.status === "active" &&
+    opportunity?.current_stage === 3 &&
+    stage?.status === "current" &&
+    !["acquired", "terminated"].includes(acquisition.status);
+  const allowedActions = mutable
+    ? ["edit", "update_contacts", "update_checklist"]
+    : [];
+  if (
+    state.role !== "viewer" &&
+    (acquisition.status === "acquired" ||
+      (acquisition.preclosing_finance_policy.enabled &&
+        acquisition.status !== "terminated"))
+  ) {
+    allowedActions.push("advance");
+  }
+  if (state.role === "owner") {
+    allowedActions.push("manage_preclosing_finance_policy");
+  }
+  const stageTasks = state.tasks.filter(
+    (task) =>
+      task.opportunity === acquisition.opportunity_id &&
+      task.stage_record === acquisition.stage_record_id,
+  );
+  const criticalDeadlines = [
+    ["earnest_money_due_date", "Earnest money due"],
+    ["due_diligence_deadline", "Due diligence"],
+    ["financing_deadline", "Financing"],
+    ["entitlement_deadline", "Entitlement"],
+    ["scheduled_closing_date", "Scheduled closing"],
+  ]
+    .filter(([field]) => acquisition[field])
+    .map(([field, label]) => ({
+      field,
+      label,
+      date: acquisition[field],
+      is_overdue:
+        acquisition[field] < "2026-07-29" &&
+        !["acquired", "terminated"].includes(acquisition.status),
+    }));
+  return {
+    ...acquisition,
+    contacts: acquisition.contacts.map((contact) => ({ ...contact })),
+    checklist: acquisition.checklist.map((item) => ({ ...item })),
+    gates: ACQUISITION_GATES.map(([gate, label]) => {
+      const approval = acquisition.gateApprovals[gate];
+      const gateState = acquisitionGateState(approval);
+      let actions = [];
+      if (mutable) {
+        if (["editing", "rejected", "stale"].includes(gateState)) {
+          actions = [state.role === "owner" ? "approve" : "submit"];
+        } else if (gateState === "requested" && state.role === "owner") {
+          actions = ["approve", "reject"];
+        }
+      }
+      return {
+        gate,
+        label,
+        state: gateState,
+        allowed_actions: actions,
+        approval: approval ? { ...approval } : null,
+      };
+    }),
+    connected_records: {
+      documents: state.documents.filter(
+        (document) =>
+          document.opportunity === acquisition.opportunity_id &&
+          document.stage_record === acquisition.stage_record_id &&
+          document.is_current &&
+          !document.is_archived,
+      ).length,
+      tasks: stageTasks.length,
+      open_tasks: stageTasks.filter(
+        (task) => !["completed", "cancelled"].includes(task.status),
+      ).length,
+      comments: state.comments.filter(
+        (comment) =>
+          comment.opportunity === acquisition.opportunity_id ||
+          stageTasks.some((task) => task.id === comment.task),
+      ).length,
+    },
+    critical_deadlines: criticalDeadlines,
+    recent_activity: [
+      {
+        id: `activity-${acquisition.id}`,
+        event_type: "acquisition.created",
+        description: "Site Control & Acquisition workspace created.",
+        actor_email: USERS.owner.email,
+        occurred_at: NOW,
+      },
+    ],
+    allowed_actions: allowedActions,
+  };
+}
+
 function serializeOpportunity(state, opportunity) {
   return {
     ...opportunity,
     parcel: { ...opportunity.parcel },
-    stages: opportunity.stages.map((stage) => ({
-      ...stage,
-      approval: stage.approval ? { ...stage.approval } : null,
-      allowed_actions: allowedActions(state, opportunity, stage),
-    })),
+    stages: opportunity.stages.map((stage) => {
+      const earlyAccess =
+        stage.sequence === 5 &&
+        opportunity.current_stage !== 5 &&
+        preclosingFinanceAllowed(state, opportunity);
+      return {
+        ...stage,
+        approval: stage.approval ? { ...stage.approval } : null,
+        allowed_actions: allowedActions(state, opportunity, stage),
+        early_access: earlyAccess,
+      };
+    }),
   };
 }
 
@@ -1303,6 +1563,9 @@ async function installApiMock(page, options = {}) {
     role,
     opportunities: (options.opportunities ?? []).map((item) =>
       makeOpportunity(item),
+    ),
+    acquisitions: (options.acquisitions ?? []).map((item) =>
+      makeAcquisition(item),
     ),
     financialScenarios: (options.financialScenarios ?? []).map((item) =>
       makeFinancialScenario(item),
@@ -1518,6 +1781,385 @@ async function installApiMock(page, options = {}) {
         serializeOpportunity(state, opportunity),
         201,
       );
+    }
+
+    if (path === "/api/acquisitions/" && method === "GET") {
+      const opportunityId = url.searchParams.get("opportunity");
+      return fulfillJson(
+        route,
+        state.acquisitions
+          .filter(
+            (acquisition) =>
+              !opportunityId ||
+              acquisition.opportunity_id === opportunityId,
+          )
+          .map((acquisition) =>
+            serializeAcquisition(state, acquisition),
+          ),
+      );
+    }
+
+    if (path === "/api/acquisitions/" && method === "POST") {
+      if (state.role === "viewer") {
+        return fulfillJson(
+          route,
+          { detail: "Viewer accounts have read-only access." },
+          403,
+        );
+      }
+      const opportunity = state.opportunities.find(
+        (item) => item.id === body.opportunity,
+      );
+      if (!opportunity || opportunity.current_stage !== 3) {
+        return fulfillJson(
+          route,
+          { detail: "Site Control & Acquisition must be the current stage." },
+          400,
+        );
+      }
+      const existing = state.acquisitions.find(
+        (item) => item.opportunity_id === opportunity.id,
+      );
+      if (existing) {
+        return fulfillJson(
+          route,
+          serializeAcquisition(state, existing),
+        );
+      }
+      const created = makeAcquisition({
+        id: `acquisition-${state.acquisitions.length + 1}`,
+        opportunity_id: opportunity.id,
+        stage_record_id: opportunity.stages[2].id,
+      });
+      state.acquisitions.push(created);
+      return fulfillJson(
+        route,
+        serializeAcquisition(state, created),
+        201,
+      );
+    }
+
+    const acquisitionContactMatch = path.match(
+      /^\/api\/acquisitions\/([^/]+)\/contacts\/([a-z_]+)\/$/,
+    );
+    if (acquisitionContactMatch && method === "PATCH") {
+      const [, acquisitionId, contactRole] = acquisitionContactMatch;
+      const acquisition = state.acquisitions.find(
+        (item) => item.id === acquisitionId,
+      );
+      if (!acquisition) {
+        return fulfillJson(route, { detail: "Not found." }, 404);
+      }
+      if (state.role === "viewer") {
+        return fulfillJson(
+          route,
+          { detail: "Viewer accounts have read-only access." },
+          403,
+        );
+      }
+      let contact = acquisition.contacts.find(
+        (item) => item.role === contactRole,
+      );
+      const created = !contact;
+      if (!contact) {
+        contact = {
+          id: `acquisition-contact-${acquisition.contacts.length + 1}`,
+          role: contactRole,
+          role_label:
+            {
+              listing_broker: "Listing broker",
+              buyer_broker: "Buyer broker",
+              title_escrow: "Title or escrow company",
+            }[contactRole] ??
+            contactRole.replaceAll("_", " ").replace(/\b\w/g, (value) =>
+              value.toUpperCase(),
+            ),
+          name: "",
+          company: "",
+          email: "",
+          phone: "",
+          notes: "",
+          updated_by_email: state.user.email,
+          created_at: NOW,
+          updated_at: LATER,
+        };
+        acquisition.contacts.push(contact);
+      }
+      Object.assign(contact, body, {
+        updated_by_email: state.user.email,
+        updated_at: LATER,
+      });
+      return fulfillJson(
+        route,
+        serializeAcquisition(state, acquisition),
+        created ? 201 : 200,
+      );
+    }
+
+    const acquisitionChecklistMatch = path.match(
+      /^\/api\/acquisitions\/([^/]+)\/checklist\/([a-z_]+)\/$/,
+    );
+    if (acquisitionChecklistMatch && method === "PATCH") {
+      const [, acquisitionId, itemType] = acquisitionChecklistMatch;
+      const acquisition = state.acquisitions.find(
+        (item) => item.id === acquisitionId,
+      );
+      const item = acquisition?.checklist.find(
+        (candidate) => candidate.item_type === itemType,
+      );
+      if (!acquisition || !item) {
+        return fulfillJson(route, { detail: "Not found." }, 404);
+      }
+      if (state.role === "viewer") {
+        return fulfillJson(
+          route,
+          { detail: "Viewer accounts have read-only access." },
+          403,
+        );
+      }
+      item.status = body.status;
+      item.status_label =
+        {
+          not_started: "Not started",
+          in_progress: "In progress",
+          complete: "Complete",
+          waived: "Waived",
+        }[body.status] ?? String(body.status).replaceAll("_", " ");
+      item.notes = body.notes ?? item.notes;
+      if (["complete", "waived"].includes(item.status)) {
+        item.completed_by_email = state.user.email;
+        item.completed_at = LATER;
+      } else {
+        item.completed_by_email = null;
+        item.completed_at = null;
+      }
+      return fulfillJson(
+        route,
+        serializeAcquisition(state, acquisition),
+      );
+    }
+
+    const acquisitionGateMatch = path.match(
+      /^\/api\/acquisitions\/([^/]+)\/gates\/([a-z_]+)\/(submit|approve|reject)\/$/,
+    );
+    if (acquisitionGateMatch && method === "POST") {
+      const [, acquisitionId, gate, gateAction] =
+        acquisitionGateMatch;
+      const acquisition = state.acquisitions.find(
+        (item) => item.id === acquisitionId,
+      );
+      if (!acquisition || !ACQUISITION_GATES.some(([key]) => key === gate)) {
+        return fulfillJson(route, { detail: "Not found." }, 404);
+      }
+      if (state.role === "viewer") {
+        return fulfillJson(
+          route,
+          { detail: "Viewer accounts have read-only access." },
+          403,
+        );
+      }
+      const prior = acquisition.gateApprovals[gate];
+      const directOwnerDecision =
+        gateAction === "approve" &&
+        state.role === "owner" &&
+        (!prior || prior.status !== "requested");
+      if (gateAction === "submit" || directOwnerDecision) {
+        if (gateAction === "submit" && state.role === "owner") {
+          return fulfillJson(
+            route,
+            { detail: "Organization Owners make acquisition decisions directly." },
+            409,
+          );
+        }
+        if (
+          gate === "termination" &&
+          !String(body.comment || "").trim()
+        ) {
+          return fulfillJson(
+            route,
+            { comment: ["A termination reason is required."] },
+            400,
+          );
+        }
+        if (directOwnerDecision && body.confirm_self_approval !== true) {
+          return fulfillJson(
+            route,
+            {
+              confirm_self_approval: [
+                "Confirm that you reviewed the displayed acquisition snapshot.",
+              ],
+            },
+            400,
+          );
+        }
+        acquisition.gateApprovals[gate] = {
+          id: `${acquisition.id}-${gate}-approval`,
+          gate,
+          gate_label:
+            ACQUISITION_GATES.find(([key]) => key === gate)?.[1],
+          attempt: (prior?.attempt ?? 0) + 1,
+          status: directOwnerDecision ? "approved" : "requested",
+          approval_state: directOwnerDecision ? "approved" : "requested",
+          requested_by_email: state.user.email,
+          requested_at: LATER,
+          request_comment: String(body.comment || "").trim(),
+          decided_by_email: directOwnerDecision ? state.user.email : null,
+          decided_at: directOwnerDecision ? LATER : null,
+          comment: directOwnerDecision
+            ? String(body.comment || "").trim()
+            : "",
+          is_self_approval: directOwnerDecision,
+          self_approval_confirmed: directOwnerDecision,
+          direct_owner_decision: directOwnerDecision,
+          material_snapshot: { gate, acquisition_status: acquisition.status },
+          stale_at: null,
+          stale_reason: "",
+        };
+        if (directOwnerDecision && gate === "termination") {
+          acquisition.status = "terminated";
+          acquisition.status_label = "Terminated";
+        }
+      } else {
+        if (!prior || prior.status !== "requested") {
+          return fulfillJson(
+            route,
+            { detail: "There is no pending acquisition decision." },
+            409,
+          );
+        }
+        if (state.role !== "owner") {
+          return fulfillJson(
+            route,
+            { detail: "Only an owner can decide acquisition gates." },
+            403,
+          );
+        }
+        if (
+          gateAction === "approve" &&
+          prior.requested_by_email === state.user.email &&
+          body.confirm_self_approval !== true
+        ) {
+          return fulfillJson(
+            route,
+            {
+              confirm_self_approval: [
+                "Confirm that you are approving your own request.",
+              ],
+            },
+            400,
+          );
+        }
+        if (
+          gateAction === "reject" &&
+          !String(body.comment || "").trim()
+        ) {
+          return fulfillJson(
+            route,
+            { comment: ["A rejection comment is required."] },
+            400,
+          );
+        }
+        prior.status =
+          gateAction === "approve" ? "approved" : "rejected";
+        prior.approval_state = prior.status;
+        prior.decided_by_email = state.user.email;
+        prior.decided_at = LATER;
+        prior.comment = String(body.comment || "").trim();
+        prior.is_self_approval =
+          prior.requested_by_email === state.user.email;
+        prior.self_approval_confirmed =
+          gateAction === "approve" && prior.is_self_approval;
+        if (gateAction === "approve" && gate === "termination") {
+          acquisition.status = "terminated";
+          acquisition.status_label = "Terminated";
+        }
+      }
+      acquisition.updated_at = LATER;
+      return fulfillJson(
+        route,
+        serializeAcquisition(state, acquisition),
+      );
+    }
+
+    const acquisitionPolicyMatch = path.match(
+      /^\/api\/acquisitions\/([^/]+)\/preclosing-finance-policy\/$/,
+    );
+    if (acquisitionPolicyMatch && method === "POST") {
+      const acquisition = state.acquisitions.find(
+        (item) => item.id === acquisitionPolicyMatch[1],
+      );
+      if (!acquisition) {
+        return fulfillJson(route, { detail: "Not found." }, 404);
+      }
+      if (state.role !== "owner") {
+        return fulfillJson(
+          route,
+          { detail: "Only an owner can approve this policy." },
+          403,
+        );
+      }
+      acquisition.preclosing_finance_policy = {
+        enabled: Boolean(body.enabled),
+        approved_by_email: body.enabled ? state.user.email : null,
+        approved_at: body.enabled ? LATER : null,
+      };
+      return fulfillJson(
+        route,
+        serializeAcquisition(state, acquisition),
+      );
+    }
+
+    const acquisitionDetailMatch = path.match(
+      /^\/api\/acquisitions\/([^/]+)\/$/,
+    );
+    if (acquisitionDetailMatch) {
+      const acquisition = state.acquisitions.find(
+        (item) => item.id === acquisitionDetailMatch[1],
+      );
+      if (!acquisition) {
+        return fulfillJson(route, { detail: "Not found." }, 404);
+      }
+      if (method === "GET") {
+        return fulfillJson(
+          route,
+          serializeAcquisition(state, acquisition),
+        );
+      }
+      if (method === "PATCH") {
+        if (state.role === "viewer") {
+          return fulfillJson(
+            route,
+            { detail: "Viewer accounts have read-only access." },
+            403,
+          );
+        }
+        Object.assign(acquisition, body, {
+          status_label: String(body.status ?? acquisition.status)
+            .replaceAll("_", " ")
+            .replace(/\b\w/g, (character) => character.toUpperCase()),
+          updated_by_email: state.user.email,
+          updated_at: LATER,
+        });
+        const materialChanged = Object.keys(body).some(
+          (field) => !["status", "actual_closing_date"].includes(field),
+        );
+        if (materialChanged) {
+          Object.values(acquisition.gateApprovals).forEach((approval) => {
+            if (
+              approval &&
+              ["requested", "approved"].includes(approval.status)
+            ) {
+              approval.stale_at = LATER;
+              approval.stale_reason =
+                "Material acquisition details changed.";
+            }
+          });
+        }
+        return fulfillJson(
+          route,
+          serializeAcquisition(state, acquisition),
+        );
+      }
     }
 
     if (path === "/api/tasks/" && method === "GET") {
@@ -2446,7 +3088,7 @@ async function installApiMock(page, options = {}) {
       ) {
         return fulfillJson(
           route,
-          { detail: "Analyze with AI must be the current stage." },
+          { detail: "Feasibility & Due Diligence must be the current stage." },
           409,
         );
       }
@@ -2611,10 +3253,10 @@ async function installApiMock(page, options = {}) {
       const opportunity = state.opportunities.find(
         (item) => item.id === body.opportunity,
       );
-      if (!opportunity || opportunity.current_stage !== 4) {
+      if (!opportunity || opportunity.current_stage !== 5) {
         return fulfillJson(
           route,
-          { detail: "Finance Project must be the current stage." },
+          { detail: "Capital Stack & Financing must be the current stage." },
           409,
         );
       }
@@ -2700,20 +3342,20 @@ async function installApiMock(page, options = {}) {
       const opportunity = state.opportunities.find(
         (item) => item.id === scenario.opportunity,
       );
-      const financeStage = opportunity?.stages[3];
+      const financeStage = opportunity?.stages[4];
 
       if (action === "duplicate" || action === "revise") {
         const reopensCompletedFinance =
           action === "revise" &&
           (opportunity.status === "completed" ||
-            opportunity.current_stage > 4);
+            opportunity.current_stage > 5);
         if (reopensCompletedFinance) {
-          opportunity.current_stage = 4;
+          opportunity.current_stage = 5;
           opportunity.status = "active";
           opportunity.stages.forEach((stage, index) => {
-            if (index < 3) {
+            if (index < 4) {
               stage.status = "completed";
-            } else if (index === 3) {
+            } else if (index === 4) {
               stage.status = "current";
               stage.completed_at = null;
               stage.approval_state = "stale";
@@ -2723,7 +3365,7 @@ async function installApiMock(page, options = {}) {
                 approval_state: "stale",
                 stale_at: LATER,
                 stale_reason:
-                  "An approved financial scenario was revised after Finance Project was completed.",
+                  "An approved financial scenario was revised after Capital Stack & Financing was completed.",
               };
             } else {
               stage.status = "locked";
@@ -2812,7 +3454,11 @@ async function installApiMock(page, options = {}) {
       }
 
       if (action === "approve") {
+        const directOwnerDecision =
+          state.role === "owner" &&
+          ["draft", "rejected"].includes(scenario.status);
         const selfApproval =
+          directOwnerDecision ||
           scenario.submitted_by_email === state.user.email;
         if (selfApproval && body.confirm_self_approval !== true) {
           return fulfillJson(
@@ -2830,6 +3476,10 @@ async function installApiMock(page, options = {}) {
         scenario.decided_by_email = state.user.email;
         scenario.decided_at = LATER;
         scenario.decision_comment = body.comment ?? "";
+        if (directOwnerDecision) {
+          scenario.submitted_by_email = state.user.email;
+          scenario.submitted_at = LATER;
+        }
         if (financeStage) {
           financeStage.approval_state = "approved";
           financeStage.approval = approvalSummary("approved", {
@@ -2840,6 +3490,13 @@ async function installApiMock(page, options = {}) {
             is_self_approval: selfApproval,
             self_approval_confirmed:
               selfApproval && body.confirm_self_approval === true,
+            direct_owner_decision: directOwnerDecision,
+            material_snapshot: {
+              financial_scenario: {
+                id: scenario.id,
+                calculation_hash: scenario.calculation_hash,
+              },
+            },
           });
         }
       }
@@ -2926,7 +3583,11 @@ async function installApiMock(page, options = {}) {
       }
 
       if (action === "approve") {
+        const directOwnerDecision =
+          state.role === "owner" &&
+          ["editing", "rejected", "stale"].includes(stage.approval_state);
         const selfApproval =
+          directOwnerDecision ||
           stage.approval?.requested_by_email === state.user.email;
         if (selfApproval && body.confirm_self_approval !== true) {
           return fulfillJson(
@@ -2942,8 +3603,12 @@ async function installApiMock(page, options = {}) {
         stage.approval_state = "approved";
         stage.approval = {
           ...stage.approval,
+          id: stage.approval?.id ?? `approval-${sequence}`,
           status: "approved",
           approval_state: "approved",
+          requested_by_email:
+            stage.approval?.requested_by_email ?? state.user.email,
+          requested_at: stage.approval?.requested_at ?? LATER,
           decided_by_email: state.user.email,
           decided_at: LATER,
           comment: body.comment ?? "",
@@ -2951,6 +3616,10 @@ async function installApiMock(page, options = {}) {
           self_approval_confirmed: selfApproval
             ? body.confirm_self_approval === true
             : false,
+          direct_owner_decision: directOwnerDecision,
+          material_snapshot: {
+            stage: { sequence, key: stage.key, data: stage.data },
+          },
         };
       }
 
@@ -3339,13 +4008,13 @@ test("organization dashboard renders server totals, workflow groups, queues, and
         {
           sequence: 2,
           key: "analyze_with_ai",
-          name: "Analyze with AI",
+          name: "Feasibility & Due Diligence",
           count: 1,
         },
         {
           sequence: 6,
           key: "build_homes",
-          name: "Build Homes",
+          name: "Vertical Construction",
           count: 1,
         },
       ],
@@ -3358,7 +4027,7 @@ test("organization dashboard renders server totals, workflow groups, queues, and
           id: "dashboard-approval",
           opportunity_id: "dashboard-one",
           opportunity_name: "Central Avenue",
-          stage_name: "Analyze with AI",
+          stage_name: "Feasibility & Due Diligence",
           requested_by_email: USERS.team_member.email,
           requested_at: NOW,
         },
@@ -3927,7 +4596,9 @@ test("owner onboarding and ungated stage one retain direct advancement", async (
   await page.getByLabel("Asking price").fill("420000");
   await page.getByRole("button", { name: "Create opportunity" }).click();
 
-  await expect(page.locator(".topbar-title")).toHaveText("Find Land");
+  await expect(page.locator(".topbar-title")).toHaveText(
+    "Source & Screen Land",
+  );
   await expect(page.getByTestId("approval-panel")).toHaveCount(0);
   await page.getByRole("button", { name: "Edit parcel" }).first().click();
   await page.getByLabel("Asking price").fill("425000");
@@ -3935,12 +4606,14 @@ test("owner onboarding and ungated stage one retain direct advancement", async (
   await expect(page.getByText("$425,000")).toBeVisible();
 
   await page
-    .getByRole("button", { name: "Continue to Analyze with AI" })
+    .getByRole("button", { name: "Continue to Feasibility & Due Diligence" })
     .click();
-  await expect(page.locator(".topbar-title")).toHaveText("Analyze with AI");
+  await expect(page.locator(".topbar-title")).toHaveText(
+    "Feasibility & Due Diligence",
+  );
   await expect(page.getByTestId("approval-status")).toHaveText("Editing");
   await expect(
-    page.getByRole("button", { name: /3\. Acquire Land/ }),
+    page.getByRole("button", { name: /3\. Site Control & Acquisition/ }),
   ).toBeDisabled();
   expect(advanceCalls(state)).toHaveLength(1);
   expect(approvalCalls(state, "submit")).toHaveLength(0);
@@ -3948,12 +4621,12 @@ test("owner onboarding and ungated stage one retain direct advancement", async (
   const requiredSequences = state.opportunities[0].stages
     .filter((stage) => stage.requires_approval)
     .map((stage) => stage.sequence);
-  expect(requiredSequences).toEqual([2, 3, 4, 6, 9]);
+  expect(requiredSequences).toEqual([2, 5]);
   await expectNoBrokenValues(page);
   expect(browserErrors).toEqual([]);
 });
 
-test("owner self-submits, explicitly confirms approval, then advances separately", async ({
+test("owner directly confirms a material decision, then advances separately", async ({
   page,
 }) => {
   const state = await installApiMock(page, {
@@ -3966,38 +4639,15 @@ test("owner self-submits, explicitly confirms approval, then advances separately
   });
   await openOnlyOpportunity(page);
 
-  await page
-    .getByRole("button", {
-      name: "Submit Analyze with AI for approval",
-    })
-    .click();
-  await expect(page.getByTestId("approval-status")).toHaveText(
-    "Approval requested",
-  );
-  await expect(
-    page.getByRole("button", { name: /^2\. Analyze with AI/ }),
-  ).toHaveAccessibleName(
-    "2. Analyze with AI, review status Approval requested",
-  );
-  await expectStageAccess(page, 2);
-  await expect(
-    page.getByRole("button", { name: /3\. Acquire Land/ }),
-  ).toBeDisabled();
-  expect(advanceCalls(state)).toHaveLength(0);
-
-  await reloadOnlyOpportunity(page);
-  await expect(page.getByTestId("approval-status")).toHaveText(
-    "Approval requested",
-  );
   const approveTrigger = page.getByRole("button", {
-    name: "Approve Analyze with AI",
+    name: "Approve Feasibility & Due Diligence",
   });
   await expect(approveTrigger).toHaveAccessibleName(
-    "Approve Analyze with AI",
+    "Approve Feasibility & Due Diligence",
   );
   await approveTrigger.click();
   const dialog = page.getByRole("dialog", {
-    name: "Approve Analyze with AI",
+    name: "Approve Feasibility & Due Diligence",
   });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByLabel(/decision comment/i)).toBeFocused();
@@ -4005,7 +4655,7 @@ test("owner self-submits, explicitly confirms approval, then advances separately
   await expect(confirm).toBeDisabled();
   await dialog
     .getByRole("checkbox", {
-      name: "I understand I am approving my own submission.",
+      name: "I reviewed this snapshot and authorize this decision.",
     })
     .check();
   await dialog
@@ -4021,7 +4671,7 @@ test("owner self-submits, explicitly confirms approval, then advances separately
   await expect(page.getByText("Reviewed current feasibility inputs.")).toBeVisible();
   await expectStageAccess(page, 2);
   await expect(
-    page.getByRole("button", { name: /3\. Acquire Land/ }),
+    page.getByRole("button", { name: /3\. Site Control & Acquisition/ }),
   ).toBeDisabled();
   expect(advanceCalls(state)).toHaveLength(0);
   expect(approvalCalls(state, "approve")[0].body).toMatchObject({
@@ -4031,71 +4681,101 @@ test("owner self-submits, explicitly confirms approval, then advances separately
 
   await page
     .getByRole("button", {
-      name: "Save approved analysis and continue to Acquire Land",
+      name: "Continue to Site Control & Acquisition",
     })
     .click();
-  await expect(page.locator(".topbar-title")).toHaveText("Acquire Land");
+  await expect(page.locator(".topbar-title")).toHaveText(
+    "Site Control & Acquisition",
+  );
   expect(advanceCalls(state)).toHaveLength(1);
   expect(advanceCalls(state)[0].body.from_stage).toBe(2);
   await reloadOnlyOpportunity(page);
-  await expect(page.locator(".topbar-title")).toHaveText("Acquire Land");
+  await expect(page.locator(".topbar-title")).toHaveText(
+    "Site Control & Acquisition",
+  );
   await expectStageAccess(page, 3);
 });
 
-test("team member submits but never receives decision or bypass controls", async ({
+test("team member creates the acquisition workspace, edits an offer, and requests owner review", async ({
   page,
 }) => {
   const state = await installApiMock(page, {
     role: "team_member",
-    opportunities: [
-      { current_stage: 3, approval_states: { 3: "editing" } },
-    ],
+    opportunities: [{ current_stage: 3 }],
   });
   await openOnlyOpportunity(page);
-  await expect(page.getByText("Team Member", { exact: true })).toBeVisible();
 
-  await page
-    .getByRole("button", {
-      name: "Submit Acquire Land for approval",
-    })
-    .click();
-  await expect(page.getByTestId("approval-status")).toHaveText(
-    "Approval requested",
-  );
   await expect(
-    page.getByText(
-      "This stage is waiting for an Organization Owner to review it.",
-    ),
+    page.getByRole("heading", { name: "Acquisition command center" }),
   ).toBeVisible();
+  await page.getByLabel("ACQUISITION STATUS").selectOption("loi_drafted");
+  await page.getByLabel("INITIAL OFFER AMOUNT").fill("1375000");
+  await page.getByLabel("Financing contingency").check();
+  await page.getByRole("button", { name: "Save acquisition" }).click();
+
+  const offerGate = page.locator(".acquisition-gate").filter({
+    has: page.getByRole("heading", { name: "Approve offer" }),
+  });
+  await offerGate
+    .getByRole("button", { name: "Request decision" })
+    .click();
+  const dialog = page.getByRole("dialog", {
+    name: "Request: Approve offer",
+  });
+  await dialog
+    .getByLabel("DECISION NOTE (OPTIONAL)")
+    .fill("Offer follows the approved acquisition range.");
+  await dialog
+    .getByRole("button", { name: "Submit for owner decision" })
+    .click();
+
+  await expect(offerGate.getByText("Approval requested")).toBeVisible();
   await expect(
-    page.getByRole("button", { name: "Approve Acquire Land" }),
+    offerGate.getByRole("button", { name: "Approve" }),
   ).toHaveCount(0);
   await expect(
-    page.getByRole("button", { name: "Reject Acquire Land" }),
+    page.getByRole("button", {
+      name: "Continue to Entitlements, Design & Approvals",
+    }),
   ).toHaveCount(0);
-  await expect(
-    page.getByRole("button", { name: /Save progress and continue/ }),
-  ).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Edit parcel" })).toHaveCount(
-    0,
-  );
-  expect(approvalCalls(state, "submit")).toHaveLength(1);
-  expect(approvalCalls(state, "approve")).toHaveLength(0);
-  expect(approvalCalls(state, "reject")).toHaveLength(0);
-  expect(advanceCalls(state)).toHaveLength(0);
+  expect(
+    state.calls.filter((call) =>
+      call.path.endsWith("/gates/offer/submit/"),
+    ),
+  ).toHaveLength(1);
+  expect(
+    state.calls.find((call) => call.path === "/api/acquisitions/")?.method,
+  ).toBe("GET");
+  expect(
+    state.calls.filter(
+      (call) =>
+        call.path === "/api/acquisitions/" && call.method === "POST",
+    ),
+  ).toHaveLength(1);
 });
 
-test("viewer sees requested approval but remains read-only", async ({
+test("viewer can inspect a requested acquisition gate but every Stage 3 control is read-only", async ({
   page,
 }) => {
   const state = await installApiMock(page, {
     role: "viewer",
-    opportunities: [
+    opportunities: [{ current_stage: 3 }],
+    acquisitions: [
       {
-        current_stage: 3,
-        approval_states: { 3: "requested" },
-        approval_overrides: {
-          3: { requested_by_email: USERS.team_member.email },
+        opportunity_id: "opportunity-one",
+        initial_offer_amount: "1375000.00",
+        gates: {
+          offer: {
+            id: "offer-review",
+            gate: "offer",
+            attempt: 1,
+            status: "requested",
+            approval_state: "requested",
+            requested_by_email: USERS.team_member.email,
+            requested_at: NOW,
+            request_comment: "Ready for owner review.",
+            comment: "",
+          },
         },
       },
     ],
@@ -4103,86 +4783,116 @@ test("viewer sees requested approval but remains read-only", async ({
   await openOnlyOpportunity(page);
 
   await expect(page.getByText("READ-ONLY VIEWER")).toBeVisible();
-  await expect(page.getByTestId("approval-status")).toHaveText(
-    "Approval requested",
-  );
-  await expect(page.getByRole("button", { name: "Edit parcel" })).toHaveCount(
-    0,
-  );
   await expect(
-    page.getByRole("button", { name: /Submit .* for approval/ }),
+    page.getByRole("heading", { name: "Acquisition command center" }),
+  ).toBeVisible();
+  await expect(page.getByLabel("INITIAL OFFER AMOUNT")).toBeDisabled();
+  const offerGate = page.locator(".acquisition-gate").filter({
+    has: page.getByRole("heading", { name: "Approve offer" }),
+  });
+  await expect(offerGate.getByText("Approval requested")).toBeVisible();
+  await expect(
+    offerGate.getByRole("button", { name: /Request|Approve|Return/ }),
   ).toHaveCount(0);
   await expect(
-    page.getByRole("button", { name: /^(Approve|Reject) / }),
+    page.getByRole("button", { name: "Save acquisition" }),
   ).toHaveCount(0);
-  await page.getByRole("button", { name: /1\. Find Land/ }).click();
-  await expect(page.locator(".topbar-title")).toHaveText("Find Land");
-  await expect(
-    page.getByRole("button", { name: /4\. Finance Project/ }),
-  ).toBeDisabled();
   expect(state.calls.filter((call) => call.method !== "GET")).toHaveLength(0);
 });
 
-test("owner rejection requires a comment, never advances, and can be resubmitted", async ({
+test("owner tracks deadlines and contacts, approves an offer, and explicitly unlocks pre-closing finance", async ({
   page,
 }) => {
   const state = await installApiMock(page, {
-    opportunities: [
+    opportunities: [{ current_stage: 3 }],
+    acquisitions: [
       {
-        current_stage: 3,
-        approval_states: { 3: "requested" },
-        approval_overrides: {
-          3: { requested_by_email: USERS.team_member.email },
-        },
+        opportunity_id: "opportunity-one",
+        status: "loi_drafted",
+        initial_offer_amount: "1375000.00",
+        due_diligence_deadline: "2026-07-20",
+      },
+    ],
+    documents: [
+      {
+        id: "acquisition-document",
+        opportunity: "opportunity-one",
+        stage_record: "stage-3",
+        original_filename: "title-report.pdf",
+      },
+    ],
+    tasks: [
+      {
+        id: "acquisition-task",
+        opportunity: "opportunity-one",
+        stage_record: "stage-3",
+        title: "Resolve title exception",
+      },
+    ],
+    comments: [
+      {
+        id: "acquisition-comment",
+        task: "acquisition-task",
+        body: "Counsel is reviewing.",
       },
     ],
   });
   await openOnlyOpportunity(page);
 
-  await page
-    .getByRole("button", { name: "Reject Acquire Land" })
-    .click();
-  const dialog = page.getByRole("dialog", {
-    name: "Reject Acquire Land",
+  await expect(page.getByText("Acquisition deadline overdue")).toBeVisible();
+  await expect(page.getByText("Stage 3 acquisition documents")).toBeVisible();
+  await expect(page.getByText("Open acquisition tasks")).toBeVisible();
+  const seller = page.locator(".acquisition-contact-card").filter({
+    has: page.getByRole("heading", { name: "Seller" }),
   });
-  const confirm = dialog.getByRole("button", { name: "Confirm rejection" });
-  await expect(confirm).toBeDisabled();
-  await dialog
-    .getByLabel("Rejection comment")
-    .fill("Attach the updated lender term comparison.");
-  await expect(confirm).toBeEnabled();
-  await confirm.click();
+  await seller.getByLabel("CONTACT NAME").fill("Jordan Seller");
+  await seller.getByLabel("COMPANY").fill("Canyon Holdings");
+  await seller.getByRole("button", { name: "Save seller" }).click();
+  await expect
+    .poll(
+      () =>
+        state.acquisitions[0].contacts.find(
+          (contact) => contact.role === "seller",
+        )?.company,
+    )
+    .toBe("Canyon Holdings");
 
-  await expect(page.getByTestId("approval-status")).toHaveText(
-    "Changes requested",
-  );
-  await expect(
-    page.getByText("Attach the updated lender term comparison."),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: /4\. Finance Project/ }),
-  ).toBeDisabled();
-  expect(advanceCalls(state)).toHaveLength(0);
+  await page
+    .getByRole("combobox", { name: "Title report status" })
+    .selectOption("complete");
+  await expect(page.getByText(`Complete by ${USERS.owner.email}`)).toBeVisible();
 
-  await reloadOnlyOpportunity(page);
-  await expect(page.getByTestId("approval-status")).toHaveText(
-    "Changes requested",
-  );
+  const offerGate = page.locator(".acquisition-gate").filter({
+    has: page.getByRole("heading", { name: "Approve offer" }),
+  });
+  await offerGate.getByRole("button", { name: "Approve" }).click();
+  const approvalDialog = page.getByRole("dialog", {
+    name: "Approve: Approve offer",
+  });
+  await approvalDialog.getByRole("checkbox").check();
+  await approvalDialog
+    .getByRole("button", { name: "Record approval" })
+    .click();
+  await expect(offerGate.getByText("Approved", { exact: true })).toBeVisible();
+
   await expect(
-    page.getByText("Attach the updated lender term comparison."),
-  ).toBeVisible();
+    page.getByRole("button", {
+      name: "Continue to Entitlements, Design & Approvals",
+    }),
+  ).toHaveCount(0);
   await page
     .getByRole("button", {
-      name: "Resubmit Acquire Land for approval",
+      name: "Allow early financing work",
     })
     .click();
-  await expect(page.getByTestId("approval-status")).toHaveText(
-    "Approval requested",
+  const financeNavigation = page.getByRole("button", {
+    name: /^5\. Capital Stack & Financing/,
+  });
+  await expect(financeNavigation).toBeEnabled();
+  await financeNavigation.click();
+  await expect(page.locator(".topbar-title")).toHaveText(
+    "Capital Stack & Financing",
   );
-  expect(approvalCalls(state, "reject")[0].body.comment).toBe(
-    "Attach the updated lender term comparison.",
-  );
-  expect(approvalCalls(state, "submit")).toHaveLength(1);
   expect(advanceCalls(state)).toHaveLength(0);
 });
 
@@ -4192,23 +4902,24 @@ test("material edit after approval makes the stage stale and removes advance", a
   const state = await installApiMock(page, {
     opportunities: [
       {
-        current_stage: 6,
-        approval_states: { 6: "approved" },
+        current_stage: 2,
+        approval_states: { 2: "approved" },
         approval_overrides: {
-          6: {
+          2: {
             requested_by_email: USERS.team_member.email,
             decided_by_email: USERS.owner.email,
           },
         },
       },
     ],
+    aiAnalyses: [{ id: "approved-analysis", is_selected: true }],
   });
   await openOnlyOpportunity(page);
 
   await expect(page.getByTestId("approval-status")).toHaveText("Approved");
   await expect(
     page.getByRole("button", {
-      name: "Save progress and continue to Sell or Rent",
+      name: "Continue to Site Control & Acquisition",
     }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Edit parcel" }).click();
@@ -4223,7 +4934,7 @@ test("material edit after approval makes the stage stale and removes advance", a
   ).toBeVisible();
   await expect(
     page.getByRole("button", {
-      name: "Save progress and continue to Sell or Rent",
+      name: "Continue to Site Control & Acquisition",
     }),
   ).toHaveCount(0);
   expect(advanceCalls(state)).toHaveLength(0);
@@ -4232,15 +4943,12 @@ test("material edit after approval makes the stage stale and removes advance", a
   await expect(page.getByTestId("approval-status")).toHaveText(
     "Submission stale",
   );
-  await page
-    .getByRole("button", {
-      name: "Resubmit Build Homes for approval",
-    })
-    .click();
-  await expect(page.getByTestId("approval-status")).toHaveText(
-    "Approval requested",
-  );
-  expect(approvalCalls(state, "submit")).toHaveLength(1);
+  await expect(
+    page.getByRole("button", {
+      name: "Approve Feasibility & Due Diligence",
+    }),
+  ).toBeVisible();
+  expect(approvalCalls(state, "submit")).toHaveLength(0);
   expect(advanceCalls(state)).toHaveLength(0);
 });
 
@@ -4264,11 +4972,11 @@ test("stale decision conflicts close the dialog and refresh the current state", 
   await openOnlyOpportunity(page);
 
   const approveTrigger = page.getByRole("button", {
-    name: "Approve Analyze with AI",
+    name: "Approve Feasibility & Due Diligence",
   });
   await approveTrigger.click();
   const dialog = page.getByRole("dialog", {
-    name: "Approve Analyze with AI",
+    name: "Approve Feasibility & Due Diligence",
   });
   await expect(dialog).toBeVisible();
   await expect(page.locator(".workspace")).toHaveAttribute("inert", "");
@@ -4322,87 +5030,52 @@ test("stale decision conflicts close the dialog and refresh the current state", 
     page.getByText("Parcel data changed in another session."),
   ).toBeVisible();
   await expect(
-    page.getByRole("button", {
-      name: "Resubmit Analyze with AI for approval",
-    }),
-  ).toBeVisible();
+    page.getByRole("button", { name: /Approve Feasibility/ }),
+  ).toHaveCount(0);
   await expect(
     page.getByText("Material data changed. Submit a new approval request."),
   ).toBeVisible();
 });
 
-test("ungated stage five advances directly without an approval request", async ({
+test("unfinished lifecycle stages are honest planned workspaces with no advancement", async ({
   page,
 }) => {
   const state = await installApiMock(page, {
-    opportunities: [{ current_stage: 5 }],
+    opportunities: [{ current_stage: 4 }],
   });
   await openOnlyOpportunity(page);
 
   await expect(page.locator(".topbar-title")).toHaveText(
-    "Develop Infrastructure",
+    "Entitlements, Design & Approvals",
   );
   await expect(page.getByTestId("approval-panel")).toHaveCount(0);
+  await expect(page.getByText(/PLANNED.*NOT YET AVAILABLE/)).toBeVisible();
   await expect(
-    page.getByText("This ungated stage retains direct, explicit advancement."),
+    page.getByText(
+      /Completing this empty screen cannot unlock Capital Stack & Financing/,
+    ),
   ).toBeVisible();
-  await page
-    .getByRole("button", {
-      name: "Save progress and continue to Build Homes",
-    })
-    .click();
-  await expect(page.locator(".topbar-title")).toHaveText("Build Homes");
-  await expect(page.getByTestId("approval-status")).toHaveText("Editing");
-  expect(advanceCalls(state)).toHaveLength(1);
+  expect(advanceCalls(state)).toHaveLength(0);
   expect(approvalCalls(state, "submit")).toHaveLength(0);
 });
 
-test("stage nine requires approval before separate workflow completion", async ({
+test("stage nine remains planned and cannot falsely complete the workflow", async ({
   page,
 }) => {
   const state = await installApiMock(page, {
     opportunities: [
-      { current_stage: 9, approval_states: { 9: "editing" } },
+      { current_stage: 9 },
     ],
   });
   await openOnlyOpportunity(page);
 
+  await expect(page.getByTestId("planned-stage")).toBeVisible();
   await expect(
-    page.getByRole("button", { name: "Complete the nine-stage workflow" }),
-  ).toHaveCount(0);
-  await page
-    .getByRole("button", {
-      name: "Submit Reinvest Profits for approval",
-    })
-    .click();
-  await page
-    .getByRole("button", { name: "Approve Reinvest Profits" })
-    .click();
-  const dialog = page.getByRole("dialog", {
-    name: "Approve Reinvest Profits",
-  });
-  await dialog
-    .getByRole("checkbox", {
-      name: "I understand I am approving my own submission.",
-    })
-    .check();
-  await dialog.getByRole("button", { name: "Confirm approval" }).click();
-
-  await expect(page.getByTestId("approval-status")).toHaveText("Approved");
-  await expect(
-    page.getByRole("button", { name: "Complete the nine-stage workflow" }),
+    page.getByRole("heading", { name: "Exit, Distribute & Reinvest" }),
   ).toBeVisible();
+  await expect(page.getByTestId("approval-panel")).toHaveCount(0);
   expect(state.opportunities[0].status).toBe("active");
   expect(advanceCalls(state)).toHaveLength(0);
-
-  await page
-    .getByRole("button", { name: "Complete the nine-stage workflow" })
-    .click();
-  await expect(
-    page.getByText("All nine workflow stages are reached"),
-  ).toBeVisible();
-  expect(state.opportunities[0].status).toBe("completed");
-  expect(advanceCalls(state)[0].body.from_stage).toBe(9);
 });
 
 test("AI analysis starts, polls persisted states, and renders every validated result field", async ({
@@ -4452,7 +5125,7 @@ test("AI analysis starts, polls persisted states, and renders every validated re
   await expect(page.getByTestId("ai-analysis-stage")).toBeVisible();
   await expect(
     page.getByRole("button", {
-      name: "Submit Analyze with AI for approval",
+      name: "Submit Feasibility & Due Diligence for approval",
     }),
   ).toHaveCount(0);
   await page.getByRole("button", { name: "Start AI analysis" }).click();
@@ -4502,7 +5175,7 @@ test("AI analysis starts, polls persisted states, and renders every validated re
   await expect(usage).toContainText("$9.9439 remaining");
   await expect(
     page.getByRole("button", {
-      name: "Submit Analyze with AI for approval",
+      name: "Submit Feasibility & Due Diligence for approval",
     }),
   ).toBeVisible();
 
@@ -4641,7 +5314,7 @@ test("changed parcel inputs keep the selected analysis historical and block appr
   ).toHaveCount(0);
   await expect(
     page.getByRole("button", {
-      name: "Submit Analyze with AI for approval",
+      name: "Submit Feasibility & Due Diligence for approval",
     }),
   ).toHaveCount(0);
   expect(browserErrors).toEqual([]);
@@ -4670,10 +5343,10 @@ test("Team Members can start and cancel AI work but cannot approve it", async ({
     page.getByLabel("Latest AI analysis version 1"),
   ).toContainText("Cancelled");
   await expect(
-    page.getByRole("button", { name: "Approve Analyze with AI" }),
+    page.getByRole("button", { name: "Approve Feasibility & Due Diligence" }),
   ).toHaveCount(0);
   await expect(
-    page.getByRole("button", { name: "Reject Analyze with AI" }),
+    page.getByRole("button", { name: "Reject Feasibility & Due Diligence" }),
   ).toHaveCount(0);
   expect(aiCalls(state, "cancel")).toHaveLength(1);
 });
@@ -4817,7 +5490,7 @@ test("AI analysis controls and structured results fit mobile and tablet layouts"
   ).toBeVisible();
   await expect(
     page.getByRole("button", {
-      name: "Submit Analyze with AI for approval",
+      name: "Submit Feasibility & Due Diligence for approval",
     }),
   ).toBeVisible();
   let dimensions = await page.evaluate(() => ({
@@ -5207,7 +5880,7 @@ test("rent scenario starts blank and displays only server-calculated results", a
   const browserErrors = watchBrowserErrors(page);
   const state = await installApiMock(page, {
     opportunities: [
-      { current_stage: 4, approval_states: { 4: "editing" } },
+      { current_stage: 5, approval_states: { 5: "editing" } },
     ],
   });
   await openOnlyOpportunity(page);
@@ -5371,7 +6044,7 @@ test("for-sale scenario collects only applicable assumptions and renders server 
 }) => {
   const state = await installApiMock(page, {
     opportunities: [
-      { current_stage: 4, approval_states: { 4: "editing" } },
+      { current_stage: 5, approval_states: { 5: "editing" } },
     ],
   });
   await openOnlyOpportunity(page);
@@ -5419,7 +6092,7 @@ test("rent and for-sale scenarios retain distinct projected selected and approve
   const browserErrors = watchBrowserErrors(page);
   const state = await installApiMock(page, {
     opportunities: [
-      { current_stage: 4, approval_states: { 4: "approved" } },
+      { current_stage: 5, approval_states: { 5: "approved" } },
     ],
     financialScenarios: [
       { id: "rent-projection", strategy: "rent", status: "draft" },
@@ -5478,14 +6151,14 @@ test("rent and for-sale scenarios retain distinct projected selected and approve
   ).toContainText("$6,650,000.00");
   await page
     .getByRole("button", {
-      name: "Save progress and continue to Develop Infrastructure",
+      name: "Continue to Horizontal Development",
     })
     .click();
   await expect(page.locator(".topbar-title")).toHaveText(
-    "Develop Infrastructure",
+    "Horizontal Development",
   );
   expect(advanceCalls(state)).toHaveLength(1);
-  expect(advanceCalls(state)[0].body.from_stage).toBe(4);
+  expect(advanceCalls(state)[0].body.from_stage).toBe(5);
   await expectNoBrokenValues(page);
   expect(browserErrors).toEqual([]);
 });
@@ -5495,7 +6168,7 @@ test("selecting a zero-debt projection stales finance approval and renders DSCR 
 }) => {
   const state = await installApiMock(page, {
     opportunities: [
-      { current_stage: 4, approval_states: { 4: "approved" } },
+      { current_stage: 5, approval_states: { 5: "approved" } },
     ],
     financialScenarios: [
       {
@@ -5523,7 +6196,7 @@ test("selecting a zero-debt projection stales finance approval and renders DSCR 
 
   await expect(
     page.getByRole("button", {
-      name: "Save progress and continue to Develop Infrastructure",
+      name: "Continue to Horizontal Development",
     }),
   ).toBeVisible();
   const zeroDebtCard = page.getByTestId("scenario-zero-debt-rent");
@@ -5538,26 +6211,26 @@ test("selecting a zero-debt projection stales finance approval and renders DSCR 
     zeroDebtCard.locator(".scenario-badge", { hasText: "SELECTED" }),
   ).toBeVisible();
   await expect(
-    page.getByRole("region", { name: "Finance Project approval gate" }),
+    page.getByRole("region", { name: "Capital Stack & Financing approval gate" }),
   ).toContainText("Submission stale");
   await expect(
     page.getByRole("button", {
-      name: "Save progress and continue to Develop Infrastructure",
+      name: "Continue to Horizontal Development",
     }),
   ).toHaveCount(0);
   await expect(
-    page.getByRole("button", { name: /5\. Develop Infrastructure/ }),
+    page.getByRole("button", { name: /6\. Horizontal Development/ }),
   ).toBeDisabled();
   expect(advanceCalls(state)).toHaveLength(0);
   await expectNoBrokenValues(page);
 });
 
-test("owner rejects resubmits self-approves and revises without editing an approved scenario", async ({
+test("owner rejects then directly approves and revises without editing an approved scenario", async ({
   page,
 }) => {
   const state = await installApiMock(page, {
     opportunities: [
-      { current_stage: 4, approval_states: { 4: "requested" } },
+      { current_stage: 5, approval_states: { 5: "requested" } },
     ],
     financialScenarios: [
       {
@@ -5595,13 +6268,6 @@ test("owner rejects resubmits self-approves and revises without editing an appro
   ).toBeVisible();
   await card
     .getByRole("button", {
-      name: "Submit Rental base case for approval",
-    })
-    .click();
-  await expect(card.getByText("Submitted for approval")).toBeVisible();
-
-  await card
-    .getByRole("button", {
       name: "Approve Rental base case scenario",
     })
     .click();
@@ -5614,7 +6280,7 @@ test("owner rejects resubmits self-approves and revises without editing an appro
   await expect(approveConfirm).toBeDisabled();
   await dialog
     .getByRole("checkbox", {
-      name: "I understand I am approving my own submission.",
+      name: "I reviewed this snapshot and authorize this decision.",
     })
     .check();
   await dialog
@@ -5625,7 +6291,7 @@ test("owner rejects resubmits self-approves and revises without editing an appro
   await expect(card.getByText("Approved", { exact: true })).toBeVisible();
   await expect(
     page.getByRole("button", {
-      name: "Save progress and continue to Develop Infrastructure",
+      name: "Continue to Horizontal Development",
     }),
   ).toBeVisible();
   await expect(
@@ -5642,7 +6308,7 @@ test("owner rejects resubmits self-approves and revises without editing an appro
   await expect(page.getByText("Version 2")).toBeVisible();
 
   expect(financialCalls(state, "reject")).toHaveLength(1);
-  expect(financialCalls(state, "submit")).toHaveLength(1);
+  expect(financialCalls(state, "submit")).toHaveLength(0);
   expect(financialCalls(state, "approve")[0].body).toMatchObject({
     comment: "Approved as the selected finance case.",
     confirm_self_approval: true,
@@ -5653,15 +6319,15 @@ test("owner rejects resubmits self-approves and revises without editing an appro
   ).toHaveLength(0);
 });
 
-test("revising an approved scenario after Finance completion reopens Stage 4 and relocks downstream stages", async ({
+test("revising an approved scenario after financing completion reopens Stage 5 and relocks downstream stages", async ({
   page,
 }) => {
   const browserErrors = watchBrowserErrors(page);
   const state = await installApiMock(page, {
     opportunities: [
       {
-        current_stage: 7,
-        approval_states: { 4: "approved", 6: "approved" },
+        current_stage: 8,
+        approval_states: { 5: "approved" },
       },
     ],
     financialScenarios: [
@@ -5676,11 +6342,15 @@ test("revising an approved scenario after Finance completion reopens Stage 4 and
   });
   await openOnlyOpportunity(page);
 
-  await expect(page.locator(".topbar-title")).toHaveText("Sell or Rent");
-  await page.getByRole("button", { name: /^4\. Finance Project/ }).click();
+  await expect(page.locator(".topbar-title")).toHaveText(
+    "Sell, Lease, or Operate",
+  );
+  await page
+    .getByRole("button", { name: /^5\. Capital Stack & Financing/ })
+    .click();
   await expect(
     page.getByText(
-      "Revising an approved scenario reopens Finance Project, marks the prior finance approval stale, and relocks Stages 5–9 until a new scenario is selected and approved.",
+      "Revising an approved scenario reopens Capital Stack & Financing, marks the prior finance approval stale, and relocks Stages 6–9 until a new scenario is selected and approved.",
     ),
   ).toBeVisible();
 
@@ -5692,12 +6362,12 @@ test("revising an approved scenario after Finance completion reopens Stage 4 and
   await expect(
     page.getByRole("heading", { name: "Edit Rental base case" }),
   ).toBeVisible();
-  expect(state.opportunities[0].current_stage).toBe(4);
-  expect(state.opportunities[0].stages[3]).toMatchObject({
+  expect(state.opportunities[0].current_stage).toBe(5);
+  expect(state.opportunities[0].stages[4]).toMatchObject({
     status: "current",
     approval_state: "stale",
   });
-  for (const stage of state.opportunities[0].stages.slice(4)) {
+  for (const stage of state.opportunities[0].stages.slice(5)) {
     expect(stage.status).toBe("locked");
   }
   expect(state.financialScenarios[0]).toMatchObject({
@@ -5712,7 +6382,7 @@ test("revising an approved scenario after Finance completion reopens Stage 4 and
     is_selected: false,
   });
   await expect(
-    page.getByRole("button", { name: /^5\. Develop Infrastructure/ }),
+    page.getByRole("button", { name: /^6\. Horizontal Development/ }),
   ).toBeDisabled();
 
   await page.getByLabel("Land cost").fill("525000.00");
@@ -5726,21 +6396,16 @@ test("revising an approved scenario after Finance completion reopens Stage 4 and
     page.locator(".scenario-badge.selected-badge"),
   ).toHaveCount(0);
   await expect(
-    page.getByRole("region", { name: "Finance Project approval gate" }),
+    page.getByRole("region", { name: "Capital Stack & Financing approval gate" }),
   ).toContainText("Submission stale");
   await expect(
     page.getByRole("button", {
-      name: "Save progress and continue to Develop Infrastructure",
+      name: "Continue to Horizontal Development",
     }),
   ).toHaveCount(0);
 
   await revisedCard
     .getByRole("button", { name: "Select Rental base case" })
-    .click();
-  await revisedCard
-    .getByRole("button", {
-      name: "Submit Rental base case for approval",
-    })
     .click();
   await revisedCard
     .getByRole("button", {
@@ -5752,27 +6417,27 @@ test("revising an approved scenario after Finance completion reopens Stage 4 and
   });
   await dialog
     .getByRole("checkbox", {
-      name: "I understand I am approving my own submission.",
+      name: "I reviewed this snapshot and authorize this decision.",
     })
     .check();
   await dialog.getByRole("button", { name: "Confirm approval" }).click();
 
   await expect(
     page.getByRole("button", {
-      name: "Save progress and continue to Develop Infrastructure",
+      name: "Continue to Horizontal Development",
     }),
   ).toBeVisible();
   await page
     .getByRole("button", {
-      name: "Save progress and continue to Develop Infrastructure",
+      name: "Continue to Horizontal Development",
     })
     .click();
   await expect(page.locator(".topbar-title")).toHaveText(
-    "Develop Infrastructure",
+    "Horizontal Development",
   );
   expect(state.financialScenarios).toHaveLength(2);
   expect(financialCalls(state, "revise")).toHaveLength(1);
-  expect(advanceCalls(state).at(-1)?.body.from_stage).toBe(4);
+  expect(advanceCalls(state).at(-1)?.body.from_stage).toBe(5);
   expect(browserErrors).toEqual([]);
 });
 
@@ -5781,7 +6446,7 @@ test("financial decision conflict closes the dialog refreshes state and preserve
 }) => {
   const state = await installApiMock(page, {
     opportunities: [
-      { current_stage: 4, approval_states: { 4: "requested" } },
+      { current_stage: 5, approval_states: { 5: "requested" } },
     ],
     financialScenarios: [
       {
@@ -5812,7 +6477,7 @@ test("financial decision conflict closes the dialog refreshes state and preserve
       scenario.status_label = "Approved";
       scenario.decided_by_email = USERS.owner.email;
       scenario.decided_at = LATER;
-      const stage = state.opportunities[0].stages[3];
+      const stage = state.opportunities[0].stages[4];
       stage.approval_state = "approved";
       stage.approval = approvalSummary("approved", {
         requested_by_email: USERS.team_member.email,
@@ -5842,7 +6507,7 @@ test("financial decision conflict closes the dialog refreshes state and preserve
   ).toBeVisible();
   await expect(
     page.getByRole("button", {
-      name: "Save progress and continue to Develop Infrastructure",
+      name: "Continue to Horizontal Development",
     }),
   ).toBeVisible();
 });
@@ -5854,7 +6519,7 @@ test("team member can select and submit a scenario but cannot decide it", async 
     role: "team_member",
     financialActionDelayMs: 400,
     opportunities: [
-      { current_stage: 4, approval_states: { 4: "editing" } },
+      { current_stage: 5, approval_states: { 5: "editing" } },
     ],
     financialScenarios: [
       { id: "team-scenario", status: "draft", is_selected: false },
@@ -5911,7 +6576,7 @@ test("viewer can compare financial scenarios but all scenario mutations remain h
   const state = await installApiMock(page, {
     role: "viewer",
     opportunities: [
-      { current_stage: 4, approval_states: { 4: "approved" } },
+      { current_stage: 5, approval_states: { 5: "approved" } },
     ],
     financialScenarios: [
       {
@@ -5955,7 +6620,7 @@ test("financial scenario controls remain usable on mobile without horizontal ove
   const browserErrors = watchBrowserErrors(page);
   await installApiMock(page, {
     opportunities: [
-      { current_stage: 4, approval_states: { 4: "editing" } },
+      { current_stage: 5, approval_states: { 5: "editing" } },
     ],
     financialScenarios: [
       { id: "mobile-rent", status: "draft", is_selected: true },
@@ -6017,10 +6682,10 @@ test("approval controls remain usable on mobile and tablet without browser error
 
   await expect(page.getByTestId("approval-panel")).toBeVisible();
   await page
-    .getByRole("button", { name: "Approve Analyze with AI" })
+    .getByRole("button", { name: "Approve Feasibility & Due Diligence" })
     .click();
   await expect(
-    page.getByRole("dialog", { name: "Approve Analyze with AI" }),
+    page.getByRole("dialog", { name: "Approve Feasibility & Due Diligence" }),
   ).toBeVisible();
   let dimensions = await page.evaluate(() => ({
     viewport: window.innerWidth,
@@ -6065,7 +6730,8 @@ test("owner creates, edits, completes, reopens, and reloads a persistent task", 
   await page.getByLabel("Assignee").selectOption("membership-team");
   await page.getByLabel("Workflow stage").selectOption("stage-3");
   await page
-    .getByLabel(/due date/i)
+    .getByRole("dialog", { name: "Collaboration" })
+    .getByLabel(/^DUE DATE ·/i)
     .fill("2026-08-15T09:30");
   await page.getByRole("button", { name: "Create task" }).click();
 
@@ -6073,7 +6739,7 @@ test("owner creates, edits, completes, reopens, and reloads a persistent task", 
   await expect(card).toBeVisible();
   await expect(card.getByText("Coordinate boundary survey")).toBeVisible();
   await expect(card.getByText("Taylor Analyst")).toBeVisible();
-  await expect(card.getByText("Stage 3 · Acquire Land")).toBeVisible();
+  await expect(card.getByText("Stage 3 · Site Control & Acquisition")).toBeVisible();
   expect(state.tasks[0]).toMatchObject({
     opportunity: "opportunity-one",
     stage_record: "stage-3",

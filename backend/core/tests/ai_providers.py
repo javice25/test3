@@ -1,8 +1,8 @@
 import json
 from math import ceil
 
-from .base import AIProvider, AIProviderResponse, AIProviderUsage
-from .schema import UNVERIFIED_NOTICE
+from core.ai import AIProvider, AIProviderResponse, AIProviderUsage
+from core.ai.schema import UNVERIFIED_NOTICE
 
 
 class DeterministicFakeAIProvider(AIProvider):

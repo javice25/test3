@@ -69,7 +69,8 @@ Included:
 
 Not included or production-ready:
 
-- A client-selected production AI provider or authoritative zoning/market data
+- Authoritative external parcel, zoning, entitlement, utility, environmental,
+  market, financial, title, legal, or regulatory data
 - The full planned production role matrix or custom roles
 - Stripe Checkout, subscriptions, invoicing, tax, or webhook processing
 - Production object storage for documents or exports, a production
@@ -84,10 +85,10 @@ Not included or production-ready:
 - Production infrastructure, TLS, CDN, WAF, secret management, monitoring,
   backups, or disaster recovery
 
-Local Analyze with AI runs use a deterministic fake provider. This verifies the
-complete server-side workflow without calling an external service or requiring
-provider credentials. Its output is test data and must not be treated as
-zoning, investment, lending, construction, tax, or legal advice.
+Normal Analyze with AI runs use the server-side OpenAI Responses API adapter.
+They require a client-owned OpenAI API account and a configured model. The
+deterministic provider exists only under automated test settings and cannot be
+selected by normal Django settings.
 
 ## Paid Beta Step 4 status
 
@@ -105,8 +106,9 @@ Step 4 introduced four placeholder job types:
 - Malware scanning
 - PDF generation
 
-Step 5 connects the AI job type to the versioned analysis service and local
-fake provider. Step 6 connects malware-scan jobs to private document versions
+Step 5 connected the AI job type to the versioned analysis service. The normal
+runtime now uses the production OpenAI adapter, while automated tests retain a
+test-only deterministic provider. Step 6 connects malware-scan jobs to private document versions
 and a deterministic development scanner. Step 9 connects export-owned PDF jobs
 and adds a dedicated CSV export job type. The generic jobs API rejects direct
 PDF and CSV creation; reports must be requested through `/api/exports/`.
@@ -135,11 +137,12 @@ Every result displays this required warning:
 
 > Zoning, title, market, legal, and regulatory information has not been independently verified.
 
-The local fake provider returns deterministic schema-valid fixtures and has no
-external side effects. No permanent production provider or model has been
-selected. Connecting one requires a client-approved provider, contract, paid
-account, server-side API key, pricing limits, data-retention terms, privacy
-review, and provider-specific adapter implementation and validation.
+The production adapter uses the official OpenAI Python SDK, the Responses API,
+strict structured output, and provider-reported input/output token usage. The
+model remains explicit environment configuration so it can be changed only
+through reviewed server deployment configuration. A paid client-owned OpenAI
+account, server-only API key, pricing limits, data-retention terms, and privacy
+review remain operational prerequisites.
 
 Before production launch, live PostgreSQL, Redis, Celery worker and scheduler,
 concurrency behavior, and the selected real-provider integration must be
@@ -316,7 +319,7 @@ PostgreSQL                 Redis
                               |                      |                      |
                               | analysis adapter     | document scan adapter| export renderer
                               v                      v                      v
-                     deterministic fake      deterministic fake scanner   ReportLab
+                     OpenAI Responses API    deterministic fake scanner   ReportLab
                               |                      |                      |
                               v                      v                      v
                         validated result      private document storage  private export storage
@@ -600,30 +603,30 @@ enqueue duplicate cleanup tasks, so deploy exactly one scheduler instance.
 
 ## Local AI provider adapter
 
-The committed local settings select a deterministic fake provider class. Start
-PostgreSQL, Redis, Django, Celery, and React with the commands in this document,
-then open an opportunity at Stage 2 and choose **Start AI analysis**. Keep the
-Celery terminal open: the browser only submits and polls the persistent run;
-closing or refreshing React does not stop worker execution.
+Normal development, staging, and production settings select
+`core.ai.openai_provider.OpenAIResponsesProvider`. Start PostgreSQL, Redis,
+Django, Celery, and React with the commands in this document, then open an
+opportunity at Stage 2 and choose **Start AI analysis**. Keep the Celery
+terminal open: the browser only submits and polls the persistent run; closing
+or refreshing React does not stop worker execution.
 
 Provider configuration belongs in the root `.env` and is read only by Django
-and Celery. Never add provider credentials to `VITE_*` values or frontend
-source. To develop a future production adapter:
+and Celery. Set `OPENAI_API_KEY` to a client-owned server API key. Set
+`OPENAI_PROJECT_ID` and `OPENAI_ORGANIZATION_ID` only when the account requires
+explicit scoping. Never add provider credentials to `VITE_*` values or
+frontend source.
 
-1. Implement the existing server-side provider interface in a backend module.
-2. Return the required structured schema and token usage without logging raw
-   credentials or unsafe provider errors.
-3. Set `AI_ANALYSIS_PROVIDER_CLASS` to that class's dotted import path.
-4. Set the approved model, prompt/schema versions, timeout, run limit, and
-   cost settings.
-5. Put credentials in the deployment secret manager using provider-specific
-   server-only variables.
-6. Validate cancellation, timeouts, retries, malformed output, tenant
-   isolation, cost limits, and the exact verification notice in staging.
+The configured model is sent to the Responses API without an adapter default.
+The request uses the versioned BuildSight prompt, the frozen opportunity and
+parcel snapshot, `store=False`, and strict JSON Schema output. The adapter
+retains only the validated result and provider-reported token counts. Provider
+exceptions, raw prompts, raw responses, and credentials are not persisted or
+returned.
 
-The provider class setting is executable server configuration. Allow only
-reviewed backend classes; never accept it from a browser request or customer
-input.
+Normal settings fail closed when the provider, model, or API key is missing,
+when the provider is not the approved production adapter, or when the prompt
+or schema version is unsupported. The deterministic provider lives under
+`core.tests` and is enabled only by `config.settings.test`.
 
 ## Local private document storage and scanner
 
@@ -987,6 +990,9 @@ web server.
 | `AI_ANALYSIS_INPUT_COST_PER_MILLION_TOKENS_USD` | Input-token estimate rate |
 | `AI_ANALYSIS_OUTPUT_COST_PER_MILLION_TOKENS_USD` | Output-token estimate rate |
 | `AI_ANALYSIS_MAX_SNAPSHOT_BYTES` | Maximum serialized parcel snapshot size |
+| `OPENAI_API_KEY` | Required client-owned server-side OpenAI API key |
+| `OPENAI_PROJECT_ID` | Optional OpenAI project scope for the server client |
+| `OPENAI_ORGANIZATION_ID` | Optional OpenAI organization scope for the server client |
 | `DOCUMENT_MAX_UPLOAD_BYTES` | Maximum accepted document size; capped at 25 MB |
 | `DOCUMENT_STORAGE_ADAPTER_CLASS` | Reviewed server-side private storage adapter |
 | `DOCUMENT_LOCAL_STORAGE_ROOT` | Ignored development-only private filesystem root |
@@ -1082,8 +1088,9 @@ not verify PostgreSQL connectivity.
 - Review the saved analysis's safe error code and message in the application;
   do not expose raw provider responses to a customer.
 - Confirm the configured provider class is importable by the worker.
-- With the local fake provider, confirm the configured model, prompt version,
-  schema version, limits, and costs match `.env.example`.
+- Confirm `OPENAI_API_KEY` is available only to Django and Celery, the
+  configured model is enabled for the client account, and prompt/schema
+  versions, limits, and pricing match `.env.example`.
 - Restart Django and Celery after changing server-side provider settings.
 
 ### A document remains pending or cannot be downloaded

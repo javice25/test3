@@ -114,7 +114,7 @@ class StepEightTestMixin:
         )
 
     def create_selected_sell_scenario(self, opportunity, *, approve=False):
-        self.move_to_stage(opportunity, 4)
+        self.move_to_stage(opportunity, 5)
         created = self.client.post(
             reverse("financial-scenario-list"),
             sell_scenario_payload(opportunity.pk),
@@ -129,16 +129,6 @@ class StepEightTestMixin:
         )
         self.assertEqual(selected.status_code, status.HTTP_200_OK, selected.data)
         if approve:
-            submitted = self.client.post(
-                reverse("financial-scenario-submit", args=[scenario_id]),
-                {},
-                format="json",
-            )
-            self.assertEqual(
-                submitted.status_code,
-                status.HTTP_200_OK,
-                submitted.data,
-            )
             approved = self.client.post(
                 reverse("financial-scenario-approve", args=[scenario_id]),
                 {"confirm_self_approval": True},
@@ -151,14 +141,28 @@ class StepEightTestMixin:
             )
         return FinancialScenario.objects.get(pk=scenario_id)
 
-    @staticmethod
-    def create_pending_stage_approval(opportunity, actor):
-        StepEightTestMixin.move_to_stage(opportunity, 3)
-        stage = opportunity.stages.get(sequence=3)
+    def create_pending_stage_approval(self, opportunity, actor):
+        self.move_to_stage(opportunity, 5)
+        created = self.client.post(
+            reverse("financial-scenario-list"),
+            sell_scenario_payload(
+                opportunity.pk,
+                name=f"Pending review {opportunity.pk}",
+            ),
+            format="json",
+        )
+        self.assertEqual(created.status_code, status.HTTP_201_CREATED, created.data)
+        scenario = FinancialScenario.objects.get(pk=created.data["id"])
+        opportunity.selected_financial_scenario = scenario
+        opportunity.save(
+            update_fields=["selected_financial_scenario", "updated_at"],
+        )
+        stage = opportunity.stages.get(sequence=5)
         return Approval.objects.create(
             organization=opportunity.organization,
             opportunity=opportunity,
             stage_record=stage,
+            financial_scenario=scenario,
             attempt=1,
             material_digest="a" * 64,
             requested_by=actor,
@@ -329,8 +333,7 @@ class DashboardApiTests(StepEightTestMixin, APITestCase):
             bucket["sequence"]: bucket["count"]
             for bucket in response.data["opportunities_by_stage"]
         }
-        self.assertEqual(stage_counts[3], 1)
-        self.assertEqual(stage_counts[4], 1)
+        self.assertEqual(stage_counts[5], 2)
         self.assertEqual(stage_counts[9], 1)
         self.assertEqual(sum(stage_counts.values()), 3)
         status_counts = {
@@ -520,12 +523,6 @@ class DashboardApiTests(StepEightTestMixin, APITestCase):
             "0.00",
         )
 
-        submitted = self.client.post(
-            reverse("financial-scenario-submit", args=[draft.pk]),
-            {},
-            format="json",
-        )
-        self.assertEqual(submitted.status_code, status.HTTP_200_OK)
         approved = self.client.post(
             reverse("financial-scenario-approve", args=[draft.pk]),
             {"confirm_self_approval": True},
@@ -648,7 +645,7 @@ class OpportunitySearchApiTests(StepEightTestMixin, APITestCase):
         response = self.search(
             {
                 "q": "Alpha",
-                "stage": "4",
+                "stage": "5",
                 "status": "active",
                 "strategy": "sell",
                 "state": "AZ",

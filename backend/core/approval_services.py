@@ -12,6 +12,7 @@ from .models import (
     AIAnalysis,
     Approval,
     FinancialScenario,
+    Membership,
     Opportunity,
     StageRecord,
 )
@@ -20,10 +21,7 @@ from .services import record_audit
 APPROVAL_GATE_STAGE_KEYS = frozenset(
     {
         "analyze_with_ai",
-        "acquire_land",
         "finance_project",
-        "build_homes",
-        "reinvest_profits",
     }
 )
 
@@ -261,13 +259,24 @@ def ensure_current_gated_stage(opportunity, stage_record):
             "opportunity_not_active",
             "Only active opportunities can use stage approvals.",
         )
+    preclosing_finance_overlap = bool(
+        stage_record.key == "finance_project"
+        and opportunity.current_stage in {3, 4}
+        and opportunity.organization.allow_preclosing_finance
+        and opportunity.organization.preclosing_finance_approved_by_id
+        and opportunity.organization.preclosing_finance_approved_at
+    )
     if (
         opportunity.current_stage != stage_record.sequence
         or stage_record.status != StageRecord.Status.CURRENT
-    ):
+    ) and not preclosing_finance_overlap:
         raise ApprovalConflict(
             "stage_not_current",
-            "Approvals can only be used for the current stage.",
+            (
+                "Approvals can only be used for the current stage unless an "
+                "Organization Owner has authorized overlapping pre-closing "
+                "finance work."
+            ),
         )
     if not stage_requires_approval(stage_record):
         raise ApprovalConflict(
@@ -428,8 +437,39 @@ def submit_stage_approval(
     actor,
     financial_scenario=None,
     ai_analysis=None,
+    direct_owner_decision=False,
+    record_request_event=True,
+    notify_owner=True,
 ):
     ensure_current_gated_stage(opportunity, stage_record)
+    try:
+        membership = actor.membership
+    except Membership.DoesNotExist as exc:
+        raise ApprovalConflict(
+            "workspace_membership_required",
+            "An active workspace membership is required.",
+        ) from exc
+    if membership.organization_id != opportunity.organization_id:
+        raise ApprovalConflict(
+            "workspace_membership_required",
+            "An active workspace membership is required.",
+        )
+    if (
+        membership.role == Membership.Role.OWNER
+        and not direct_owner_decision
+    ):
+        raise ApprovalConflict(
+            "owner_direct_decision_required",
+            "Organization Owners approve this decision directly.",
+        )
+    if (
+        direct_owner_decision
+        and membership.role != Membership.Role.OWNER
+    ):
+        raise ApprovalConflict(
+            "owner_required",
+            "Only an Organization Owner can make a direct decision.",
+        )
     if stage_record.key == "finance_project":
         if financial_scenario is None:
             raise ApprovalConflict(
@@ -450,7 +490,7 @@ def submit_stage_approval(
     elif financial_scenario is not None:
         raise ApprovalConflict(
             "financial_scenario_not_allowed",
-            "Financial scenarios only apply to Finance Project.",
+            "Financial scenarios only apply to Capital Stack & Financing.",
         )
     if stage_record.key == "analyze_with_ai":
         selected_analysis = selected_completed_ai_analysis(opportunity)
@@ -477,7 +517,7 @@ def submit_stage_approval(
     elif ai_analysis is not None:
         raise ApprovalConflict(
             "ai_analysis_not_allowed",
-            "AI analysis results only apply to Analyze with AI.",
+            "AI analysis results only apply to Feasibility & Due Diligence.",
         )
     latest = latest_stage_approval(stage_record, for_update=True)
     if latest and not latest.stale_at:
@@ -496,6 +536,7 @@ def submit_stage_approval(
         stage_record.approvals.aggregate(value=Max("attempt"))["value"] or 0
     )
     try:
+        snapshot = approval_material_snapshot(opportunity, stage_record)
         approval = Approval.objects.create(
             organization=opportunity.organization,
             opportunity=opportunity,
@@ -503,11 +544,10 @@ def submit_stage_approval(
             financial_scenario=financial_scenario,
             ai_analysis=ai_analysis,
             attempt=highest_attempt + 1,
-            material_digest=approval_material_digest(
-                opportunity,
-                stage_record,
-            ),
+            material_snapshot=snapshot,
+            material_digest=approval_material_digest(opportunity, stage_record),
             requested_by=actor,
+            direct_owner_decision=direct_owner_decision,
         )
     except IntegrityError as exc:
         raise ApprovalConflict(
@@ -515,30 +555,34 @@ def submit_stage_approval(
             "Another approval request was submitted for this stage.",
         ) from exc
 
-    record_audit(
-        organization=opportunity.organization,
-        actor=actor,
-        event_type="approval.requested",
-        target=approval,
-        description=f"Approval requested for {stage_record.name}.",
-        metadata={
-            "approval_id": str(approval.pk),
-            "opportunity_id": str(opportunity.pk),
-            "stage_key": stage_record.key,
-            "attempt": approval.attempt,
-            "ai_analysis_id": (
-                str(ai_analysis.pk) if ai_analysis else None
-            ),
-        },
-    )
+    if record_request_event:
+        record_audit(
+            organization=opportunity.organization,
+            actor=actor,
+            event_type="approval.requested",
+            target=approval,
+            description=f"Owner review requested for {stage_record.name}.",
+            metadata={
+                "approval_id": str(approval.pk),
+                "opportunity_id": str(opportunity.pk),
+                "stage_key": stage_record.key,
+                "attempt": approval.attempt,
+                "ai_analysis_id": (
+                    str(ai_analysis.pk) if ai_analysis else None
+                ),
+            },
+        )
     if ai_analysis:
         _set_analysis_review(
             ai_analysis,
             review_status=AIAnalysis.ReviewStatus.PENDING_APPROVAL,
         )
-    from .collaboration_services import schedule_approval_request_notification
+    if notify_owner:
+        from .collaboration_services import (
+            schedule_approval_request_notification,
+        )
 
-    schedule_approval_request_notification(approval)
+        schedule_approval_request_notification(approval)
     return approval
 
 
@@ -582,7 +626,11 @@ def ensure_approval_material_current(approval, *, actor):
 
 def approve_stage(approval, *, actor, comment, confirm_self_approval):
     is_self_approval = approval.requested_by_id == actor.id
-    if is_self_approval and not confirm_self_approval:
+    if (
+        is_self_approval
+        and not approval.direct_owner_decision
+        and not confirm_self_approval
+    ):
         raise serializers.ValidationError(
             {
                 "confirm_self_approval": (
@@ -626,6 +674,7 @@ def approve_stage(approval, *, actor, comment, confirm_self_approval):
             "stage_key": approval.stage_record.key,
             "attempt": approval.attempt,
             "self_approval": is_self_approval,
+            "direct_owner_decision": approval.direct_owner_decision,
             "ai_analysis_id": (
                 str(approval.ai_analysis_id)
                 if approval.ai_analysis_id
@@ -635,8 +684,46 @@ def approve_stage(approval, *, actor, comment, confirm_self_approval):
     )
     from .collaboration_services import schedule_approval_result_notification
 
-    schedule_approval_result_notification(approval)
+    if not approval.direct_owner_decision:
+        schedule_approval_result_notification(approval)
     return approval
+
+
+def direct_approve_stage(
+    opportunity,
+    stage_record,
+    *,
+    actor,
+    comment,
+    confirm_self_approval,
+    financial_scenario=None,
+    ai_analysis=None,
+):
+    if not confirm_self_approval:
+        raise serializers.ValidationError(
+            {
+                "confirm_self_approval": (
+                    "Confirm that you reviewed the displayed decision snapshot "
+                    "and are authorizing this material decision."
+                )
+            }
+        )
+    approval = submit_stage_approval(
+        opportunity,
+        stage_record,
+        actor=actor,
+        financial_scenario=financial_scenario,
+        ai_analysis=ai_analysis,
+        direct_owner_decision=True,
+        record_request_event=False,
+        notify_owner=False,
+    )
+    return approve_stage(
+        approval,
+        actor=actor,
+        comment=comment,
+        confirm_self_approval=True,
+    )
 
 
 def reject_stage(approval, *, actor, comment):

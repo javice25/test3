@@ -90,6 +90,18 @@ class Organization(models.Model):
         default="UTC",
         validators=[validate_iana_timezone],
     )
+    allow_preclosing_finance = models.BooleanField(default=False)
+    preclosing_finance_approved_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="approved_preclosing_finance_policies",
+    )
+    preclosing_finance_approved_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -430,15 +442,29 @@ class Parcel(models.Model):
 
 
 STAGE_DEFINITIONS = (
-    (1, "find_land", "Find Land"),
-    (2, "analyze_with_ai", "Analyze with AI"),
-    (3, "acquire_land", "Acquire Land"),
-    (4, "finance_project", "Finance Project"),
-    (5, "develop_infrastructure", "Develop Infrastructure"),
-    (6, "build_homes", "Build Homes"),
-    (7, "sell_or_rent", "Sell or Rent"),
-    (8, "manage_assets", "Manage Assets"),
-    (9, "reinvest_profits", "Reinvest Profits"),
+    (1, "find_land", "Source & Screen Land"),
+    (2, "analyze_with_ai", "Feasibility & Due Diligence"),
+    (3, "acquire_land", "Site Control & Acquisition"),
+    (
+        4,
+        "entitlements_design_approvals",
+        "Entitlements, Design & Approvals",
+    ),
+    (5, "finance_project", "Capital Stack & Financing"),
+    (6, "develop_infrastructure", "Horizontal Development"),
+    (7, "build_homes", "Vertical Construction"),
+    (8, "sell_or_rent", "Sell, Lease, or Operate"),
+    (9, "reinvest_profits", "Exit, Distribute & Reinvest"),
+)
+
+UNAVAILABLE_STAGE_KEYS = frozenset(
+    {
+        "entitlements_design_approvals",
+        "develop_infrastructure",
+        "build_homes",
+        "sell_or_rent",
+        "reinvest_profits",
+    }
 )
 
 
@@ -466,6 +492,7 @@ class StageRecord(models.Model):
         max_length=20, choices=Status.choices, default=Status.LOCKED
     )
     data = models.JSONField(default=dict, blank=True)
+    is_legacy = models.BooleanField(default=False)
     reached_at = models.DateTimeField(null=True, blank=True)
     completed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -485,12 +512,19 @@ class StageRecord(models.Model):
                 name="unique_opportunity_stage_key",
             ),
             models.CheckConstraint(
-                condition=models.Q(sequence__gte=1, sequence__lte=9),
+                condition=(
+                    models.Q(
+                        is_legacy=False,
+                        sequence__gte=1,
+                        sequence__lte=9,
+                    )
+                    | models.Q(is_legacy=True, sequence__gte=10)
+                ),
                 name="stage_sequence_between_1_and_9",
             ),
             models.UniqueConstraint(
                 fields=["opportunity"],
-                condition=models.Q(status="current"),
+                condition=models.Q(status="current", is_legacy=False),
                 name="one_current_stage_per_opportunity",
             ),
         ]
@@ -549,6 +583,7 @@ class Approval(models.Model):
         related_name="stage_approvals",
     )
     attempt = models.PositiveSmallIntegerField()
+    material_snapshot = models.JSONField(default=dict)
     material_digest = models.CharField(max_length=64)
     status = models.CharField(
         max_length=20,
@@ -571,6 +606,7 @@ class Approval(models.Model):
     decided_at = models.DateTimeField(null=True, blank=True)
     comment = models.TextField(blank=True)
     self_approval_confirmed = models.BooleanField(default=False)
+    direct_owner_decision = models.BooleanField(default=False)
     stale_at = models.DateTimeField(null=True, blank=True)
     staled_by = models.ForeignKey(
         User,
@@ -628,7 +664,7 @@ class Approval(models.Model):
             if self.stage_record.key == "finance_project":
                 if not self.financial_scenario_id:
                     raise ValidationError(
-                        "Finance Project approvals require a financial scenario."
+                        "Capital Stack & Financing approvals require a financial scenario."
                     )
                 if (
                     self.financial_scenario.organization_id
@@ -646,16 +682,16 @@ class Approval(models.Model):
                     )
                 if self.ai_analysis_id:
                     raise ValidationError(
-                        "Finance Project approvals cannot link an AI analysis."
+                        "Capital Stack & Financing approvals cannot link an AI analysis."
                     )
             elif self.stage_record.key == "analyze_with_ai":
                 if not self.ai_analysis_id:
                     raise ValidationError(
-                        "Analyze with AI approvals require an AI analysis."
+                        "Feasibility & Due Diligence approvals require an AI analysis."
                     )
                 if self.financial_scenario_id:
                     raise ValidationError(
-                        "Analyze with AI approvals cannot link a financial scenario."
+                        "Feasibility & Due Diligence approvals cannot link a financial scenario."
                     )
                 if self.ai_analysis.organization_id != self.organization_id:
                     raise ValidationError(
@@ -671,11 +707,11 @@ class Approval(models.Model):
                     )
             elif self.financial_scenario_id:
                 raise ValidationError(
-                    "Financial scenarios can only be linked to Finance Project."
+                    "Financial scenarios can only be linked to Capital Stack & Financing."
                 )
             elif self.ai_analysis_id:
                 raise ValidationError(
-                    "AI analyses can only be linked to Analyze with AI."
+                    "AI analyses can only be linked to Feasibility & Due Diligence."
                 )
             if any(
                 [
@@ -701,9 +737,11 @@ class Approval(models.Model):
             "financial_scenario_id",
             "ai_analysis_id",
             "attempt",
+            "material_snapshot",
             "material_digest",
             "requested_by_id",
             "requested_at",
+            "direct_owner_decision",
         )
         if any(
             getattr(self, field) != getattr(original, field)
@@ -745,6 +783,7 @@ class Approval(models.Model):
             if (
                 self.status == self.Status.APPROVED
                 and self.decided_by_id == self.requested_by_id
+                and not original.direct_owner_decision
                 and not self.self_approval_confirmed
             ):
                 raise ValidationError(
@@ -776,6 +815,548 @@ class Approval(models.Model):
             f"{self.opportunity.name}: {self.stage_record.name} "
             f"attempt {self.attempt}"
         )
+
+
+class Acquisition(models.Model):
+    class Status(models.TextChoices):
+        EVALUATING = "evaluating", "Evaluating"
+        LOI_DRAFTED = "loi_drafted", "LOI drafted"
+        OFFER_SUBMITTED = "offer_submitted", "Offer submitted"
+        NEGOTIATING = "negotiating", "Negotiating"
+        UNDER_CONTRACT = "under_contract", "Under contract"
+        DUE_DILIGENCE = "due_diligence", "Due diligence"
+        CLOSING_SCHEDULED = "closing_scheduled", "Closing scheduled"
+        ACQUIRED = "acquired", "Acquired"
+        TERMINATED = "terminated", "Terminated"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.PROTECT,
+        related_name="acquisitions",
+    )
+    opportunity = models.OneToOneField(
+        Opportunity,
+        on_delete=models.PROTECT,
+        related_name="acquisition",
+    )
+    stage_record = models.OneToOneField(
+        StageRecord,
+        on_delete=models.PROTECT,
+        related_name="acquisition",
+    )
+    status = models.CharField(
+        max_length=30,
+        choices=Status.choices,
+        default=Status.EVALUATING,
+    )
+    initial_offer_amount = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(Decimal("0"))],
+    )
+    accepted_purchase_price = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(Decimal("0"))],
+    )
+    earnest_money_deposit = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(Decimal("0"))],
+    )
+    option_extension_fees = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(Decimal("0"))],
+    )
+    financing_contingency = models.BooleanField(default=False)
+    inspection_contingency = models.BooleanField(default=False)
+    entitlement_contingency = models.BooleanField(default=False)
+    notes = models.TextField(blank=True, max_length=10000)
+    special_terms = models.TextField(blank=True, max_length=10000)
+    loi_date = models.DateField(null=True, blank=True)
+    contract_execution_date = models.DateField(null=True, blank=True)
+    earnest_money_due_date = models.DateField(null=True, blank=True)
+    due_diligence_deadline = models.DateField(null=True, blank=True)
+    financing_deadline = models.DateField(null=True, blank=True)
+    entitlement_deadline = models.DateField(null=True, blank=True)
+    scheduled_closing_date = models.DateField(null=True, blank=True)
+    actual_closing_date = models.DateField(null=True, blank=True)
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="created_acquisitions",
+    )
+    updated_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="updated_acquisitions",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-updated_at"]
+        indexes = [
+            models.Index(
+                fields=["organization", "status", "-updated_at"],
+                name="acquisition_tenant_status_idx",
+            ),
+        ]
+
+    def clean(self):
+        errors = {}
+        if self.opportunity.organization_id != self.organization_id:
+            errors["organization"] = (
+                "Acquisition organization must match its opportunity."
+            )
+        if self.stage_record.opportunity_id != self.opportunity_id:
+            errors["stage_record"] = (
+                "Acquisition stage must belong to its opportunity."
+            )
+        if (
+            self.stage_record.sequence != 3
+            or self.stage_record.key != "acquire_land"
+        ):
+            errors["stage_record"] = (
+                "Acquisitions must be linked to Site Control & Acquisition."
+            )
+        for field_name in ("notes", "special_terms"):
+            value = getattr(self, field_name)
+            if "\x00" in value or strip_tags(value) != value:
+                errors[field_name] = "Enter plain text only."
+        if errors:
+            raise ValidationError(errors)
+
+    def save(self, *args, **kwargs):
+        self.clean()
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Acquisition records cannot be deleted.")
+
+    def __str__(self):
+        return f"{self.opportunity.name}: {self.get_status_display()}"
+
+
+class AcquisitionContact(models.Model):
+    class Role(models.TextChoices):
+        SELLER = "seller", "Seller"
+        LISTING_BROKER = "listing_broker", "Listing broker"
+        BUYER_BROKER = "buyer_broker", "Buyer broker"
+        TITLE_ESCROW = "title_escrow", "Title or escrow company"
+        ATTORNEY = "attorney", "Attorney"
+        LENDER = "lender", "Lender"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.PROTECT,
+        related_name="acquisition_contacts",
+    )
+    opportunity = models.ForeignKey(
+        Opportunity,
+        on_delete=models.PROTECT,
+        related_name="acquisition_contacts",
+    )
+    acquisition = models.ForeignKey(
+        Acquisition,
+        on_delete=models.PROTECT,
+        related_name="contacts",
+    )
+    role = models.CharField(max_length=30, choices=Role.choices)
+    name = models.CharField(max_length=200, blank=True)
+    company = models.CharField(max_length=200, blank=True)
+    email = models.EmailField(blank=True)
+    phone = models.CharField(max_length=50, blank=True)
+    notes = models.TextField(blank=True, max_length=2000)
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="created_acquisition_contacts",
+    )
+    updated_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="updated_acquisition_contacts",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["role"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["acquisition", "role"],
+                name="unique_acquisition_contact_role",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["organization", "opportunity", "role"],
+                name="acq_contact_tenant_opp_idx",
+            ),
+        ]
+
+    def clean(self):
+        errors = {}
+        if (
+            self.acquisition.organization_id != self.organization_id
+            or self.opportunity.organization_id != self.organization_id
+        ):
+            errors["organization"] = (
+                "Contact organization must match the acquisition."
+            )
+        if self.acquisition.opportunity_id != self.opportunity_id:
+            errors["opportunity"] = (
+                "Contact opportunity must match the acquisition."
+            )
+        for field_name in ("name", "company", "phone", "notes"):
+            value = getattr(self, field_name)
+            if "\x00" in value or strip_tags(value) != value:
+                errors[field_name] = "Enter plain text only."
+        if errors:
+            raise ValidationError(errors)
+
+    def save(self, *args, **kwargs):
+        self.clean()
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError(
+            "Acquisition contacts cannot be deleted through customer controls."
+        )
+
+
+class AcquisitionChecklistItem(models.Model):
+    class ItemType(models.TextChoices):
+        TITLE_REPORT = "title_report", "Title report"
+        SURVEY = "survey", "Survey"
+        ZONING_VERIFICATION = "zoning_verification", "Zoning verification"
+        ENVIRONMENTAL_REVIEW = "environmental_review", "Environmental review"
+        UTILITIES = "utilities", "Utilities"
+        LEGAL_PHYSICAL_ACCESS = (
+            "legal_physical_access",
+            "Legal and physical access",
+        )
+        APPRAISAL = "appraisal", "Appraisal"
+        FINANCING = "financing", "Financing"
+        PURCHASE_AGREEMENT_REVIEW = (
+            "purchase_agreement_review",
+            "Purchase agreement review",
+        )
+        CLOSING_DOCUMENTS = "closing_documents", "Closing documents"
+
+    class Status(models.TextChoices):
+        NOT_STARTED = "not_started", "Not started"
+        IN_PROGRESS = "in_progress", "In progress"
+        COMPLETE = "complete", "Complete"
+        WAIVED = "waived", "Waived"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.PROTECT,
+        related_name="acquisition_checklist_items",
+    )
+    opportunity = models.ForeignKey(
+        Opportunity,
+        on_delete=models.PROTECT,
+        related_name="acquisition_checklist_items",
+    )
+    acquisition = models.ForeignKey(
+        Acquisition,
+        on_delete=models.PROTECT,
+        related_name="checklist_items",
+    )
+    item_type = models.CharField(max_length=40, choices=ItemType.choices)
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.NOT_STARTED,
+    )
+    notes = models.TextField(blank=True, max_length=2000)
+    completed_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="completed_acquisition_checklist_items",
+    )
+    completed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["item_type"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["acquisition", "item_type"],
+                name="unique_acquisition_checklist_item",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["organization", "opportunity", "status"],
+                name="acq_check_tenant_opp_idx",
+            ),
+        ]
+
+    def clean(self):
+        errors = {}
+        if (
+            self.acquisition.organization_id != self.organization_id
+            or self.opportunity.organization_id != self.organization_id
+        ):
+            errors["organization"] = (
+                "Checklist organization must match the acquisition."
+            )
+        if self.acquisition.opportunity_id != self.opportunity_id:
+            errors["opportunity"] = (
+                "Checklist opportunity must match the acquisition."
+            )
+        is_finished = self.status in {
+            self.Status.COMPLETE,
+            self.Status.WAIVED,
+        }
+        if is_finished != bool(self.completed_at and self.completed_by_id):
+            errors["status"] = (
+                "Completed or waived items require completion metadata."
+            )
+        if "\x00" in self.notes or strip_tags(self.notes) != self.notes:
+            errors["notes"] = "Enter plain text only."
+        if errors:
+            raise ValidationError(errors)
+
+    def save(self, *args, **kwargs):
+        self.clean()
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Acquisition checklist items cannot be deleted.")
+
+
+class AcquisitionGateApproval(models.Model):
+    class Gate(models.TextChoices):
+        OFFER = "offer", "Approve offer"
+        PURCHASE_AGREEMENT = (
+            "purchase_agreement",
+            "Approve executed purchase agreement",
+        )
+        CLOSING = "closing", "Approve closing"
+        TERMINATION = "termination", "Terminate acquisition"
+
+    class Status(models.TextChoices):
+        REQUESTED = "requested", "Requested"
+        APPROVED = "approved", "Approved"
+        REJECTED = "rejected", "Rejected"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.PROTECT,
+        related_name="acquisition_gate_approvals",
+    )
+    opportunity = models.ForeignKey(
+        Opportunity,
+        on_delete=models.PROTECT,
+        related_name="acquisition_gate_approvals",
+    )
+    acquisition = models.ForeignKey(
+        Acquisition,
+        on_delete=models.PROTECT,
+        related_name="gate_approvals",
+    )
+    stage_record = models.ForeignKey(
+        StageRecord,
+        on_delete=models.PROTECT,
+        related_name="acquisition_gate_approvals",
+    )
+    gate = models.CharField(max_length=30, choices=Gate.choices)
+    attempt = models.PositiveSmallIntegerField()
+    material_snapshot = models.JSONField(default=dict)
+    material_digest = models.CharField(max_length=64)
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.REQUESTED,
+    )
+    requested_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name="requested_acquisition_gate_approvals",
+    )
+    requested_at = models.DateTimeField(auto_now_add=True)
+    request_comment = models.TextField(blank=True, max_length=2000)
+    decided_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="decided_acquisition_gate_approvals",
+    )
+    decided_at = models.DateTimeField(null=True, blank=True)
+    comment = models.TextField(blank=True, max_length=2000)
+    self_approval_confirmed = models.BooleanField(default=False)
+    direct_owner_decision = models.BooleanField(default=False)
+    stale_at = models.DateTimeField(null=True, blank=True)
+    staled_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="staled_acquisition_gate_approvals",
+    )
+    stale_reason = models.CharField(max_length=500, blank=True)
+
+    class Meta:
+        ordering = ["gate", "-attempt", "-requested_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["acquisition", "gate", "attempt"],
+                name="unique_acquisition_gate_attempt",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(attempt__gte=1),
+                name="acquisition_gate_attempt_at_least_one",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=[
+                    "organization",
+                    "opportunity",
+                    "gate",
+                    "-attempt",
+                ],
+                name="acq_gate_tenant_opp_idx",
+            ),
+        ]
+
+    @property
+    def effective_state(self):
+        return "stale" if self.stale_at else self.status
+
+    def clean(self):
+        errors = {}
+        if (
+            self.opportunity.organization_id != self.organization_id
+            or self.acquisition.organization_id != self.organization_id
+        ):
+            errors["organization"] = (
+                "Gate organization must match the acquisition."
+            )
+        if (
+            self.acquisition.opportunity_id != self.opportunity_id
+            or self.stage_record.opportunity_id != self.opportunity_id
+            or self.acquisition.stage_record_id != self.stage_record_id
+        ):
+            errors["opportunity"] = (
+                "Gate opportunity and stage must match the acquisition."
+            )
+        for field_name in ("request_comment", "comment", "stale_reason"):
+            value = getattr(self, field_name)
+            if "\x00" in value or strip_tags(value) != value:
+                errors[field_name] = "Enter plain text only."
+        if errors:
+            raise ValidationError(errors)
+
+    def save(self, *args, **kwargs):
+        self.clean()
+        if self._state.adding:
+            if self.status != self.Status.REQUESTED:
+                raise ValidationError("New acquisition gates must be requested.")
+            if any(
+                (
+                    self.decided_by_id,
+                    self.decided_at,
+                    self.comment,
+                    self.self_approval_confirmed,
+                    self.stale_at,
+                    self.staled_by_id,
+                    self.stale_reason,
+                )
+            ):
+                raise ValidationError(
+                    "New acquisition gates cannot contain decision metadata."
+                )
+            return super().save(*args, **kwargs)
+
+        original = type(self).objects.get(pk=self.pk)
+        immutable_fields = (
+            "organization_id",
+            "opportunity_id",
+            "acquisition_id",
+            "stage_record_id",
+            "gate",
+            "attempt",
+            "material_snapshot",
+            "material_digest",
+            "requested_by_id",
+            "requested_at",
+            "request_comment",
+            "direct_owner_decision",
+        )
+        if any(
+            getattr(self, field) != getattr(original, field)
+            for field in immutable_fields
+        ):
+            raise ValidationError("Acquisition gate submission data is immutable.")
+        decision_changed = any(
+            getattr(self, field) != getattr(original, field)
+            for field in (
+                "status",
+                "decided_by_id",
+                "decided_at",
+                "comment",
+                "self_approval_confirmed",
+            )
+        )
+        stale_changed = any(
+            getattr(self, field) != getattr(original, field)
+            for field in ("stale_at", "staled_by_id", "stale_reason")
+        )
+        if decision_changed:
+            if stale_changed or original.status != self.Status.REQUESTED:
+                raise ValidationError("Acquisition gate decisions are immutable.")
+            if original.stale_at:
+                raise ValidationError("A stale acquisition gate cannot be decided.")
+            if self.status not in {
+                self.Status.APPROVED,
+                self.Status.REJECTED,
+            }:
+                raise ValidationError("A gate must be approved or rejected.")
+            if not self.decided_by_id or not self.decided_at:
+                raise ValidationError("A gate decision requires an owner and time.")
+            if self.status == self.Status.REJECTED and not self.comment.strip():
+                raise ValidationError("A rejection comment is required.")
+            if (
+                self.status == self.Status.APPROVED
+                and self.decided_by_id == self.requested_by_id
+                and not original.direct_owner_decision
+                and not self.self_approval_confirmed
+            ):
+                raise ValidationError(
+                    "Owners must explicitly confirm their own gate approval."
+                )
+            return super().save(*args, **kwargs)
+        if stale_changed:
+            if original.stale_at or not self.stale_at or not self.stale_reason:
+                raise ValidationError("Invalid stale acquisition gate metadata.")
+            return super().save(*args, **kwargs)
+        raise ValidationError("Acquisition gate approvals cannot be changed.")
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Acquisition gate approvals cannot be deleted.")
 
 
 class ImmutableFinancialScenarioQuerySet(models.QuerySet):
