@@ -3,12 +3,24 @@ from decimal import Decimal
 
 from .base import *
 
-DATABASES = {
-    "default": {
-        "ENGINE": "django.db.backends.sqlite3",
-        "NAME": os.getenv("TEST_DATABASE_PATH", ":memory:"),
+
+# SQLite remains the fast default. PostgreSQL migration tests opt in with a
+# process-scoped URL so they exercise the real database backend safely.
+_postgresql_test_database_url = os.getenv(
+    "TEST_DATABASE_URL",
+    "",
+).strip()
+if _postgresql_test_database_url:
+    DATABASES = {
+        "default": database_from_url(_postgresql_test_database_url),
     }
-}
+else:
+    DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.sqlite3",
+            "NAME": os.getenv("TEST_DATABASE_PATH", ":memory:"),
+        }
+    }
 PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
 EMAIL_BACKEND = "django.core.mail.backends.locmem.EmailBackend"
 SESSION_COOKIE_SECURE = False

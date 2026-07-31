@@ -229,6 +229,11 @@ def forward_lifecycle(apps, schema_editor):
         opportunity.current_stage = new_current_stage
         opportunity.save(update_fields=["current_stage", "updated_at"])
 
+    # PostgreSQL defers foreign-key trigger checks for the lifecycle writes
+    # above. Flush them before the following AddConstraint operations issue
+    # ALTER TABLE statements, while retaining this migration's atomic rollback.
+    schema_editor.connection.check_constraints()
+
 
 def reverse_lifecycle(apps, schema_editor):
     Opportunity = apps.get_model("core", "Opportunity")
@@ -344,6 +349,11 @@ def reverse_lifecycle(apps, schema_editor):
             )
         opportunity.current_stage = old_current_stage
         opportunity.save(update_fields=["current_stage", "updated_at"])
+
+    # Reversal also deletes and rewrites StageRecord rows before Django removes
+    # fields with ALTER TABLE. Resolve deferred triggers inside the same atomic
+    # migration transaction so a safe, immediate reversal can complete.
+    schema_editor.connection.check_constraints()
 
 
 class Migration(migrations.Migration):
