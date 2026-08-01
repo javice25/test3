@@ -24,6 +24,7 @@ class PostgreSQLCostControlInitialMigrationTests(TransactionTestCase):
     def setUp(self):
         super().setUp()
         executor = MigrationExecutor(connection)
+        self.latest_targets = executor.loader.graph.leaf_nodes()
         if self.target not in executor.loader.graph.nodes:
             self.skipTest(
                 "cost_control.0001_initial has not been generated yet."
@@ -44,7 +45,10 @@ class PostgreSQLCostControlInitialMigrationTests(TransactionTestCase):
     def tearDown(self):
         executor = MigrationExecutor(connection)
         if self.target in executor.loader.graph.nodes:
-            executor.migrate([self.target])
+            # This test predates later cost-control migrations. Restore every
+            # app to its current leaf so subsequent tests never inherit the
+            # deliberately historical 0001 schema.
+            executor.migrate(self.latest_targets)
         super().tearDown()
 
     @staticmethod

@@ -11,6 +11,17 @@ def _inactive_value(instance):
 def save_foundation_record(instance):
     """Validate cross-table business rules before persisting a record."""
 
+    if instance.pk and instance.organization_id:
+        database_alias = instance._database_alias()
+        (
+            type(instance)
+            .objects.using(database_alias)
+            .for_org(instance.organization_id)
+            .select_for_update()
+            .only("pk")
+            .filter(pk=instance.pk)
+            .first()
+        )
     instance.full_clean()
     instance.save()
     return instance

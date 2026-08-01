@@ -1,3 +1,4 @@
+from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.core.exceptions import ValidationError
@@ -15,3 +16,18 @@ def validate_iana_timezone(value):
         ZoneInfo(value)
     except (TypeError, ValueError, ZoneInfoNotFoundError) as exc:
         raise ValidationError("Enter a valid IANA time zone.") from exc
+
+
+def validate_nonnegative_finite_decimal(value):
+    """Reject negative and non-finite money values at the model boundary."""
+
+    if value is None:
+        return
+    try:
+        decimal_value = value if isinstance(value, Decimal) else Decimal(value)
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise ValidationError("Enter a valid monetary amount.") from exc
+    if not decimal_value.is_finite():
+        raise ValidationError("Monetary amounts must be finite.")
+    if decimal_value < Decimal("0.00"):
+        raise ValidationError("Monetary amounts cannot be negative.")

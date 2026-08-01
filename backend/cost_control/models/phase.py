@@ -67,8 +67,9 @@ class Phase(OrganizationScopedModel):
         if not self.organization_id or not self.project_id:
             return
 
+        database_alias = self._database_alias()
         project_exists = (
-            Project.objects.using(self._database_alias())
+            Project.objects.using(database_alias)
             .for_org(self.organization_id)
             .filter(pk=self.project_id)
             .exists()
@@ -81,6 +82,37 @@ class Phase(OrganizationScopedModel):
                     )
                 }
             )
+
+        if not self.pk:
+            return
+        original_project_id = (
+            type(self)
+            ._base_manager.using(database_alias)
+            .filter(pk=self.pk)
+            .values_list("project_id", flat=True)
+            .first()
+        )
+        if (
+            original_project_id is not None
+            and self.project_id != original_project_id
+        ):
+            # Local import avoids the ProjectCostCode -> Phase model cycle.
+            from .project_cost_code import ProjectCostCode
+
+            has_assignments = (
+                ProjectCostCode._base_manager.using(database_alias)
+                .filter(phase_id=self.pk)
+                .exists()
+            )
+            if has_assignments:
+                raise ValidationError(
+                    {
+                        "project": (
+                            "Phase project cannot change after a project "
+                            "cost code is assigned to the phase."
+                        )
+                    }
+                )
 
     def __str__(self):
         return f"{self.project}: {self.name}"

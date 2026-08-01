@@ -110,6 +110,42 @@ class ProjectCostCode(OrganizationScopedModel):
                     "Cost code must belong to the same organization."
                 )
 
+        if self.pk:
+            original_identity = (
+                type(self)
+                ._base_manager.using(database_alias)
+                .filter(pk=self.pk)
+                .values("project_id", "phase_id", "cost_code_id")
+                .first()
+            )
+            if original_identity is not None:
+                changed_fields = {
+                    field_name
+                    for field_name in ("project", "phase", "cost_code")
+                    if getattr(self, f"{field_name}_id")
+                    != original_identity[f"{field_name}_id"]
+                }
+                if changed_fields:
+                    # Local import avoids the BudgetLine -> assignment cycle.
+                    from .budget import BudgetLine
+
+                    has_budget_history = (
+                        BudgetLine._base_manager.using(database_alias)
+                        .filter(project_cost_code_id=self.pk)
+                        .exists()
+                    )
+                    if has_budget_history:
+                        message = (
+                            "Project cost-code identity cannot change after "
+                            "the assignment is used by a budget line."
+                        )
+                        errors.update(
+                            {
+                                field_name: message
+                                for field_name in changed_fields
+                            }
+                        )
+
         if errors:
             raise ValidationError(errors)
 

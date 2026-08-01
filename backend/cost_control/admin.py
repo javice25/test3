@@ -1,6 +1,14 @@
 from django.contrib import admin
 
-from .models import CostCode, Entity, Phase, Project, ProjectCostCode
+from .models import (
+    BudgetLine,
+    CostCode,
+    Entity,
+    Phase,
+    Project,
+    ProjectBudget,
+    ProjectCostCode,
+)
 
 
 @admin.register(Entity)
@@ -144,3 +152,85 @@ class ProjectCostCodeAdmin(admin.ModelAdmin):
         "cost_code",
     ]
     autocomplete_fields = ["project", "phase", "cost_code"]
+
+
+@admin.register(ProjectBudget)
+class ProjectBudgetAdmin(admin.ModelAdmin):
+    list_display = [
+        "name",
+        "project",
+        "version_number",
+        "status",
+        "currency",
+        "organization",
+        "activated_at",
+        "archived_at",
+        "updated_at",
+    ]
+    list_filter = [
+        "organization",
+        "project",
+        "status",
+        "currency",
+    ]
+    search_fields = [
+        "name",
+        "project__code",
+        "project__name",
+        "organization__name",
+    ]
+    ordering = ["organization", "project", "-version_number"]
+    list_select_related = [
+        "organization",
+        "project",
+        "activated_by",
+        "archived_by",
+    ]
+    autocomplete_fields = ["project"]
+    readonly_fields = [
+        "activated_at",
+        "activated_by",
+        "archived_at",
+        "archived_by",
+        "created_at",
+        "updated_at",
+    ]
+
+
+@admin.register(BudgetLine)
+class BudgetLineAdmin(admin.ModelAdmin):
+    list_display = [
+        "budget",
+        "project_cost_code",
+        "original_amount",
+        "forecast_to_complete",
+        "sort_order",
+        "is_active",
+        "organization",
+        "updated_at",
+    ]
+    list_filter = [
+        "organization",
+        "budget__project",
+        "budget__status",
+        "is_active",
+    ]
+    search_fields = [
+        "budget__name",
+        "budget__project__code",
+        "budget__project__name",
+        "project_cost_code__project_alias",
+        "project_cost_code__cost_code__code",
+        "project_cost_code__cost_code__name",
+        "organization__name",
+    ]
+    ordering = ["organization", "budget", "sort_order", "id"]
+    list_select_related = [
+        "organization",
+        "budget",
+        "budget__project",
+        "project_cost_code",
+        "project_cost_code__cost_code",
+    ]
+    autocomplete_fields = ["budget", "project_cost_code"]
+    readonly_fields = ["created_at", "updated_at"]

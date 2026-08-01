@@ -83,8 +83,9 @@ class Project(OrganizationScopedModel):
         if not self.organization_id or not self.entity_id:
             return
 
+        database_alias = self._database_alias()
         entity_exists = (
-            Entity.objects.using(self._database_alias())
+            Entity.objects.using(database_alias)
             .for_org(self.organization_id)
             .filter(pk=self.entity_id)
             .exists()
@@ -97,6 +98,37 @@ class Project(OrganizationScopedModel):
                     )
                 }
             )
+
+        if not self.pk:
+            return
+        original_currency = (
+            type(self)
+            ._base_manager.using(database_alias)
+            .filter(pk=self.pk)
+            .values_list("currency", flat=True)
+            .first()
+        )
+        if (
+            original_currency is not None
+            and self.currency != original_currency
+        ):
+            # Local import avoids the ProjectBudget -> Project model cycle.
+            from .budget import ProjectBudget
+
+            has_budget_history = (
+                ProjectBudget._base_manager.using(database_alias)
+                .filter(project_id=self.pk)
+                .exists()
+            )
+            if has_budget_history:
+                raise ValidationError(
+                    {
+                        "currency": (
+                            "Project currency cannot change after a budget "
+                            "has been created."
+                        )
+                    }
+                )
 
     def __str__(self):
         return self.name
