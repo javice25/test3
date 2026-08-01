@@ -22,6 +22,7 @@ from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import (
     AuthenticationFailed,
+    MethodNotAllowed,
     NotFound,
     PermissionDenied,
 )
@@ -136,6 +137,7 @@ from .permissions import (
     VerifiedUser,
     request_membership,
 )
+from .product_access import product_access_for_membership
 from .serializers import (
     AIAnalysisCreateSerializer,
     AIAnalysisRetrySerializer,
@@ -204,6 +206,7 @@ def session_payload(request):
         "membership": (
             MembershipSerializer(membership).data if membership else None
         ),
+        "product_access": product_access_for_membership(membership).as_dict(),
     }
 
 
@@ -793,10 +796,10 @@ class AcquisitionViewSet(viewsets.ModelViewSet):
 
 class MembershipViewSet(viewsets.ModelViewSet):
     serializer_class = MembershipSerializer
-    http_method_names = ["get", "patch", "delete", "head", "options"]
+    http_method_names = ["get", "patch", "post", "head", "options"]
 
     def get_permissions(self):
-        if self.request.method in {"PATCH", "DELETE"}:
+        if self.request.method in {"PATCH", "POST"}:
             return [IsAuthenticated(), VerifiedUser(), OwnerOnly()]
         return [IsAuthenticated(), VerifiedUser(), HasWorkspace()]
 
@@ -807,6 +810,9 @@ class MembershipViewSet(viewsets.ModelViewSet):
         return Membership.objects.filter(
             organization=membership.organization
         ).select_related("user")
+
+    def create(self, request, *args, **kwargs):
+        raise MethodNotAllowed("POST")
 
     def perform_update(self, serializer):
         target = serializer.instance
@@ -823,23 +829,32 @@ class MembershipViewSet(viewsets.ModelViewSet):
             description=f"Member role changed to {updated.get_role_display()}.",
         )
 
-    def perform_destroy(self, instance):
+    @action(detail=True, methods=["post"])
+    @transaction.atomic
+    def deactivate(self, request, pk=None):
+        instance = get_object_or_404(
+            self.get_queryset().select_for_update(of=("self",)),
+            pk=pk,
+        )
+        if instance.user_id == request.user.pk:
+            raise serializers.ValidationError(
+                {"membership": "You cannot deactivate your own access."}
+            )
         if instance.role == Membership.Role.OWNER:
             raise serializers.ValidationError(
-                {"membership": "The workspace owner cannot be removed."}
+                {"membership": "The workspace owner cannot be deactivated."}
             )
-        organization = instance.organization
-        target_id = str(instance.pk)
-        user_email = instance.user.email
-        instance.delete()
-        AuditEvent.objects.create(
-            organization=organization,
-            actor=self.request.user,
-            event_type="membership.removed",
-            object_type="core.membership",
-            object_id=target_id,
-            description=f"{user_email} was removed from the workspace.",
-        )
+        if instance.user.is_active:
+            instance.user.is_active = False
+            instance.user.save(update_fields=["is_active"])
+            record_audit(
+                organization=instance.organization,
+                actor=request.user,
+                event_type="membership.deactivated",
+                target=instance,
+                description=f"Access deactivated for {instance.user.email}.",
+            )
+        return Response(self.get_serializer(instance).data)
 
 
 class InvitationViewSet(viewsets.ModelViewSet):
@@ -911,16 +926,42 @@ class InvitationViewSet(viewsets.ModelViewSet):
                 description=f"Invitation for {instance.email} revoked.",
             )
 
+    @action(detail=True, methods=["post"])
+    @transaction.atomic
+    def resend(self, request, pk=None):
+        invitation = get_object_or_404(
+            self.get_queryset().select_for_update(of=("self",)),
+            pk=pk,
+        )
+        if invitation.accepted_at:
+            raise serializers.ValidationError(
+                {"invitation": "An accepted invitation cannot be resent."}
+            )
+        if invitation.revoked_at:
+            raise serializers.ValidationError(
+                {"invitation": "A revoked invitation cannot be resent."}
+            )
+        raw_token, token_hash = new_invitation_token()
+        invitation.token_hash = token_hash
+        invitation.expires_at = timezone.now() + timedelta(days=7)
+        invitation.save(update_fields=["token_hash", "expires_at"])
+        send_invitation_email(invitation, raw_token)
+        record_audit(
+            organization=invitation.organization,
+            actor=request.user,
+            event_type="invitation.resent",
+            target=invitation,
+            description=f"Invitation resent to {invitation.email}.",
+            metadata={"role": invitation.role},
+        )
+        return Response(self.get_serializer(invitation).data)
+
 
 class AcceptInvitationView(APIView):
     permission_classes = [IsAuthenticated, VerifiedUser]
 
     @transaction.atomic
     def post(self, request):
-        if request_membership(request):
-            raise serializers.ValidationError(
-                {"invitation": "This account already belongs to a workspace."}
-            )
         raw_token = request.data.get("token", "")
         if not raw_token:
             raise serializers.ValidationError({"token": "This field is required."})
@@ -930,9 +971,27 @@ class AcceptInvitationView(APIView):
             ),
             token_hash=invitation_token_hash(raw_token),
         )
-        if invitation.status != "pending":
+        invitation_status = invitation.status
+        if invitation_status == "expired":
             raise serializers.ValidationError(
-                {"token": "This invitation is no longer available."}
+                {
+                    "token": (
+                        "This invitation has expired. Ask an organization "
+                        "owner to resend it."
+                    )
+                }
+            )
+        if invitation_status == "accepted":
+            raise serializers.ValidationError(
+                {"token": "This invitation has already been used."}
+            )
+        if invitation_status == "revoked":
+            raise serializers.ValidationError(
+                {"token": "This invitation has been revoked."}
+            )
+        if request_membership(request):
+            raise serializers.ValidationError(
+                {"invitation": "This account already belongs to a workspace."}
             )
         if not secrets.compare_digest(
             invitation.email.lower(), request.user.email.lower()

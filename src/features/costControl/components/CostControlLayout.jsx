@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  ArrowLeft,
   Building2,
   FolderKanban,
   Landmark,
   LayoutDashboard,
   ListTree,
   LogOut,
+  UsersRound,
 } from "lucide-react";
 import { Link, NavLink, Outlet } from "react-router-dom";
 import {
@@ -29,6 +29,7 @@ const NAVIGATION = [
   { to: "/cost-control/entities", label: "Entities", Icon: Landmark },
   { to: "/cost-control/projects", label: "Projects", Icon: FolderKanban },
   { to: "/cost-control/cost-codes", label: "Cost codes", Icon: ListTree },
+  { to: "/cost-control/members", label: "Members", Icon: UsersRound, ownerOnly: true },
 ];
 
 export function CostControlLayout({
@@ -82,10 +83,10 @@ export function CostControlLayout({
   return (
     <div className="cost-control-shell ui">
       <header className="cost-control-app-header">
-        <Link className="cost-control-brand" to="/" aria-label="BuildSight opportunities">
+        <Link className="cost-control-brand" to="/cost-control" aria-label="BuildSight Cost Control home">
           <span className="brand-mark"><Building2 size={19} /></span>
           <span>
-            <strong className="brand-name">BuildSight AI</strong>
+            <strong className="brand-name">BuildSight</strong>
             <small className="brand-subtitle">
               {(session.organization?.name || "ORGANIZATION WORKSPACE").toUpperCase()}
             </small>
@@ -110,12 +111,9 @@ export function CostControlLayout({
       </header>
 
       <div className="cost-control-navigation-row">
-        <Link className="cost-control-back-link" to="/">
-          <ArrowLeft size={15} /> Back to opportunities
-        </Link>
         {!capabilities.blocked && (
           <nav className="cost-control-primary-nav" aria-label="Cost control">
-            {NAVIGATION.map(({ to, label, Icon, end }) => (
+            {NAVIGATION.filter(({ ownerOnly }) => !ownerOnly || capabilities.canManageMembers).map(({ to, label, Icon, end }) => (
               <NavLink
                 key={to}
                 to={to}
@@ -127,6 +125,11 @@ export function CostControlLayout({
               </NavLink>
             ))}
           </nav>
+        )}
+        {session.productAccess?.canAccessLegacyOpportunities && (
+          <Link className="cost-control-product-switch" to="/opportunities">
+            Opportunities
+          </Link>
         )}
       </div>
 

@@ -370,6 +370,7 @@ function sessionPayload(state) {
                   : "Owner",
           }
         : null,
+    product_access: state.productAccess,
   };
 }
 
@@ -393,6 +394,31 @@ async function installCostControlApiMock(page, options = {}) {
       options.organization === undefined ? ORGANIZATION : options.organization,
     role,
     user: options.user || USERS[role] || USERS.owner,
+    productAccess: options.productAccess || {
+      mode: "COST_CONTROL",
+      can_access_cost_control: true,
+      can_access_legacy_opportunities: false,
+      default_path: "/cost-control",
+    },
+    memberships: structuredClone(options.memberships || [
+      {
+        id: "cost-control-membership",
+        user: USERS.owner,
+        role: "owner",
+        role_label: "Owner",
+        is_active: true,
+      },
+      {
+        id: "cost-control-viewer-membership",
+        user: USERS.viewer,
+        role: "viewer",
+        role_label: "Viewer",
+        is_active: true,
+      },
+    ]),
+    invitations: structuredClone(options.invitations || []),
+    invitationToken: options.invitationToken || "valid-invitation-token",
+    invitationFailure: options.invitationFailure || null,
     entities: (options.entities || []).map((item) => entity(item)),
     projects: (options.projects || []).map((item) => project(item)),
     phases: (options.phases || []).map((item) => phase(item)),
@@ -440,6 +466,21 @@ async function installCostControlApiMock(page, options = {}) {
     if (path === "/api/auth/session/" && method === "GET") {
       return fulfillJson(route, sessionPayload(state));
     }
+    if (path === "/api/auth/login/" && method === "POST") {
+      state.authenticated = true;
+      state.user = options.invitedUser || state.user;
+      return fulfillJson(route, { detail: "Signed in." });
+    }
+    if (path === "/api/auth/register/" && method === "POST") {
+      state.user = {
+        id: "registered-invitee",
+        email: body.email,
+        first_name: body.first_name,
+        last_name: body.last_name,
+        email_verified: false,
+      };
+      return fulfillJson(route, state.user, 201);
+    }
     if (path === "/api/auth/logout/" && method === "POST") {
       state.authenticated = false;
       return fulfillJson(route, { detail: "Logged out." });
@@ -473,7 +514,72 @@ async function installCostControlApiMock(page, options = {}) {
       });
     }
     if (path === "/api/memberships/" && method === "GET") {
-      return fulfillJson(route, []);
+      return fulfillJson(route, state.memberships);
+    }
+    const membershipDetail = path.match(/^\/api\/memberships\/([^/]+)\/$/);
+    if (membershipDetail && method === "PATCH") {
+      const member = state.memberships.find((item) => item.id === membershipDetail[1]);
+      if (!member) return fulfillJson(route, { detail: "Not found." }, 404);
+      member.role = body.role;
+      member.role_label = body.role === "viewer" ? "Viewer" : "Team Member";
+      return fulfillJson(route, member);
+    }
+    const membershipDeactivate = path.match(/^\/api\/memberships\/([^/]+)\/deactivate\/$/);
+    if (membershipDeactivate && method === "POST") {
+      const member = state.memberships.find((item) => item.id === membershipDeactivate[1]);
+      if (!member) return fulfillJson(route, { detail: "Not found." }, 404);
+      member.is_active = false;
+      return fulfillJson(route, member);
+    }
+    if (path === "/api/invitations/" && method === "GET") {
+      return fulfillJson(route, state.invitations);
+    }
+    if (path === "/api/invitations/" && method === "POST") {
+      const invitation = {
+        id: `invitation-${state.invitations.length + 1}`,
+        email: body.email,
+        role: body.role,
+        role_label: body.role === "viewer" ? "Viewer" : "Team Member",
+        status: "pending",
+        expires_at: "2026-08-08T12:00:00Z",
+      };
+      state.invitations.push(invitation);
+      return fulfillJson(route, invitation, 201);
+    }
+    const invitationResend = path.match(/^\/api\/invitations\/([^/]+)\/resend\/$/);
+    if (invitationResend && method === "POST") {
+      const invitation = state.invitations.find((item) => item.id === invitationResend[1]);
+      if (!invitation) return fulfillJson(route, { detail: "Not found." }, 404);
+      invitation.status = "pending";
+      invitation.expires_at = "2026-08-15T12:00:00Z";
+      return fulfillJson(route, invitation);
+    }
+    const invitationDetail = path.match(/^\/api\/invitations\/([^/]+)\/$/);
+    if (invitationDetail && method === "DELETE") {
+      const invitation = state.invitations.find((item) => item.id === invitationDetail[1]);
+      if (invitation) invitation.status = "revoked";
+      return route.fulfill({ status: 204, body: "" });
+    }
+    if (path === "/api/invitations/accept/" && method === "POST") {
+      if (state.invitationFailure) {
+        return fulfillJson(
+          route,
+          state.invitationFailure.body || { token: state.invitationFailure.message },
+          state.invitationFailure.status || 400,
+        );
+      }
+      if (body.token !== state.invitationToken) {
+        return fulfillJson(route, { detail: "Not found." }, 404);
+      }
+      state.organization = ORGANIZATION;
+      state.role = "viewer";
+      state.productAccess = {
+        mode: "COST_CONTROL",
+        can_access_cost_control: true,
+        can_access_legacy_opportunities: false,
+        default_path: "/cost-control",
+      };
+      return fulfillJson(route, state.memberships[1]);
     }
     if (path === "/api/opportunities/search/" && method === "GET") {
       return fulfillJson(route, {
@@ -1212,28 +1318,239 @@ async function fillProjectForm(page, values = {}) {
     .fill(values.projectType || "Adaptive-reuse laboratory");
 }
 
-test("legacy navigation opens Cost Control and preserves the opportunity home", async ({
+test("cost-control customers land in Cost Control and cannot enter legacy routes", async ({
   page,
 }) => {
   const browserErrors = watchBrowserErrors(page);
-  await installCostControlApiMock(page);
+  const state = await installCostControlApiMock(page);
 
   await page.goto("/");
   await expect(
-    page.getByRole("heading", { name: "Saved opportunities" }),
-  ).toBeVisible();
-  await page.getByRole("link", { name: "Cost Control" }).click();
-  await expect(page).toHaveURL(/\/cost-control\/?$/);
-  await expect(
     page.getByRole("heading", { name: "Cost control overview" }),
   ).toBeVisible();
-  await page.getByRole("link", { name: "Back to opportunities" }).click();
-  await expect(page).toHaveURL(/\/$/);
-  await expect(
-    page.getByRole("heading", { name: "Saved opportunities" }),
-  ).toBeVisible();
+  await expect(page).toHaveURL(/\/cost-control\/?$/);
+  await expect(page.getByRole("link", { name: "Back to opportunities" })).toHaveCount(0);
+
+  await page.goto("/opportunities");
+  await expect(page).toHaveURL(/\/cost-control\/?$/);
+  await expect(page.getByRole("heading", { name: "Saved opportunities" })).toHaveCount(0);
+  expect(state.calls.filter((call) => call.path === "/api/opportunities/search/")).toHaveLength(0);
   await expectNoBrokenValues(page);
   expect(browserErrors).toEqual([]);
+});
+
+test("BOTH product access exposes an explicit switch without legacy fallthrough", async ({ page }) => {
+  await installCostControlApiMock(page, {
+    productAccess: {
+      mode: "BOTH",
+      can_access_cost_control: true,
+      can_access_legacy_opportunities: true,
+      default_path: "/cost-control",
+    },
+  });
+
+  await page.goto("/");
+  await expect(page).toHaveURL(/\/cost-control\/?$/);
+  await page.getByRole("link", { name: "Opportunities" }).click();
+  await expect(page).toHaveURL(/\/opportunities\/?$/);
+  await expect(page.getByRole("heading", { name: "Saved opportunities" })).toBeVisible();
+  await page.getByRole("link", { name: "Cost Control" }).click();
+  await expect(page).toHaveURL(/\/cost-control\/?$/);
+});
+
+test("legacy-only product access redirects Cost Control without exposing its switch", async ({ page }) => {
+  await installCostControlApiMock(page, {
+    productAccess: {
+      mode: "LEGACY_OPPORTUNITIES",
+      can_access_cost_control: false,
+      can_access_legacy_opportunities: true,
+      default_path: "/",
+    },
+  });
+  await page.goto("/cost-control/projects");
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.getByRole("heading", { name: "Saved opportunities" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Cost Control" })).toHaveCount(0);
+});
+
+test("malformed product access fails closed", async ({ page }) => {
+  await installCostControlApiMock(page, {
+    productAccess: {
+      mode: "COST_CONTROL",
+      can_access_cost_control: false,
+      can_access_legacy_opportunities: true,
+      default_path: "/",
+    },
+  });
+  await page.goto("/cost-control");
+  await expect(page.getByRole("heading", { name: "Product access unavailable" })).toBeVisible();
+});
+
+test("login success uses server product access and lands in Cost Control", async ({ page }) => {
+  await installCostControlApiMock(page, { authenticated: false });
+  await page.goto("/login");
+  await page.getByLabel("Work email").fill("owner@example.test");
+  await page.getByLabel("Password").fill("not-a-real-password");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page).toHaveURL(/\/cost-control\/?$/);
+  await expect(page.getByRole("heading", { name: "Cost control overview" })).toBeVisible();
+});
+
+test("invitation link preserves a transient token through login and enters the intended workspace", async ({ page }) => {
+  const state = await installCostControlApiMock(page, {
+    authenticated: false,
+    organization: null,
+    role: "",
+    invitedUser: USERS.viewer,
+  });
+
+  await page.goto(`/accept-invitation?token=${state.invitationToken}`);
+  await expect(page).toHaveURL("/accept-invitation");
+  await expect(page.getByRole("heading", { name: "Join your BuildSight workspace" })).toBeVisible();
+  expect(await page.evaluate(() => window.history.state?.buildsightInvitationToken)).toBeUndefined();
+  await page.getByRole("button", { name: "Sign in to accept" }).click();
+  await page.getByLabel("Work email").fill(USERS.viewer.email);
+  await page.getByLabel("Password").fill("not-a-real-password");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("heading", { name: "Accept your invitation" })).toBeVisible();
+  await page.getByRole("button", { name: "Accept invitation" }).click();
+
+  await expect(page).toHaveURL(/\/cost-control\/?$/);
+  await expect(page.getByRole("heading", { name: "Cost control overview" })).toBeVisible();
+  expect(state.organization.id).toBe(ORGANIZATION.id);
+  expect(state.calls.filter((call) => call.path === "/api/invitations/accept/")).toEqual([
+    expect.objectContaining({ method: "POST", body: { token: state.invitationToken } }),
+  ]);
+  expect(await page.evaluate(() => window.history.state?.buildsightInvitationToken)).toBeUndefined();
+});
+
+test("invitation registration handoff retains the invitation without leaving it in the URL", async ({ page }) => {
+  const state = await installCostControlApiMock(page, {
+    authenticated: false,
+    organization: null,
+    role: "",
+  });
+  await page.goto(`/accept-invitation?token=${state.invitationToken}`);
+  await page.getByRole("button", { name: "Create an account" }).click();
+  await page.getByLabel("First name").fill("Invited");
+  await page.getByLabel("Last name").fill("Viewer");
+  await page.getByLabel("Work email").fill("invited@example.test");
+  await page.locator("#input-password").fill("a-long-test-password");
+  await page.getByLabel("Confirm password").fill("a-long-test-password");
+  await page.getByRole("button", { name: "Create account" }).click();
+  await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
+  await expect(page).toHaveURL("/accept-invitation");
+  expect(await page.evaluate(() => window.history.state?.buildsightInvitationToken)).toBeUndefined();
+
+  state.user.email_verified = true;
+  await page.getByRole("button", { name: "I have verified my email" }).click();
+  await expect(page.getByRole("heading", { name: "Sign in to your workspace" })).toBeVisible();
+  await page.getByLabel("Work email").fill("invited@example.test");
+  await page.getByLabel("Password").fill("a-long-test-password");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("heading", { name: "Accept your invitation" })).toBeVisible();
+  await page.getByRole("button", { name: "Accept invitation" }).click();
+  await expect(page).toHaveURL(/\/cost-control\/?$/);
+  await expect(page.getByRole("heading", { name: "Cost control overview" })).toBeVisible();
+  expect(await page.evaluate(() => window.history.state?.buildsightInvitationToken)).toBeUndefined();
+});
+
+for (const invitationCase of [
+  { name: "expired", title: "Invitation expired", failure: { status: 400, message: "This invitation has expired. Ask an organization owner to resend it." } },
+  { name: "already used", title: "Invitation already used", failure: { status: 400, message: "This invitation has already been used." } },
+  { name: "revoked", title: "Invitation revoked", failure: { status: 400, message: "This invitation has been revoked." } },
+  { name: "wrong email", title: "Use the invited email address", failure: { status: 403, body: { detail: "Log in with the email address that received this invitation." } } },
+  { name: "invalid", title: "Invitation not found", failure: { status: 404, body: { detail: "Not found." } } },
+]) {
+  test(`${invitationCase.name} invitation renders a safe terminal state`, async ({ page }) => {
+    const state = await installCostControlApiMock(page, {
+      organization: null,
+      role: "",
+      invitationFailure: invitationCase.failure,
+    });
+    await page.goto(`/accept-invitation?token=${state.invitationToken}`);
+    await page.getByRole("button", { name: "Accept invitation" }).click();
+    await expect(page.getByRole("heading", { name: invitationCase.title })).toBeVisible();
+    await expect(page).toHaveURL("/accept-invitation");
+  });
+}
+
+test("owners manage roles, deactivation, and pending invitations without deleting membership history", async ({ page }) => {
+  const state = await installCostControlApiMock(page, {
+    invitations: [{
+      id: "pending-invitation",
+      email: "pending@example.test",
+      role: "team_member",
+      role_label: "Team Member",
+      status: "expired",
+      expires_at: "2026-07-31T12:00:00Z",
+    }],
+  });
+  await page.goto("/cost-control/members");
+  await expect(page.getByRole("heading", { name: "Members" })).toBeVisible();
+  await expect(page.getByRole("table", { name: "Organization members" })).toContainText(USERS.viewer.email);
+
+  await page.getByLabel(`Role for ${USERS.viewer.email}`).selectOption("team_member");
+  await expect.poll(() => state.memberships[1].role).toBe("team_member");
+
+  await page.getByRole("button", { name: "Deactivate access" }).click();
+  await page.getByRole("dialog", { name: "Deactivate member access?" }).getByRole("button", { name: "Deactivate access" }).click();
+  await expect.poll(() => state.memberships[1].is_active).toBe(false);
+  expect(state.memberships).toHaveLength(2);
+
+  await page.getByLabel("Email address").fill("new-member@example.test");
+  await page.getByLabel("Workspace role").selectOption("viewer");
+  await page.getByRole("button", { name: "Send invitation" }).click();
+  await expect(page.getByRole("table", { name: "Pending invitations" })).toContainText("new-member@example.test");
+
+  const pendingRow = page.getByRole("table", { name: "Pending invitations" }).getByRole("row", { name: /pending@example\.test/ });
+  await pendingRow.getByRole("button", { name: "Resend" }).click();
+  await expect.poll(() => state.invitations[0].status).toBe("pending");
+  await pendingRow.getByRole("button", { name: "Revoke" }).click();
+  await expect.poll(() => state.invitations[0].status).toBe("revoked");
+});
+
+test("team members and viewers receive no member-management navigation or controls", async ({ page }) => {
+  const state = await installCostControlApiMock(page, { role: "viewer" });
+  await page.goto("/cost-control");
+  await expect(page.getByRole("link", { name: "Members" })).toHaveCount(0);
+  await page.goto("/cost-control/members");
+  await expect(page.getByRole("heading", { name: "Owner access required" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Send invitation" })).toHaveCount(0);
+  expect(state.calls.filter((call) => ["/api/memberships/", "/api/invitations/"].includes(call.path))).toHaveLength(0);
+});
+
+test("authenticated Cost Control rendering failures show a safe recovery screen", async ({ page }) => {
+  const state = await installCostControlApiMock(page, {
+    organization: { ...ORGANIZATION, name: {} },
+  });
+  await page.goto("/cost-control");
+  await expect(page.getByRole("heading", { name: "Cost Control could not display this page" })).toBeVisible();
+  state.organization.name = "Recovered Cost Control Organization";
+  await page.getByRole("button", { name: "Return to Cost Control" }).click();
+  await expect(page.getByRole("heading", { name: "Cost control overview" })).toBeVisible();
+});
+
+test("dirty draft rows block route changes while clean budgets navigate immediately", async ({ page }) => {
+  await installCostControlApiMock(page, livingBudgetScenario());
+  const budgetUrl = `/cost-control/projects/${IDS.project}/budgets/${IDS.budget}`;
+  await page.goto(budgetUrl);
+
+  const projectSections = page.getByRole("navigation", { name: /sections$/i });
+  await projectSections.getByRole("link", { name: "Overview", exact: true }).click();
+  await expect(page).toHaveURL(`/cost-control/projects/${IDS.project}`);
+  await expect(page.getByRole("dialog", { name: "Discard unsaved budget changes?" })).toHaveCount(0);
+  await page.goBack();
+
+  await page.getByLabel("Original budget for 01-000").fill("250000.00");
+  await projectSections.getByRole("link", { name: "Overview", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Discard unsaved budget changes?" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(page).toHaveURL(budgetUrl);
+  await projectSections.getByRole("link", { name: "Overview", exact: true }).click();
+  await dialog.getByRole("button", { name: "Discard and leave" }).click();
+  await expect(page).toHaveURL(`/cost-control/projects/${IDS.project}`);
 });
 
 test("unauthenticated cost-control deep links use the existing sign-in behavior", async ({

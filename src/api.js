@@ -422,6 +422,48 @@ export function listMemberships() {
   return api("/api/memberships/");
 }
 
+export function updateMembershipRole(membershipId, role) {
+  return api(`/api/memberships/${encodeURIComponent(membershipId)}/`, {
+    method: "PATCH",
+    body: { role },
+  });
+}
+
+export function deactivateMembership(membershipId) {
+  return api(
+    `/api/memberships/${encodeURIComponent(membershipId)}/deactivate/`,
+    { method: "POST", body: {} },
+  );
+}
+
+export function listInvitations() {
+  return api("/api/invitations/");
+}
+
+export function createInvitation(values) {
+  return api("/api/invitations/", { method: "POST", body: values });
+}
+
+export function resendInvitation(invitationId) {
+  return api(
+    `/api/invitations/${encodeURIComponent(invitationId)}/resend/`,
+    { method: "POST", body: {} },
+  );
+}
+
+export function revokeInvitation(invitationId) {
+  return api(`/api/invitations/${encodeURIComponent(invitationId)}/`, {
+    method: "DELETE",
+  });
+}
+
+export function acceptInvitation(token) {
+  return api("/api/invitations/accept/", {
+    method: "POST",
+    body: { token },
+  });
+}
+
 export function listTasks(filters = {}) {
   return api(queryPath("/api/tasks/", filters));
 }

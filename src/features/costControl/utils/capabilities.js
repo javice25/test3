@@ -19,6 +19,7 @@ const NO_ACCESS = Object.freeze({
   canActivateBudget: false,
   canArchiveBudget: false,
   canUpdateBudgetForecast: false,
+  canManageMembers: false,
   readOnly: true,
 });
 
@@ -38,6 +39,7 @@ const CAPABILITIES = Object.freeze({
     canActivateBudget: true,
     canArchiveBudget: true,
     canUpdateBudgetForecast: true,
+    canManageMembers: true,
     readOnly: false,
   }),
   [COST_CONTROL_ROLES.TEAM_MEMBER]: Object.freeze({
@@ -55,6 +57,7 @@ const CAPABILITIES = Object.freeze({
     canActivateBudget: false,
     canArchiveBudget: false,
     canUpdateBudgetForecast: true,
+    canManageMembers: false,
     readOnly: false,
   }),
   [COST_CONTROL_ROLES.VIEWER]: Object.freeze({
@@ -72,6 +75,7 @@ const CAPABILITIES = Object.freeze({
     canActivateBudget: false,
     canArchiveBudget: false,
     canUpdateBudgetForecast: false,
+    canManageMembers: false,
     readOnly: true,
   }),
 });
@@ -111,6 +115,7 @@ const ACTION_CAPABILITY = Object.freeze({
   archive_budget: "canArchiveBudget",
   forecast: "canUpdateBudgetForecast",
   update_budget_forecast: "canUpdateBudgetForecast",
+  manage_members: "canManageMembers",
 });
 
 export function canPerformCostControlAction(roleOrSession, action) {

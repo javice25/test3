@@ -65,6 +65,8 @@ class AuthenticationTests(APITestCase):
         self.assertEqual(user.email, "owner@example.com")
         self.assertIsNone(user.email_verified_at)
         self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[-1].subject, "Verify your BuildSight email")
+        self.assertNotIn("BuildSight AI", mail.outbox[-1].body)
 
         login_response = self.post_with_csrf(
             reverse("login"),
@@ -123,6 +125,8 @@ class AuthenticationTests(APITestCase):
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[-1].subject, "Reset your BuildSight password")
+        self.assertNotIn("BuildSight AI", mail.outbox[-1].body)
         reset_token = self.email_token()
 
         new_password = "A-Different-Secure-Password-739!"

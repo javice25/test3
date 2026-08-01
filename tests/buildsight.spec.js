@@ -1519,6 +1519,12 @@ function sessionPayload(state) {
                 : "Owner",
         }
       : null,
+    product_access: {
+      mode: "LEGACY_OPPORTUNITIES",
+      can_access_cost_control: false,
+      can_access_legacy_opportunities: true,
+      default_path: "/",
+    },
   };
 }
 
@@ -3940,7 +3946,10 @@ test("registration, verification, and password recovery remain available", async
   await expect(
     page.getByRole("heading", { name: "Sign in to your workspace" }),
   ).toBeVisible();
-  await expect(page.locator(".auth-stage-line span")).toHaveCount(9);
+  await expect(
+    page.getByRole("heading", { name: "Control project costs with confidence." }),
+  ).toBeVisible();
+  await expect(page.getByText("CONNECTED PROJECT FINANCIALS")).toBeVisible();
 
   await page.getByRole("button", { name: "Create an account" }).click();
   await page.getByLabel("First name").fill("Avery");

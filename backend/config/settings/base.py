@@ -1,3 +1,4 @@
+import json
 import os
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -23,6 +24,19 @@ def env_list(name, default):
     if not value:
         return list(default)
     return [item.strip() for item in value.split(",") if item.strip()]
+
+
+def env_json_object(name, default):
+    value = os.getenv(name)
+    if value is None:
+        return dict(default)
+    try:
+        parsed = json.loads(value)
+    except (TypeError, ValueError) as exc:
+        raise ImproperlyConfigured(f"{name} must be a JSON object.") from exc
+    if not isinstance(parsed, dict):
+        raise ImproperlyConfigured(f"{name} must be a JSON object.")
+    return parsed
 
 
 def env_int(name, default, *, minimum=None):
@@ -85,6 +99,19 @@ DATABASES = {
         )
     )
 }
+
+# Product access remains server-authoritative without a schema change. Keys in
+# the override map may be an organization UUID/slug or use an explicit
+# ``uuid:``/``slug:`` prefix. Unknown configured modes fail closed at request
+# time. New organizations use Cost Control unless deliberately overridden.
+BUILDSIGHT_DEFAULT_PRODUCT_MODE = os.getenv(
+    "BUILDSIGHT_DEFAULT_PRODUCT_MODE",
+    "COST_CONTROL",
+).strip().upper()
+BUILDSIGHT_PRODUCT_MODE_OVERRIDES = env_json_object(
+    "BUILDSIGHT_PRODUCT_MODE_OVERRIDES",
+    {},
+)
 
 INSTALLED_APPS = [
     "django.contrib.admin",
@@ -194,7 +221,7 @@ EMAIL_BACKEND = os.getenv(
     "EMAIL_BACKEND", "django.core.mail.backends.console.EmailBackend"
 )
 DEFAULT_FROM_EMAIL = os.getenv(
-    "DEFAULT_FROM_EMAIL", "BuildSight AI <no-reply@localhost>"
+    "DEFAULT_FROM_EMAIL", "BuildSight <no-reply@localhost>"
 )
 EMAIL_VERIFICATION_MAX_AGE_SECONDS = int(
     os.getenv("EMAIL_VERIFICATION_MAX_AGE_SECONDS", "86400")

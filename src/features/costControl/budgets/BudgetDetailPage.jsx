@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Archive, ArrowLeft, LockKeyhole, Pencil, Rocket } from "lucide-react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useBeforeUnload, useBlocker, useParams } from "react-router-dom";
 
 import {
   activateBudget,
@@ -71,6 +71,25 @@ export default function BudgetDetailPage() {
   const [archiveError, setArchiveError] = useState("");
   const [archiveBusy, setArchiveBusy] = useState(false);
   const requestRef = useRef(0);
+  const hasUnsavedChanges = lineEditsDirty;
+  const navigationBlocker = useBlocker(
+    useCallback(
+      ({ currentLocation, nextLocation }) =>
+        hasUnsavedChanges &&
+        `${currentLocation.pathname}${currentLocation.search}` !==
+          `${nextLocation.pathname}${nextLocation.search}`,
+      [hasUnsavedChanges],
+    ),
+  );
+
+  useBeforeUnload(
+    useCallback((event) => {
+      if (!hasUnsavedChanges) return;
+      event.preventDefault();
+      event.returnValue = "";
+    }, [hasUnsavedChanges]),
+    { capture: true },
+  );
 
   const load = useCallback(async (options = {}) => {
     const background = options?.background === true;
@@ -404,6 +423,15 @@ export default function BudgetDetailPage() {
           setArchiveReasonError("");
           setArchiveError("");
         }}
+      />
+
+      <ConfirmationDialog
+        open={navigationBlocker.state === "blocked"}
+        title="Discard unsaved budget changes?"
+        message="This draft has unsaved changes. Leaving now will discard the values you entered."
+        confirmLabel="Discard and leave"
+        onConfirm={() => navigationBlocker.proceed?.()}
+        onCancel={() => navigationBlocker.reset?.()}
       />
     </>
   );

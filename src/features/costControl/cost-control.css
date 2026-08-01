@@ -127,6 +127,25 @@
   color: #14312a;
 }
 
+.cost-control-product-switch {
+  display: inline-flex;
+  min-height: 36px;
+  align-items: center;
+  padding: 7px 11px;
+  border: 1px solid #cfc5b0;
+  border-radius: 8px;
+  color: #4f4b42;
+  background: #fffdf7;
+  font-size: 11px;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.cost-control-product-switch:hover {
+  color: #14312a;
+  border-color: #a99b7e;
+}
+
 .cost-control-primary-nav,
 .cost-control-section-nav,
 .cc-project-tabs {
@@ -184,6 +203,110 @@
   width: min(100%, 1240px);
   margin: 0 auto;
   padding: 38px 24px 76px;
+}
+
+.cost-control-recovery {
+  display: grid;
+  min-height: 100vh;
+  place-items: center;
+  padding: 32px;
+  color: #23211c;
+  background: #f4efe4;
+}
+
+.cost-control-recovery-card {
+  width: min(100%, 560px);
+  padding: 32px;
+  border: 1px solid #d8cfbd;
+  border-radius: 14px;
+  background: #fbf8f1;
+  box-shadow: 0 14px 38px rgba(31, 48, 40, 0.1);
+}
+
+.cost-control-recovery-card h1 {
+  margin: 12px 0 10px;
+  font-size: 32px;
+}
+
+.cost-control-recovery-card > p:not(.cost-control-eyebrow) {
+  margin: 0 0 20px;
+  color: #68665e;
+  line-height: 1.6;
+}
+
+.cc-member-you {
+  width: fit-content;
+  margin-top: 4px;
+  padding: 2px 5px;
+  border-radius: 999px;
+  color: #31594d !important;
+  background: #e6efe9;
+  font-size: 8px !important;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.cost-control-table select,
+.cc-member-invite-form input,
+.cc-member-invite-form select {
+  min-height: 38px;
+  padding: 8px 10px;
+  border: 1px solid #d3cab7;
+  border-radius: 8px;
+  color: #292720;
+  background: #fffefa;
+  font: inherit;
+}
+
+.cc-member-invite-form {
+  display: grid;
+  grid-template-columns: minmax(240px, 1fr) minmax(180px, 0.45fr) auto;
+  align-items: end;
+  gap: 12px;
+}
+
+.cc-member-invite-form label,
+.cc-member-invite-form label > span {
+  display: grid;
+  gap: 6px;
+}
+
+.cc-member-invite-form label > span {
+  color: #68665e;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.cc-member-invite-form .primary-button {
+  min-height: 40px;
+}
+
+.cc-member-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.cost-control-danger-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #923e2c;
+}
+
+.cc-empty-copy {
+  margin: 0;
+  color: #68665e;
+  font-size: 13px;
+}
+
+@media (max-width: 760px) {
+  .cc-member-invite-form {
+    grid-template-columns: 1fr;
+  }
 }
 
 .cc-page {

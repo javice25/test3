@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, Route, Routes } from "react-router-dom";
+import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import {
   AlertTriangle,
   Archive,
@@ -40,6 +40,7 @@ import {
 } from "lucide-react";
 import {
   aiAnalysisAction,
+  acceptInvitation,
   api,
   approveStageApproval,
   archiveDocument,
@@ -79,7 +80,12 @@ import {
   updateTask,
 } from "./api.js";
 import AcquisitionStage from "./AcquisitionStage.jsx";
+import { CostControlErrorBoundary } from "./features/costControl/components/index.js";
 import CostControlRoutes from "./features/costControl/routes/CostControlRoutes.jsx";
+import {
+  hasAnyProductAccess,
+  normalizeProductAccess,
+} from "./productAccess.js";
 
 const AI_VERIFICATION_NOTICE =
   "Zoning, title, market, legal, and regulatory information has not been independently verified.";
@@ -333,6 +339,7 @@ function sessionFrom(payload) {
     organization,
     organizations,
     role,
+    productAccess: normalizeProductAccess(payload),
   };
 }
 
@@ -1794,16 +1801,39 @@ function routeName() {
   if (path.endsWith("/forgot-password")) return "forgot";
   if (path.endsWith("/reset-password")) return "reset";
   if (path.endsWith("/verify-email")) return "verify";
+  if (path.endsWith("/accept-invitation")) return "invitation";
   return "login";
+}
+
+function invitationTokenFromRoute() {
+  if (routeName() !== "invitation") return "";
+  const parameters = new URLSearchParams(window.location.search);
+  return String(parameters.get("token") || "").trim();
+}
+
+function sanitizeInvitationRoute() {
+  if (routeName() !== "invitation") return;
+  const parameters = new URLSearchParams(window.location.search);
+  if (!parameters.has("token")) return;
+  parameters.delete("token");
+  const search = parameters.toString();
+  const sanitizedUrl = `${window.location.pathname}${search ? `?${search}` : ""}${window.location.hash}`;
+  window.history.replaceState({ ...(window.history.state || {}) }, "", sanitizedUrl);
+}
+
+function clearInvitationRoute(destination) {
+  window.history.replaceState({ ...(window.history.state || {}) }, "", destination);
+  window.dispatchEvent(new PopStateEvent("popstate"));
 }
 
 function navigateAuth(route) {
   const path = route === "login" ? "/login" : `/${route}`;
-  window.history.pushState({}, "", path);
+  window.history.pushState({ ...(window.history.state || {}) }, "", path);
   window.dispatchEvent(new PopStateEvent("popstate"));
 }
 
 export default function App() {
+  const location = useLocation();
   const [session, setSession] = useState({
     status: "loading",
     authenticated: false,
@@ -1811,14 +1841,18 @@ export default function App() {
     organization: null,
     organizations: [],
     role: "",
+    productAccess: normalizeProductAccess(null),
   });
   const [pendingVerificationEmail, setPendingVerificationEmail] = useState("");
+  const [invitationToken, setInvitationToken] = useState(invitationTokenFromRoute);
 
   const refreshSession = async () => {
     setSession((current) => ({ ...current, status: "loading" }));
     try {
       const payload = await api("/api/auth/session/");
-      setSession({ status: "ready", ...sessionFrom(payload) });
+      const nextSession = { status: "ready", ...sessionFrom(payload) };
+      setSession(nextSession);
+      return nextSession;
     } catch (error) {
       if (error.status === 401 || error.status === 403) {
         setSession({
@@ -1828,6 +1862,7 @@ export default function App() {
           organization: null,
           organizations: [],
           role: "",
+          productAccess: normalizeProductAccess(null),
         });
       } else {
         setSession((current) => ({
@@ -1843,6 +1878,10 @@ export default function App() {
     await api("/api/auth/logout/", { method: "POST" });
     await refreshSession();
   };
+
+  useEffect(() => {
+    sanitizeInvitationRoute();
+  }, []);
 
   useEffect(() => {
     refreshSession();
@@ -1869,6 +1908,7 @@ export default function App() {
         pendingVerificationEmail={pendingVerificationEmail}
         setPendingVerificationEmail={setPendingVerificationEmail}
         onAuthenticated={refreshSession}
+        invitationToken={invitationToken}
       />
     );
   }
@@ -1883,31 +1923,86 @@ export default function App() {
     );
   }
 
+
+  if (invitationToken) {
+    return (
+      <InvitationAcceptance
+        token={invitationToken}
+        user={session.user}
+        onLogout={logout}
+        onAccepted={async () => {
+          const nextSession = await refreshSession();
+          const destination =
+            nextSession?.productAccess?.defaultPath || "/cost-control";
+          setInvitationToken("");
+          clearInvitationRoute(destination);
+        }}
+      />
+    );
+  }
+
+  if (location.pathname === "/accept-invitation") {
+    return <InvitationState kind="invalid" />;
+  }
+
   if (!session.organization) {
     return <OrganizationOnboarding session={session} onComplete={refreshSession} />;
   }
+
+  return <AuthenticatedProducts session={session} onSessionChanged={refreshSession} onLogout={logout} />;
+}
+
+function AuthenticatedProducts({ session, onSessionChanged, onLogout }) {
+  const access = session.productAccess;
+  if (!hasAnyProductAccess(access)) {
+    return (
+      <FullScreenState
+        title="Product access unavailable"
+        message="BuildSight could not verify access to a customer product for this workspace. Ask an organization owner or administrator to review the organization configuration."
+      />
+    );
+  }
+
+  const defaultPath = access.defaultPath || (access.canAccessCostControl ? "/cost-control" : "/");
+  const legacyApplication = (
+    <ProductApp
+      session={session}
+      onSessionChanged={onSessionChanged}
+      onLogout={onLogout}
+    />
+  );
+  const costControlApplication = (
+    <CostControlErrorBoundary>
+      <CostControlRoutes
+        session={session}
+        onSessionChanged={onSessionChanged}
+        onLogout={onLogout}
+      />
+    </CostControlErrorBoundary>
+  );
 
   return (
     <Routes>
       <Route
         path="/cost-control/*"
-        element={
-          <CostControlRoutes
-            session={session}
-            onSessionChanged={refreshSession}
-            onLogout={logout}
-          />
-        }
+        element={access.canAccessCostControl ? costControlApplication : <Navigate replace to="/" />}
       />
       <Route
+        path="/opportunities/*"
+        element={access.canAccessLegacyOpportunities ? legacyApplication : <Navigate replace to="/cost-control" />}
+      />
+      <Route
+        path="/"
+        element={defaultPath === "/cost-control" ? <Navigate replace to="/cost-control" /> : legacyApplication}
+      />
+      {['/login', '/register', '/forgot-password', '/reset-password', '/verify-email', '/accept-invitation'].map((path) => (
+        <Route key={path} path={path} element={<Navigate replace to={defaultPath} />} />
+      ))}
+      <Route
         path="*"
-        element={
-          <ProductApp
-            session={session}
-            onSessionChanged={refreshSession}
-            onLogout={logout}
-          />
-        }
+        element={access.canAccessLegacyOpportunities && !access.canAccessCostControl
+          ? legacyApplication
+          : <Navigate replace to={defaultPath} />}
       />
     </Routes>
   );
@@ -1942,14 +2037,20 @@ function AuthGateway({
   pendingVerificationEmail,
   setPendingVerificationEmail,
   onAuthenticated,
+  invitationToken,
 }) {
   const [route, setRoute] = useState(routeName);
+  const [invitationAuth, setInvitationAuth] = useState("intro");
 
   useEffect(() => {
     const onPopState = () => setRoute(routeName());
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
+
+  useEffect(() => {
+    if (invitationToken && route === "login") setInvitationAuth("login");
+  }, [invitationToken, route]);
 
   if (pendingVerificationEmail && route !== "verify") {
     return (
@@ -1994,6 +2095,35 @@ function AuthGateway({
     );
   }
 
+  if (invitationToken) {
+    if (invitationAuth === "login") {
+      return (
+        <LoginPage
+          onComplete={onAuthenticated}
+          onVerificationRequired={setPendingVerificationEmail}
+          onRegister={() => setInvitationAuth("register")}
+          onForgot={() => navigateAuth("forgot-password")}
+        />
+      );
+    }
+    if (invitationAuth === "register") {
+      return (
+        <RegisterPage
+          onComplete={(email) => setPendingVerificationEmail(email)}
+          onLogin={() => setInvitationAuth("login")}
+        />
+      );
+    }
+    return (
+      <InvitationHandoff
+        onLogin={() => setInvitationAuth("login")}
+        onRegister={() => setInvitationAuth("register")}
+      />
+    );
+  }
+
+  if (route === "invitation") return <InvitationState kind="invalid" />;
+
   return (
     <LoginPage
       onComplete={onAuthenticated}
@@ -2013,24 +2143,17 @@ function AuthFrame({ eyebrow, title, copy, children, footer }) {
             <Building2 size={19} />
           </span>
           <div>
-            <div className="brand-name">BuildSight AI</div>
-            <div className="brand-subtitle">DEVELOPMENT OPERATING SYSTEM</div>
+            <div className="brand-name">BuildSight</div>
+            <div className="brand-subtitle">PROJECT COST CONTROL</div>
           </div>
         </div>
         <div className="auth-story-content">
-          <div className="auth-kicker mono">THE DEVELOPMENT FLYWHEEL</div>
-          <h1 className="disp">One workspace from parcel to portfolio.</h1>
+          <div className="auth-kicker mono">CONNECTED PROJECT FINANCIALS</div>
+          <h1 className="disp">Control project costs with confidence.</h1>
           <p>
-            Keep every opportunity, decision, and stage visible to the team
-            responsible for moving it forward.
+            Keep project budgets, cost structures, and team decisions in one
+            secure organization workspace.
           </p>
-          <div className="auth-stage-line" aria-label="Nine-stage workflow">
-            {STAGES.map((stage, index) => (
-              <span key={stage.key} title={stage.label}>
-                {index + 1}
-              </span>
-            ))}
-          </div>
         </div>
         <div className="auth-trust mono">
           <ShieldCheck size={14} /> SECURE ORGANIZATION WORKSPACES
@@ -2046,6 +2169,135 @@ function AuthFrame({ eyebrow, title, copy, children, footer }) {
         </div>
       </main>
     </div>
+  );
+}
+
+function InvitationHandoff({ onLogin, onRegister }) {
+  return (
+    <AuthFrame
+      eyebrow="WORKSPACE INVITATION"
+      title="Join your BuildSight workspace"
+      copy="Sign in with the email address that received this invitation, or create an account with that address. Your invitation will be waiting after authentication."
+    >
+      <div className="invitation-handoff-actions">
+        <button className="primary-button full-button" type="button" onClick={onLogin}>
+          Sign in to accept
+        </button>
+        <button className="secondary-button full-button" type="button" onClick={onRegister}>
+          Create an account
+        </button>
+      </div>
+    </AuthFrame>
+  );
+}
+
+const INVITATION_STATES = {
+  invalid: {
+    title: "Invitation not found",
+    copy: "This invitation link is invalid or incomplete. Ask an organization owner to send a new invitation.",
+  },
+  expired: {
+    title: "Invitation expired",
+    copy: "This invitation has expired. Ask an organization owner to resend it from the Members page.",
+  },
+  used: {
+    title: "Invitation already used",
+    copy: "This invitation has already been accepted and cannot be used again.",
+  },
+  revoked: {
+    title: "Invitation revoked",
+    copy: "This invitation was revoked by an organization owner and can no longer be accepted.",
+  },
+  wrong_email: {
+    title: "Use the invited email address",
+    copy: "Sign out and use the email address that received this invitation.",
+  },
+  existing_membership: {
+    title: "Workspace access already exists",
+    copy: "This account already belongs to a workspace, so it cannot accept this invitation.",
+  },
+  error: {
+    title: "Invitation could not be accepted",
+    copy: "BuildSight could not complete this invitation. Check your connection and try again.",
+  },
+};
+
+function InvitationState({ kind, message, onRetry, onLogout }) {
+  const state = INVITATION_STATES[kind] || INVITATION_STATES.error;
+  return (
+    <AuthFrame eyebrow="WORKSPACE INVITATION" title={state.title} copy={message || state.copy}>
+      <div className="invitation-handoff-actions">
+        {onRetry && (
+          <button className="primary-button full-button" type="button" onClick={onRetry}>
+            Try again
+          </button>
+        )}
+        {onLogout && (
+          <button className="secondary-button full-button" type="button" onClick={onLogout}>
+            Sign out
+          </button>
+        )}
+      </div>
+    </AuthFrame>
+  );
+}
+
+function invitationFailure(error) {
+  const message = String(error?.message || "");
+  if (error?.status === 404) return "invalid";
+  if (/expired/i.test(message)) return "expired";
+  if (/already been used|already used/i.test(message)) return "used";
+  if (/revoked/i.test(message)) return "revoked";
+  if (/email address that received|invited email/i.test(message)) return "wrong_email";
+  if (/already belongs to a workspace/i.test(message)) return "existing_membership";
+  return "error";
+}
+
+function InvitationAcceptance({ token, user, onAccepted, onLogout }) {
+  const [status, setStatus] = useState("ready");
+  const [failure, setFailure] = useState(null);
+
+  const submit = async () => {
+    if (status === "loading") return;
+    setStatus("loading");
+    setFailure(null);
+    try {
+      await acceptInvitation(token);
+      setStatus("accepted");
+      await onAccepted();
+    } catch (requestError) {
+      setFailure({ kind: invitationFailure(requestError), message: requestError.message });
+      setStatus("error");
+    }
+  };
+
+  if (failure) {
+    return (
+      <InvitationState
+        kind={failure.kind}
+        message={failure.message}
+        onRetry={failure.kind === "error" ? submit : undefined}
+        onLogout={["wrong_email", "existing_membership"].includes(failure.kind) ? onLogout : undefined}
+      />
+    );
+  }
+
+  return (
+    <AuthFrame
+      eyebrow="WORKSPACE INVITATION"
+      title="Accept your invitation"
+      copy={`Continue as ${user?.email || "your authenticated account"}. BuildSight will verify that this address matches the invitation before granting access.`}
+    >
+      <button
+        className="primary-button full-button"
+        type="button"
+        disabled={status === "loading" || status === "accepted"}
+        onClick={submit}
+      >
+        {status === "loading" && <Loader2 className="spinner" size={16} />}
+        {status === "loading" ? "Accepting invitation…" : status === "accepted" ? "Invitation accepted" : "Accept invitation"}
+      </button>
+    </AuthFrame>
   );
 }
 
@@ -2517,7 +2769,7 @@ function OrganizationOnboarding({ session, onComplete }) {
         <div className="auth-eyebrow mono">ORGANIZATION SETUP</div>
         <h1 className="disp">Create your company workspace</h1>
         <p>
-          Opportunities and workflow activity stay inside this secure
+          Projects, budgets, and workspace activity stay inside this secure
           organization. You will begin as the Organization Owner.
         </p>
         <form className="auth-form" onSubmit={submit}>
@@ -3651,13 +3903,15 @@ function DashboardHeader({ session, onLogout }) {
         </div>
       </div>
       <div className="account-summary">
-        <Link
-          className="icon-button light dashboard-cost-control-link"
-          to="/cost-control"
-        >
-          <Landmark size={16} />
-          <span className="dashboard-cost-control-label">Cost Control</span>
-        </Link>
+        {session.productAccess?.canAccessCostControl && (
+          <Link
+            className="icon-button light dashboard-cost-control-link"
+            to="/cost-control"
+          >
+            <Landmark size={16} />
+            <span className="dashboard-cost-control-label">Cost Control</span>
+          </Link>
+        )}
         <NotificationCenter
           timezone={timezoneName(session.organization)}
         />

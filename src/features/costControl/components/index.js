@@ -2,6 +2,7 @@ export { ApiErrorState, DataState, EmptyState, LoadingState } from "./DataState.
 export { ConfirmationDialog } from "./ConfirmationDialog.jsx";
 export { useCostControlContext } from "./CostControlContext.jsx";
 export { CostControlLayout } from "./CostControlLayout.jsx";
+export { CostControlErrorBoundary } from "./CostControlErrorBoundary.jsx";
 export { DataTable } from "./DataTable.jsx";
 export { Flash } from "./Flash.jsx";
 export { FormError } from "./FormError.jsx";

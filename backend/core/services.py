@@ -27,9 +27,9 @@ def send_verification_email(user):
     token = create_email_verification_token(user)
     url = f"{settings.FRONTEND_URL}/verify-email?token={quote(token)}"
     send_mail(
-        "Verify your BuildSight AI email",
+        "Verify your BuildSight email",
         (
-            "Verify your email address to activate your BuildSight AI account:\n\n"
+            "Verify your email address to activate your BuildSight account:\n\n"
             f"{url}\n\n"
             "If you did not create this account, you can ignore this message."
         ),
@@ -51,9 +51,9 @@ def send_password_reset_email(user):
     token = create_password_reset_token(user)
     url = f"{settings.FRONTEND_URL}/reset-password?token={quote(token)}"
     send_mail(
-        "Reset your BuildSight AI password",
+        "Reset your BuildSight password",
         (
-            "Use this link to reset your BuildSight AI password:\n\n"
+            "Use this link to reset your BuildSight password:\n\n"
             f"{url}\n\n"
             "If you did not request a reset, you can ignore this message."
         ),
@@ -76,7 +76,7 @@ def invitation_token_hash(raw_token):
 def send_invitation_email(invitation, raw_token):
     url = f"{settings.FRONTEND_URL}/accept-invitation?token={quote(raw_token)}"
     send_mail(
-        f"Join {invitation.organization.name} on BuildSight AI",
+        f"Join {invitation.organization.name} on BuildSight",
         (
             f"You were invited to join {invitation.organization.name} "
             f"as {invitation.get_role_display()}.\n\n"

@@ -24,6 +24,11 @@ else:
         }
     }
 PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
+# Preserve legacy-suite coverage while focused product-access tests exercise
+# each mode explicitly. Runtime configuration defaults new organizations to
+# Cost Control in base.py.
+BUILDSIGHT_DEFAULT_PRODUCT_MODE = "BOTH"
+BUILDSIGHT_PRODUCT_MODE_OVERRIDES = {}
 EMAIL_BACKEND = "django.core.mail.backends.locmem.EmailBackend"
 SESSION_COOKIE_SECURE = False
 CSRF_COOKIE_SECURE = False

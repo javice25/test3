@@ -5,6 +5,7 @@ import BudgetDetailPage from "../budgets/BudgetDetailPage.jsx";
 import BudgetsPage from "../budgets/BudgetsPage.jsx";
 import { CostControlLayout, DataState, PageHeader } from "../components/index.js";
 import CostCodesPage from "../costCodes/CostCodesPage.jsx";
+import MembersPage from "../members/MembersPage.jsx";
 import EntitiesPage from "../entities/EntitiesPage.jsx";
 import EntityDetailPage from "../entities/EntityDetailPage.jsx";
 import ProjectCostCodesPage from "../projectCostCodes/ProjectCostCodesPage.jsx";
@@ -61,6 +62,7 @@ export default function CostControlRoutes({
         <Route path="projects/:projectId/budgets/new" element={<BudgetCreatePage />} />
         <Route path="projects/:projectId/budgets/:budgetId" element={<BudgetDetailPage />} />
         <Route path="cost-codes" element={<CostCodesPage />} />
+        <Route path="members" element={<MembersPage />} />
         <Route path="*" element={<CostControlNotFound />} />
       </Route>
     </Routes>

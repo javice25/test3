@@ -1,6 +1,12 @@
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import BasePermission, SAFE_METHODS
 
 from .models import Membership
+from .product_access import (
+    ProductMode,
+    membership_has_product_access,
+    required_product_for_api_path,
+)
 
 
 def request_membership(request):
@@ -12,11 +18,33 @@ def request_membership(request):
         return None
 
 
+def enforce_product_access(request, membership, *, product=None):
+    """Enforce the server-resolved product for protected API namespaces."""
+
+    required_product = product or required_product_for_api_path(
+        request.path_info
+    )
+    if required_product is None:
+        return True
+    if not membership_has_product_access(membership, required_product):
+        raise PermissionDenied(
+            {
+                "code": "product_access_denied",
+                "detail": "This product is not available for your organization.",
+            },
+            code="product_access_denied",
+        )
+    return True
+
+
 class HasWorkspace(BasePermission):
     message = "Create or join an organization workspace first."
 
     def has_permission(self, request, view):
-        return request_membership(request) is not None
+        membership = request_membership(request)
+        if membership is None:
+            return False
+        return enforce_product_access(request, membership)
 
 
 class VerifiedUser(BasePermission):
@@ -35,7 +63,9 @@ class OwnerOnly(BasePermission):
 
     def has_permission(self, request, view):
         membership = request_membership(request)
-        return bool(membership and membership.role == Membership.Role.OWNER)
+        if not membership or membership.role != Membership.Role.OWNER:
+            return False
+        return enforce_product_access(request, membership)
 
 
 class OpportunityAccess(BasePermission):
@@ -45,6 +75,11 @@ class OpportunityAccess(BasePermission):
         membership = request_membership(request)
         if not membership:
             return False
+        enforce_product_access(
+            request,
+            membership,
+            product=ProductMode.LEGACY_OPPORTUNITIES,
+        )
         if request.method in SAFE_METHODS:
             return True
         return membership.role in {

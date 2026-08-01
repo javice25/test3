@@ -1,7 +1,8 @@
 from rest_framework.permissions import BasePermission, SAFE_METHODS
 
 from core.models import Membership
-from core.permissions import request_membership
+from core.permissions import enforce_product_access, request_membership
+from core.product_access import ProductMode
 
 
 class CostControlCapability:
@@ -51,6 +52,12 @@ class CostControlAccess(BasePermission):
 
     def has_permission(self, request, view):
         membership = request_membership(request)
+        if membership is not None:
+            enforce_product_access(
+                request,
+                membership,
+                product=ProductMode.COST_CONTROL,
+            )
         action = getattr(view, "action", None)
         capability_map = getattr(view, "cost_control_capabilities", {})
         capability = capability_map.get(action)
