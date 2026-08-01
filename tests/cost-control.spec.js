@@ -2392,6 +2392,70 @@ test.describe("living budget frontend", () => {
     await expect(page.getByRole("table", { name: "Living budget" })).toHaveCount(0);
   });
 
+  test("owner can edit and save the sole active assignment on a draft budget", async ({
+    page,
+  }) => {
+    const state = await installCostControlApiMock(
+      page,
+      livingBudgetScenario({
+        role: "owner",
+        budgets: [{ status: "draft" }],
+        assignments: [{ is_active: true }],
+        budgetLines: [],
+        summaries: [
+          {
+            lines: [],
+            phases: [],
+            divisions: [],
+            totals: Object.fromEntries(
+              Object.keys(moneyMetrics()).map((key) => [key, "0.00"]),
+            ),
+          },
+        ],
+      }),
+    );
+    const bulkPath = `/api/cost-control/budgets/${IDS.budget}/lines/bulk-upsert/`;
+
+    await page.goto(
+      `/cost-control/projects/${IDS.project}/budgets/${IDS.budget}`,
+    );
+
+    const budgetTable = page.getByRole("table", { name: "Living budget" });
+    const assignmentRow = budgetTable.getByRole("row", { name: /01-000/ });
+    const originalInput = page.getByLabel("Original budget for 01-000");
+    const notesInput = page.getByLabel("Notes for 01-000");
+    await expect(originalInput).toBeVisible();
+    await expect(originalInput).toBeEnabled();
+    await expect(originalInput).toHaveValue("0.00");
+    await expect(notesInput).toBeVisible();
+    await expect(notesInput).toBeEnabled();
+
+    await originalInput.fill("250000.00");
+    await expect(assignmentRow).toHaveClass(/budget-row-dirty/);
+    await expect(assignmentRow).toContainText("Unsaved changes");
+
+    const saveButton = page.getByRole("button", { name: "Save draft lines" });
+    await expect(saveButton).toBeEnabled();
+    await saveButton.click();
+    await expect(
+      page.getByRole("status").filter({ hasText: "Budget lines saved." }),
+    ).toBeVisible();
+
+    const calls = costControlCalls(state, { method: "POST", path: bulkPath });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].body).toEqual({
+      lines: [
+        {
+          project_cost_code: IDS.assignment,
+          original_amount: "250000.00",
+          forecast_to_complete: null,
+          notes: "",
+          sort_order: 10,
+        },
+      ],
+    });
+  });
+
   test("bulk draft save highlights changes, totals decimal strings exactly, and submits once without authority fields", async ({
     page,
   }) => {
