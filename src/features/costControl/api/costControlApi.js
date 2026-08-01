@@ -60,6 +60,40 @@ const PROJECT_COST_CODE_FIELDS = [
   "description_override",
   "sort_order",
 ];
+const PROJECT_BUDGET_CREATE_FIELDS = [
+  "project",
+  "name",
+  "version_number",
+  "currency",
+  "notes",
+];
+const PROJECT_BUDGET_UPDATE_FIELDS = [
+  "name",
+  "version_number",
+  "currency",
+  "notes",
+];
+const BUDGET_LINE_CREATE_FIELDS = [
+  "budget",
+  "project_cost_code",
+  "original_amount",
+  "forecast_to_complete",
+  "notes",
+  "sort_order",
+];
+const BUDGET_LINE_UPDATE_FIELDS = [
+  "original_amount",
+  "forecast_to_complete",
+  "notes",
+  "sort_order",
+];
+const BUDGET_LINE_BULK_FIELDS = [
+  "project_cost_code",
+  "original_amount",
+  "forecast_to_complete",
+  "notes",
+  "sort_order",
+];
 
 function pick(source, allowedFields) {
   const result = {};
@@ -136,6 +170,17 @@ function scopedProjectFilters(projectOrFilters, filters = {}) {
     return projectOrFilters;
   }
   return { ...filters, project: projectOrFilters };
+}
+
+function scopedBudgetFilters(budgetOrFilters, filters = {}) {
+  if (
+    budgetOrFilters &&
+    typeof budgetOrFilters === "object" &&
+    !Array.isArray(budgetOrFilters)
+  ) {
+    return budgetOrFilters;
+  }
+  return { ...filters, budget: budgetOrFilters };
 }
 
 export { fieldErrors, normalizePagination };
@@ -294,6 +339,137 @@ export const createProjectCostCodeAssignment = createProjectCostCode;
 export const updateProjectCostCodeAssignment = updateProjectCostCode;
 export const deactivateProjectCostCodeAssignment = deactivateProjectCostCode;
 
+export function listProjectBudgets(projectOrFilters, filters = {}) {
+  return api(
+    collectionPath(
+      "budgets",
+      scopedProjectFilters(projectOrFilters, filters),
+      ["project", "status", "version_number"],
+    ),
+  );
+}
+
+export function getBudget(budgetId) {
+  return api(detailPath("budgets", budgetId));
+}
+
+export function createBudget(values) {
+  return createResource("budgets", PROJECT_BUDGET_CREATE_FIELDS, values);
+}
+
+export function updateDraftBudget(budgetId, values) {
+  return updateResource(
+    "budgets",
+    PROJECT_BUDGET_UPDATE_FIELDS,
+    budgetId,
+    values,
+  );
+}
+
+export function activateBudget(budgetId) {
+  return api(detailPath("budgets", budgetId, "activate"), {
+    method: "POST",
+    body: {},
+  });
+}
+
+export function archiveBudget(budgetId, reasonOrValues = "") {
+  const reason =
+    reasonOrValues && typeof reasonOrValues === "object"
+      ? reasonOrValues.reason
+      : reasonOrValues;
+  return api(detailPath("budgets", budgetId, "archive"), {
+    method: "POST",
+    body: { reason: String(reason ?? "") },
+  });
+}
+
+export function getBudgetSummary(budgetId) {
+  return api(detailPath("budgets", budgetId, "summary"));
+}
+
+export function listBudgetLines(budgetOrFilters, filters = {}) {
+  return api(
+    collectionPath(
+      "budget-lines",
+      scopedBudgetFilters(budgetOrFilters, filters),
+      ["budget", "phase", "project_cost_code", "is_active"],
+    ),
+  );
+}
+
+export function getBudgetLine(budgetLineId) {
+  return api(detailPath("budget-lines", budgetLineId));
+}
+
+export function createBudgetLine(values) {
+  return createResource(
+    "budget-lines",
+    BUDGET_LINE_CREATE_FIELDS,
+    values,
+  );
+}
+
+export function updateDraftBudgetLine(budgetLineId, values) {
+  return updateResource(
+    "budget-lines",
+    BUDGET_LINE_UPDATE_FIELDS,
+    budgetLineId,
+    values,
+  );
+}
+
+export function deactivateBudgetLine(budgetLineId) {
+  return api(detailPath("budget-lines", budgetLineId, "deactivate"), {
+    method: "POST",
+    body: {},
+  });
+}
+
+export function bulkUpsertBudgetLines(budgetId, linesOrPayload = []) {
+  const source = Array.isArray(linesOrPayload)
+    ? linesOrPayload
+    : linesOrPayload?.lines;
+  const lines = Array.isArray(source)
+    ? source.map((line) => pick(line, BUDGET_LINE_BULK_FIELDS))
+    : [];
+  return api(detailPath("budgets", budgetId, "lines/bulk-upsert"), {
+    method: "POST",
+    body: { lines },
+  });
+}
+
+export function updateBudgetLineForecast(
+  budgetLineId,
+  valuesOrAmount,
+  reason = "",
+) {
+  const values =
+    valuesOrAmount &&
+    typeof valuesOrAmount === "object" &&
+    !Array.isArray(valuesOrAmount)
+      ? valuesOrAmount
+      : {
+          forecast_to_complete: valuesOrAmount,
+          reason,
+        };
+  return api(detailPath("budget-lines", budgetLineId, "forecast"), {
+    method: "POST",
+    body: pick(values, ["forecast_to_complete", "reason"]),
+  });
+}
+
+export const listBudgets = listProjectBudgets;
+export const getProjectBudget = getBudget;
+export const createProjectBudget = createBudget;
+export const updateProjectBudget = updateDraftBudget;
+export const activateProjectBudget = activateBudget;
+export const archiveProjectBudget = archiveBudget;
+export const getProjectBudgetSummary = getBudgetSummary;
+export const bulkSaveDraftBudgetLines = bulkUpsertBudgetLines;
+export const saveDraftBudgetLines = bulkUpsertBudgetLines;
+export const updateActiveBudgetForecast = updateBudgetLineForecast;
+
 export function listAllEntities(filters = {}, options) {
   return fetchAllPages(listEntities, filters, options);
 }
@@ -320,6 +496,24 @@ export function listAllProjectCostCodes(
   return fetchAllPages(listProjectCostCodes, scoped, options);
 }
 
+export function listAllProjectBudgets(
+  projectOrFilters,
+  filters = {},
+  options,
+) {
+  const scoped = scopedProjectFilters(projectOrFilters, filters);
+  return fetchAllPages(listProjectBudgets, scoped, options);
+}
+
+export function listAllBudgetLines(
+  budgetOrFilters,
+  filters = {},
+  options,
+) {
+  const scoped = scopedBudgetFilters(budgetOrFilters, filters);
+  return fetchAllPages(listBudgetLines, scoped, options);
+}
+
 export function countEntities(filters = {}) {
   return fetchPageCount(listEntities, filters);
 }
@@ -343,6 +537,20 @@ export function countProjectCostCodes(projectOrFilters, filters = {}) {
   return fetchPageCount(
     listProjectCostCodes,
     scopedProjectFilters(projectOrFilters, filters),
+  );
+}
+
+export function countProjectBudgets(projectOrFilters, filters = {}) {
+  return fetchPageCount(
+    listProjectBudgets,
+    scopedProjectFilters(projectOrFilters, filters),
+  );
+}
+
+export function countBudgetLines(budgetOrFilters, filters = {}) {
+  return fetchPageCount(
+    listBudgetLines,
+    scopedBudgetFilters(budgetOrFilters, filters),
   );
 }
 

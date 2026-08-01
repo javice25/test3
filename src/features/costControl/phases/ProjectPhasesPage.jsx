@@ -19,6 +19,7 @@ import {
 } from "../components";
 import { formatCostControlDate } from "../utils/formatters.js";
 import { useCostControl } from "../routes/CostControlRoutes.jsx";
+import ProjectSectionNav from "../components/ProjectSectionNav.jsx";
 import PhaseForm from "./PhaseForm.jsx";
 
 function phaseMatches(phase, search, status) {
@@ -156,11 +157,7 @@ export default function ProjectPhasesPage() {
           <button className="cc-button cc-button-primary" type="button" onClick={() => openEditor({})}>Add phase</button>
         ) : null}
       />
-      <nav className="cc-project-tabs" aria-label="Project sections">
-        <Link to={`/cost-control/projects/${projectId}`}>Overview</Link>
-        <Link to={`/cost-control/projects/${projectId}/phases`} aria-current="page">Phases</Link>
-        <Link to={`/cost-control/projects/${projectId}/cost-codes`}>Cost Codes</Link>
-      </nav>
+      <ProjectSectionNav projectId={projectId} projectName={project?.name} />
       <FormError error={status === "error" ? "" : error} />
 
       {editor && capabilities.canEdit && (

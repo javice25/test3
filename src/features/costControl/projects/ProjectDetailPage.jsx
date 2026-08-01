@@ -14,9 +14,9 @@ import {
   ConfirmationDialog,
   LoadingState,
   PageHeader,
-  SectionNav,
   StatusBadge,
 } from "../components/index.js";
+import ProjectSectionNav from "../components/ProjectSectionNav.jsx";
 import { useCostControl } from "../routes/CostControlRoutes.jsx";
 import {
   formatCostControlDate,
@@ -26,7 +26,6 @@ import {
 import ProjectForm from "./ProjectForm.jsx";
 
 const FUTURE_SECTIONS = [
-  "Budget",
   "Commitments",
   "Change Orders",
   "Invoices",
@@ -192,12 +191,6 @@ export default function ProjectDetailPage() {
     );
   }
 
-  const navigation = [
-    { to: `/cost-control/projects/${project.id}`, label: "Overview", end: true },
-    { to: `/cost-control/projects/${project.id}/phases`, label: "Phases" },
-    { to: `/cost-control/projects/${project.id}/cost-codes`, label: "Cost Codes" },
-  ];
-
   return (
     <>
       <PageHeader
@@ -223,7 +216,7 @@ export default function ProjectDetailPage() {
         }
       />
 
-      <SectionNav label={`${project.name} sections`} items={navigation} />
+      <ProjectSectionNav projectId={project.id} projectName={project.name} />
 
       {editing && (
         <section className="cost-control-panel cost-control-editor" aria-labelledby="edit-project-title">

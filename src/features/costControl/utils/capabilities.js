@@ -11,6 +11,14 @@ const NO_ACCESS = Object.freeze({
   canEdit: false,
   canReorder: false,
   canDeactivate: false,
+  canViewBudgets: false,
+  canCreateBudget: false,
+  canEditDraftBudget: false,
+  canEditDraftBudgetLines: false,
+  canDeactivateDraftBudgetLine: false,
+  canActivateBudget: false,
+  canArchiveBudget: false,
+  canUpdateBudgetForecast: false,
   readOnly: true,
 });
 
@@ -22,6 +30,14 @@ const CAPABILITIES = Object.freeze({
     canEdit: true,
     canReorder: true,
     canDeactivate: true,
+    canViewBudgets: true,
+    canCreateBudget: true,
+    canEditDraftBudget: true,
+    canEditDraftBudgetLines: true,
+    canDeactivateDraftBudgetLine: true,
+    canActivateBudget: true,
+    canArchiveBudget: true,
+    canUpdateBudgetForecast: true,
     readOnly: false,
   }),
   [COST_CONTROL_ROLES.TEAM_MEMBER]: Object.freeze({
@@ -31,6 +47,14 @@ const CAPABILITIES = Object.freeze({
     canEdit: true,
     canReorder: true,
     canDeactivate: false,
+    canViewBudgets: true,
+    canCreateBudget: true,
+    canEditDraftBudget: true,
+    canEditDraftBudgetLines: true,
+    canDeactivateDraftBudgetLine: true,
+    canActivateBudget: false,
+    canArchiveBudget: false,
+    canUpdateBudgetForecast: true,
     readOnly: false,
   }),
   [COST_CONTROL_ROLES.VIEWER]: Object.freeze({
@@ -40,6 +64,14 @@ const CAPABILITIES = Object.freeze({
     canEdit: false,
     canReorder: false,
     canDeactivate: false,
+    canViewBudgets: true,
+    canCreateBudget: false,
+    canEditDraftBudget: false,
+    canEditDraftBudgetLines: false,
+    canDeactivateDraftBudgetLine: false,
+    canActivateBudget: false,
+    canArchiveBudget: false,
+    canUpdateBudgetForecast: false,
     readOnly: true,
   }),
 });
@@ -67,6 +99,18 @@ const ACTION_CAPABILITY = Object.freeze({
   update: "canEdit",
   reorder: "canReorder",
   deactivate: "canDeactivate",
+  view_budget: "canViewBudgets",
+  view_budgets: "canViewBudgets",
+  create_budget: "canCreateBudget",
+  edit_budget: "canEditDraftBudget",
+  edit_draft_budget: "canEditDraftBudget",
+  edit_budget_lines: "canEditDraftBudgetLines",
+  edit_draft_budget_lines: "canEditDraftBudgetLines",
+  deactivate_budget_line: "canDeactivateDraftBudgetLine",
+  activate_budget: "canActivateBudget",
+  archive_budget: "canArchiveBudget",
+  forecast: "canUpdateBudgetForecast",
+  update_budget_forecast: "canUpdateBudgetForecast",
 });
 
 export function canPerformCostControlAction(roleOrSession, action) {
@@ -98,4 +142,36 @@ export function canReorderCostControlPhases(roleOrSession) {
 
 export function canDeactivateCostControl(roleOrSession) {
   return costControlCapabilities(roleOrSession).canDeactivate;
+}
+
+export function canViewCostControlBudgets(roleOrSession) {
+  return costControlCapabilities(roleOrSession).canViewBudgets;
+}
+
+export function canCreateCostControlBudget(roleOrSession) {
+  return costControlCapabilities(roleOrSession).canCreateBudget;
+}
+
+export function canEditCostControlDraftBudget(roleOrSession) {
+  return costControlCapabilities(roleOrSession).canEditDraftBudget;
+}
+
+export function canEditCostControlDraftBudgetLines(roleOrSession) {
+  return costControlCapabilities(roleOrSession).canEditDraftBudgetLines;
+}
+
+export function canDeactivateCostControlDraftBudgetLine(roleOrSession) {
+  return costControlCapabilities(roleOrSession).canDeactivateDraftBudgetLine;
+}
+
+export function canActivateCostControlBudget(roleOrSession) {
+  return costControlCapabilities(roleOrSession).canActivateBudget;
+}
+
+export function canArchiveCostControlBudget(roleOrSession) {
+  return costControlCapabilities(roleOrSession).canArchiveBudget;
+}
+
+export function canUpdateCostControlBudgetForecast(roleOrSession) {
+  return costControlCapabilities(roleOrSession).canUpdateBudgetForecast;
 }

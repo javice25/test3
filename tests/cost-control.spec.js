@@ -17,6 +17,13 @@ const IDS = {
   grandchildCostCode: "00000000-0000-4000-8000-000000000403",
   inactiveCostCode: "00000000-0000-4000-8000-000000000404",
   assignment: "00000000-0000-4000-8000-000000000501",
+  secondAssignment: "00000000-0000-4000-8000-000000000502",
+  foreignAssignment: "00000000-0000-4000-8000-000000000503",
+  budget: "00000000-0000-4000-8000-000000000601",
+  secondBudget: "00000000-0000-4000-8000-000000000602",
+  archivedBudget: "00000000-0000-4000-8000-000000000603",
+  budgetLine: "00000000-0000-4000-8000-000000000701",
+  secondBudgetLine: "00000000-0000-4000-8000-000000000702",
 };
 
 const USERS = {
@@ -137,6 +144,114 @@ function assignment(overrides = {}) {
     is_active: true,
     created_at: NOW,
     updated_at: LATER,
+    ...overrides,
+  };
+}
+
+function budget(overrides = {}) {
+  return {
+    id: IDS.budget,
+    organization: IDS.organization,
+    project: IDS.project,
+    name: "Approved development budget",
+    version_number: 1,
+    status: "draft",
+    currency: "USD",
+    notes: "Working project budget.",
+    activated_at: null,
+    activated_by: null,
+    archived_at: null,
+    archived_by: null,
+    created_at: NOW,
+    updated_at: LATER,
+    ...overrides,
+  };
+}
+
+function moneyMetrics(overrides = {}) {
+  return {
+    original_budget: "1000.00",
+    approved_changes: "0.00",
+    revised_budget: "1000.00",
+    committed: "0.00",
+    incurred: "0.00",
+    paid: "0.00",
+    retainage_held: "0.00",
+    effective_forecast_to_complete: "1000.00",
+    projected_final_cost: "1000.00",
+    variance_to_budget: "0.00",
+    uncommitted_balance: "1000.00",
+    unpaid_budget_balance: "1000.00",
+    percent_paid: "0.00",
+    ...overrides,
+  };
+}
+
+function budgetLine(overrides = {}) {
+  return {
+    id: IDS.budgetLine,
+    organization: IDS.organization,
+    budget: IDS.budget,
+    project_cost_code: IDS.assignment,
+    original_amount: "1000.00",
+    forecast_to_complete: null,
+    notes: "Initial allowance.",
+    sort_order: 10,
+    is_active: true,
+    calculations: moneyMetrics(),
+    created_at: NOW,
+    updated_at: LATER,
+    ...overrides,
+  };
+}
+
+function budgetSummary(overrides = {}) {
+  const totals = moneyMetrics();
+  return {
+    budget_id: IDS.budget,
+    project_id: IDS.project,
+    currency: "USD",
+    lines: [
+      {
+        budget_line_id: IDS.budgetLine,
+        project_cost_code_id: IDS.assignment,
+        phase_id: IDS.phase,
+        cost_code_id: IDS.costCode,
+        top_level_cost_code_id: IDS.costCode,
+        ...moneyMetrics(),
+      },
+    ],
+    phases: [
+      {
+        phase_id: IDS.phase,
+        phase_code: "PRECON",
+        phase_name: "Preconstruction",
+        ...totals,
+      },
+    ],
+    divisions: [
+      {
+        cost_code_id: IDS.costCode,
+        cost_code_code: "01-000",
+        cost_code_name: "General requirements",
+        ...totals,
+      },
+    ],
+    totals,
+    ...overrides,
+  };
+}
+
+function livingBudgetScenario(overrides = {}) {
+  return {
+    entities: [{}],
+    projects: [{}],
+    phases: [{}],
+    costCodes: [{}],
+    assignments: [{}],
+    budgets: [{}],
+    budgetLines: [{}],
+    summaries: [{}],
     ...overrides,
   };
 }
@@ -283,6 +398,11 @@ async function installCostControlApiMock(page, options = {}) {
     phases: (options.phases || []).map((item) => phase(item)),
     costCodes: (options.costCodes || []).map((item) => costCode(item)),
     assignments: (options.assignments || []).map((item) => assignment(item)),
+    budgets: (options.budgets || []).map((item) => budget(item)),
+    budgetLines: (options.budgetLines || []).map((item) => budgetLine(item)),
+    summaries: (options.summaries || []).map((item) =>
+      structuredClone(budgetSummary(item)),
+    ),
     calls: [],
     failures: new Map(),
     delays: new Map(),
@@ -383,11 +503,20 @@ async function installCostControlApiMock(page, options = {}) {
         403,
       );
     }
-    if (
-      costControlMutation &&
-      path.endsWith("/deactivate/") &&
-      state.role !== "owner"
-    ) {
+    const foundationDeactivate = path.match(
+      /^\/api\/cost-control\/(?:entities|projects|phases|cost-codes|project-cost-codes)\/[^/]+\/deactivate\/$/,
+    );
+    if (costControlMutation && foundationDeactivate && state.role !== "owner") {
+      return fulfillJson(
+        route,
+        { detail: "Your workspace role cannot perform this action." },
+        403,
+      );
+    }
+    const budgetLifecycle = path.match(
+      /^\/api\/cost-control\/budgets\/[^/]+\/(?:activate|archive)\/$/,
+    );
+    if (costControlMutation && budgetLifecycle && state.role !== "owner") {
       return fulfillJson(
         route,
         { detail: "Your workspace role cannot perform this action." },
@@ -707,6 +836,311 @@ async function installCostControlApiMock(page, options = {}) {
       return fulfillJson(route, record);
     }
 
+    if (path === "/api/cost-control/budgets/" && method === "GET") {
+      const projectId = url.searchParams.get("project");
+      if (!projectId) {
+        return fulfillJson(
+          route,
+          { project: "This query parameter is required." },
+          400,
+        );
+      }
+      let items = state.budgets.filter((item) => item.project === projectId);
+      const budgetStatus = url.searchParams.get("status");
+      const versionNumber = url.searchParams.get("version_number");
+      if (budgetStatus) {
+        items = items.filter((item) => item.status === budgetStatus);
+      }
+      if (versionNumber) {
+        items = items.filter(
+          (item) => String(item.version_number) === versionNumber,
+        );
+      }
+      items = searched(items, url, ["name", "notes"]);
+      return fulfillJson(
+        route,
+        pageOf(sorted(items, url, ["-version_number", "id"]), url),
+      );
+    }
+    if (path === "/api/cost-control/budgets/" && method === "POST") {
+      const created = budget({
+        ...body,
+        id: `00000000-0000-4000-8000-${String(
+          100000000600 + state.budgets.length + 1,
+        )}`,
+        organization: IDS.organization,
+        status: "draft",
+        activated_at: null,
+        activated_by: null,
+        archived_at: null,
+        archived_by: null,
+      });
+      state.budgets.push(created);
+      return fulfillJson(route, created, 201);
+    }
+
+    const budgetActivate = path.match(
+      /^\/api\/cost-control\/budgets\/([^/]+)\/activate\/$/,
+    );
+    if (budgetActivate && method === "POST") {
+      const record = state.budgets.find((item) => item.id === budgetActivate[1]);
+      if (!record) return fulfillJson(route, { detail: "Budget not found." }, 404);
+      if (record.status !== "draft") {
+        return fulfillJson(
+          route,
+          { code: "budget_not_draft", detail: "Only a draft budget may be activated." },
+          409,
+        );
+      }
+      if (
+        !state.budgetLines.some(
+          (item) => item.budget === record.id && item.is_active,
+        )
+      ) {
+        return fulfillJson(
+          route,
+          {
+            code: "budget_has_no_active_lines",
+            detail: "Add at least one active budget line before activation.",
+          },
+          409,
+        );
+      }
+      const conflicting = state.budgets.some(
+        (item) =>
+          item.id !== record.id &&
+          item.project === record.project &&
+          item.status === "active",
+      );
+      if (conflicting) {
+        return fulfillJson(
+          route,
+          {
+            code: "active_budget_exists",
+            detail: "This project already has an active budget.",
+          },
+          409,
+        );
+      }
+      Object.assign(record, {
+        status: "active",
+        activated_at: LATER,
+        activated_by: state.user.id,
+        updated_at: LATER,
+      });
+      return fulfillJson(route, record);
+    }
+
+    const budgetArchive = path.match(
+      /^\/api\/cost-control\/budgets\/([^/]+)\/archive\/$/,
+    );
+    if (budgetArchive && method === "POST") {
+      const record = state.budgets.find((item) => item.id === budgetArchive[1]);
+      if (!record) return fulfillJson(route, { detail: "Budget not found." }, 404);
+      if (!String(body.reason || "").trim()) {
+        return fulfillJson(route, { reason: ["This field may not be blank."] }, 400);
+      }
+      if (record.status !== "active") {
+        return fulfillJson(
+          route,
+          { code: "budget_not_active", detail: "Only an active budget may be archived." },
+          409,
+        );
+      }
+      Object.assign(record, {
+        status: "archived",
+        archived_at: LATER,
+        archived_by: state.user.id,
+        updated_at: LATER,
+      });
+      return fulfillJson(route, record);
+    }
+
+    const budgetSummaryRoute = path.match(
+      /^\/api\/cost-control\/budgets\/([^/]+)\/summary\/$/,
+    );
+    if (budgetSummaryRoute && method === "GET") {
+      const record = state.budgets.find(
+        (item) => item.id === budgetSummaryRoute[1],
+      );
+      if (!record) return fulfillJson(route, { detail: "Budget not found." }, 404);
+      let response;
+      if (state.summaries.length > 1) response = state.summaries.shift();
+      else if (state.summaries.length === 1) response = state.summaries[0];
+      else {
+        const activeLines = state.budgetLines.filter(
+          (item) => item.budget === record.id && item.is_active,
+        );
+        response = budgetSummary({
+          budget_id: record.id,
+          project_id: record.project,
+          currency: record.currency,
+          lines: activeLines.map((item) => ({
+            budget_line_id: item.id,
+            project_cost_code_id: item.project_cost_code,
+            ...item.calculations,
+          })),
+        });
+      }
+      return fulfillJson(route, response);
+    }
+
+    const budgetBulkUpsert = path.match(
+      /^\/api\/cost-control\/budgets\/([^/]+)\/lines\/bulk-upsert\/$/,
+    );
+    if (budgetBulkUpsert && method === "POST") {
+      const record = state.budgets.find(
+        (item) => item.id === budgetBulkUpsert[1],
+      );
+      if (!record) return fulfillJson(route, { detail: "Budget not found." }, 404);
+      if (record.status !== "draft") {
+        return fulfillJson(
+          route,
+          { code: "budget_not_draft", detail: "Only draft budget lines may be changed." },
+          409,
+        );
+      }
+      const submitted = Array.isArray(body.lines) ? body.lines : [];
+      if (!submitted.length) {
+        return fulfillJson(route, { lines: ["This list may not be empty."] }, 400);
+      }
+      let createdCount = 0;
+      let updatedCount = 0;
+      const results = submitted.map((values) => {
+        let lineRecord = state.budgetLines.find(
+          (item) =>
+            item.budget === record.id &&
+            item.project_cost_code === values.project_cost_code,
+        );
+        if (lineRecord) {
+          updatedCount += 1;
+        } else {
+          createdCount += 1;
+          lineRecord = budgetLine({
+            id: `00000000-0000-4000-8000-${String(
+              100000000700 + state.budgetLines.length + 1,
+            )}`,
+            budget: record.id,
+            project_cost_code: values.project_cost_code,
+          });
+          state.budgetLines.push(lineRecord);
+        }
+        const originalAmount = String(values.original_amount);
+        const forecast =
+          values.forecast_to_complete === undefined
+            ? lineRecord.forecast_to_complete
+            : values.forecast_to_complete;
+        Object.assign(lineRecord, values, {
+          original_amount: originalAmount,
+          forecast_to_complete: forecast,
+          calculations: moneyMetrics({
+            original_budget: originalAmount,
+            revised_budget: originalAmount,
+            effective_forecast_to_complete:
+              forecast === null || forecast === undefined
+                ? originalAmount
+                : String(forecast),
+            projected_final_cost:
+              forecast === null || forecast === undefined
+                ? originalAmount
+                : String(forecast),
+            uncommitted_balance: originalAmount,
+            unpaid_budget_balance: originalAmount,
+          }),
+          updated_at: LATER,
+        });
+        return lineRecord;
+      });
+      return fulfillJson(route, {
+        count: results.length,
+        created_count: createdCount,
+        updated_count: updatedCount,
+        results,
+      });
+    }
+
+    const budgetDetail = path.match(
+      /^\/api\/cost-control\/budgets\/([^/]+)\/$/,
+    );
+    if (budgetDetail && ["GET", "PATCH"].includes(method)) {
+      const record = state.budgets.find((item) => item.id === budgetDetail[1]);
+      if (!record) return fulfillJson(route, { detail: "Budget not found." }, 404);
+      if (method === "PATCH") {
+        if (record.status !== "draft") {
+          return fulfillJson(
+            route,
+            { code: "budget_not_draft", detail: "Archived budgets are read-only." },
+            409,
+          );
+        }
+        Object.assign(record, body, { updated_at: LATER });
+      }
+      return fulfillJson(route, record);
+    }
+
+    if (path === "/api/cost-control/budget-lines/" && method === "GET") {
+      const budgetId = url.searchParams.get("budget");
+      if (!budgetId) {
+        return fulfillJson(
+          route,
+          { budget: "This query parameter is required." },
+          400,
+        );
+      }
+      let items = state.budgetLines.filter((item) => item.budget === budgetId);
+      const includeInactive = booleanParam(
+        url.searchParams.get("include_inactive"),
+      );
+      const active = url.searchParams.get("is_active");
+      if (active !== null) {
+        items = items.filter((item) => item.is_active === booleanParam(active));
+      } else if (!includeInactive) {
+        items = items.filter((item) => item.is_active);
+      }
+      return fulfillJson(
+        route,
+        pageOf(sorted(items, url, ["sort_order", "id"]), url),
+      );
+    }
+
+    const budgetLineForecast = path.match(
+      /^\/api\/cost-control\/budget-lines\/([^/]+)\/forecast\/$/,
+    );
+    if (budgetLineForecast && method === "POST") {
+      const lineRecord = state.budgetLines.find(
+        (item) => item.id === budgetLineForecast[1],
+      );
+      if (!lineRecord) return fulfillJson(route, { detail: "Budget line not found." }, 404);
+      const parentBudget = state.budgets.find(
+        (item) => item.id === lineRecord.budget,
+      );
+      if (parentBudget?.status !== "active") {
+        return fulfillJson(
+          route,
+          { code: "budget_not_active", detail: "Forecasts may only be changed on an active budget." },
+          409,
+        );
+      }
+      if (!String(body.reason || "").trim()) {
+        return fulfillJson(route, { reason: ["This field may not be blank."] }, 400);
+      }
+      lineRecord.forecast_to_complete = body.forecast_to_complete;
+      lineRecord.updated_at = LATER;
+      return fulfillJson(route, lineRecord);
+    }
+
+    const budgetLineDetail = path.match(
+      /^\/api\/cost-control\/budget-lines\/([^/]+)\/$/,
+    );
+    if (budgetLineDetail && ["GET", "PATCH"].includes(method)) {
+      const record = state.budgetLines.find(
+        (item) => item.id === budgetLineDetail[1],
+      );
+      if (!record) return fulfillJson(route, { detail: "Budget line not found." }, 404);
+      if (method === "PATCH") Object.assign(record, body, { updated_at: LATER });
+      return fulfillJson(route, record);
+    }
+
     return fulfillJson(
       route,
       { detail: `Unhandled cost-control test route: ${method} ${path}` },
@@ -955,7 +1389,7 @@ test("project list and create form source entity choices from the API and accept
   expect(createCall[0].body).not.toHaveProperty("organization");
 });
 
-test("project detail exposes nested sections and clearly nonfunctional later-phase placeholders", async ({
+test("project detail exposes nested sections and keeps later-phase placeholders inactive", async ({
   page,
 }) => {
   const state = await installCostControlApiMock(page, {
@@ -986,10 +1420,15 @@ test("project detail exposes nested sections and clearly nonfunctional later-pha
     "href",
     `/cost-control/projects/${IDS.project}/cost-codes`,
   );
+  await expect(
+    sections.getByRole("link", { name: "Budgets" }),
+  ).toHaveAttribute(
+    "href",
+    `/cost-control/projects/${IDS.project}/budgets`,
+  );
 
   const future = page.locator(".cost-control-future");
   for (const label of [
-    "Budget",
     "Commitments",
     "Change Orders",
     "Invoices",
@@ -1015,7 +1454,7 @@ test("project detail exposes nested sections and clearly nonfunctional later-pha
   );
   expect(
     state.calls.filter((call) =>
-      /budget|commitment|change-order|invoice|document|draw/i.test(call.path),
+      /commitment|change-order|invoice|document|draw/i.test(call.path),
     ),
   ).toHaveLength(0);
 });
@@ -1576,4 +2015,1222 @@ test("dense cost-control tables stay inside 390 and 768 pixel viewports", async 
     await expect(page.getByRole("table", { name: "Entities" })).toBeVisible();
     await expectDocumentFitsViewport(page);
   }
+});
+
+test.describe("living budget frontend", () => {
+  async function fillBudgetForm(page, values = {}) {
+    await page
+      .getByLabel("Budget name")
+      .fill(values.name || "Development budget v2");
+    await page
+      .getByLabel("Version number")
+      .fill(String(values.versionNumber || 2));
+    await page
+      .getByLabel("Notes")
+      .fill(values.notes || "Created for the current project.");
+  }
+
+  test("Budget tab navigates to the scoped empty state and later placeholders stay inactive", async ({
+    page,
+  }) => {
+    const state = await installCostControlApiMock(
+      page,
+      livingBudgetScenario({ budgets: [], budgetLines: [], summaries: [] }),
+    );
+
+    await page.goto(`/cost-control/projects/${IDS.project}`);
+    const sections = page.getByRole("navigation", {
+      name: "Foundation Project sections",
+    });
+    const budgetLink = sections.getByRole("link", { name: "Budgets" });
+    await expect(budgetLink).toHaveAttribute(
+      "href",
+      `/cost-control/projects/${IDS.project}/budgets`,
+    );
+    await expect(
+      page.locator(".cost-control-future").getByText("Budget", { exact: true }),
+    ).toHaveCount(0);
+
+    await budgetLink.click();
+    await expect(page).toHaveURL(
+      `/cost-control/projects/${IDS.project}/budgets`,
+    );
+    await expect(
+      page.getByRole("heading", { name: "Foundation Project budgets" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "No budgets yet" }),
+    ).toBeVisible();
+    await expect(page.getByRole("link", { name: "Create budget" })).toHaveAttribute(
+      "href",
+      `/cost-control/projects/${IDS.project}/budgets/new`,
+    );
+    const calls = costControlCalls(state, {
+      method: "GET",
+      path: "/api/cost-control/budgets/",
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].query.project).toBe(IDS.project);
+  });
+
+  test("budget list renders loading, draft, active, archived, dates, and API failures", async ({
+    page,
+  }) => {
+    const state = await installCostControlApiMock(
+      page,
+      livingBudgetScenario({
+        budgets: [
+          {},
+          {
+            id: IDS.secondBudget,
+            name: "Current control budget",
+            version_number: 2,
+            status: "active",
+            activated_at: LATER,
+          },
+          {
+            id: IDS.archivedBudget,
+            name: "Historical baseline",
+            version_number: 0 + 3,
+            status: "archived",
+            activated_at: NOW,
+            archived_at: LATER,
+          },
+        ],
+      }),
+    );
+    state.delays.set("GET /api/cost-control/budgets/", 200);
+
+    await page.goto(`/cost-control/projects/${IDS.project}/budgets`);
+    await expect(
+      page.getByRole("heading", { name: "Loading budgets" }),
+    ).toBeVisible();
+    const table = page.getByRole("table", { name: "Project budgets" });
+    await expect(table).toBeVisible();
+    for (const name of [
+      "Approved development budget",
+      "Current control budget",
+      "Historical baseline",
+    ]) {
+      await expect(table.getByRole("link", { name })).toBeVisible();
+    }
+    await expect(table.getByText("Draft", { exact: true })).toBeVisible();
+    await expect(table.getByText("Active", { exact: true })).toBeVisible();
+    await expect(
+      table.locator("tbody").getByText("Archived", { exact: true }),
+    ).toBeVisible();
+    await expect(table.getByText("Jul 31, 2026").first()).toBeVisible();
+    await expect(table.getByRole("link", { name: "Open" })).toHaveCount(3);
+
+    state.failures.set("GET /api/cost-control/budgets/", {
+      status: 403,
+      body: { detail: "Budget access is not available." },
+    });
+    await page.reload();
+    await expect(
+      page.getByRole("heading", { name: "Budget access denied" }).first(),
+    ).toBeVisible();
+    await expect(page.getByRole("alert")).toContainText(
+      "Budget access is not available.",
+    );
+  });
+
+  test("create draft budget uses route project, prevents double submit, and sends no tenant authority", async ({
+    page,
+  }) => {
+    const state = await installCostControlApiMock(
+      page,
+      livingBudgetScenario({ budgets: [], budgetLines: [], summaries: [] }),
+    );
+    state.delays.set("POST /api/cost-control/budgets/", 200);
+
+    await page.goto(`/cost-control/projects/${IDS.project}/budgets/new`);
+    await expect(
+      page.getByRole("heading", { name: "Create budget", exact: true }),
+    ).toBeVisible();
+    await expect(page.getByText("Project: Foundation Project")).toBeVisible();
+    await expect(page.getByLabel("Currency")).toHaveValue("USD");
+    await expect(page.getByLabel("Currency")).toHaveAttribute("readonly", "");
+    await expect(page.getByLabel(/organization id/i)).toHaveCount(0);
+    await fillBudgetForm(page, {
+      name: "Project control budget",
+      versionNumber: 2,
+      notes: "Preserve this project context.",
+    });
+
+    const submit = page.getByRole("button", { name: "Save draft budget" });
+    await submit.dblclick();
+    await expect(page).toHaveURL(
+      new RegExp(`/cost-control/projects/${IDS.project}/budgets/(?!new$)[^/]+$`),
+    );
+    const calls = costControlCalls(state, {
+      method: "POST",
+      path: "/api/cost-control/budgets/",
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].body).toEqual({
+      project: IDS.project,
+      name: "Project control budget",
+      version_number: 2,
+      currency: "USD",
+      notes: "Preserve this project context.",
+    });
+    expect(calls[0].body).not.toHaveProperty("organization");
+    expect(calls[0].body).not.toHaveProperty("organization_id");
+    expect(calls[0].body.project).not.toBe(IDS.secondProject);
+  });
+
+  test("duplicate version, invalid currency, invalid project, and permission errors remain visible without clearing create values", async ({
+    page,
+  }) => {
+    const state = await installCostControlApiMock(
+      page,
+      livingBudgetScenario({ budgets: [], budgetLines: [], summaries: [] }),
+    );
+    state.failures.set("POST /api/cost-control/budgets/", [
+      {
+        status: 400,
+        body: {
+          version_number: ["A budget with this version already exists for the project."],
+        },
+      },
+      {
+        status: 400,
+        body: {
+          currency: ["Budget currency must match the selected project's currency."],
+        },
+      },
+      {
+        status: 400,
+        body: { project: ["Select a project in your organization."] },
+      },
+      {
+        status: 403,
+        body: { detail: "Your workspace role cannot perform this action." },
+      },
+    ]);
+
+    await page.goto(`/cost-control/projects/${IDS.project}/budgets/new`);
+    await fillBudgetForm(page, {
+      name: "Preserved duplicate budget",
+      versionNumber: 1,
+      notes: "Do not clear me.",
+    });
+    const submit = page.getByRole("button", { name: "Save draft budget" });
+
+    await submit.click();
+    await expect(page.getByText(/version already exists/i)).toBeVisible();
+    await expect(page.getByLabel("Budget name")).toHaveValue(
+      "Preserved duplicate budget",
+    );
+
+    await submit.click();
+    await expect(page.getByText(/Budget currency must match/i)).toBeVisible();
+    await expect(page.getByLabel("Currency")).toHaveValue("USD");
+    await expect(page.getByLabel("Currency")).toHaveAttribute("readonly", "");
+
+    await submit.click();
+    await expect(
+      page.getByText("Select a project in your organization."),
+    ).toBeVisible();
+    await expect(page.getByLabel("Notes")).toHaveValue("Do not clear me.");
+
+    await submit.click();
+    await expect(page.getByRole("alert")).toContainText(
+      "Your workspace role cannot perform this action.",
+    );
+    expect(
+      costControlCalls(state, {
+        method: "POST",
+        path: "/api/cost-control/budgets/",
+      }),
+    ).toHaveLength(4);
+  });
+
+  test("project assignments load into the complete draft budget table with scoped phases, aliases, and backend zeroes", async ({
+    page,
+  }) => {
+    const state = await installCostControlApiMock(
+      page,
+      livingBudgetScenario({
+        phases: [
+          {},
+          {
+            id: IDS.secondPhase,
+            code: "CONST",
+            name: "Construction",
+            sort_order: 20,
+          },
+        ],
+        costCodes: [
+          {},
+          {
+            id: IDS.childCostCode,
+            parent: IDS.costCode,
+            code: "01-100",
+            name: "Site supervision",
+            sort_order: 20,
+          },
+          {
+            id: IDS.grandchildCostCode,
+            parent: null,
+            code: "99-000",
+            name: "Foreign project code",
+          },
+        ],
+        assignments: [
+          {},
+          {
+            id: IDS.secondAssignment,
+            phase: IDS.secondPhase,
+            cost_code: IDS.childCostCode,
+            project_alias: "Field operations",
+            description_override: "Project field supervision scope.",
+            sort_order: 20,
+          },
+          {
+            id: IDS.foreignAssignment,
+            project: IDS.secondProject,
+            phase: IDS.foreignPhase,
+            cost_code: IDS.grandchildCostCode,
+            project_alias: "Never render this assignment",
+          },
+        ],
+      }),
+    );
+    state.delays.set("GET /api/cost-control/project-cost-codes/", 150);
+
+    await page.goto(
+      `/cost-control/projects/${IDS.project}/budgets/${IDS.budget}`,
+    );
+    await expect(page.getByRole("status").filter({ hasText: /Loading/i })).toBeVisible();
+    const table = page.getByRole("table", { name: "Living budget" });
+    await expect(table).toBeVisible();
+    const expectedColumns = [
+      "Phase",
+      "Cost code",
+      "Description",
+      "Original budget",
+      "Approved changes",
+      "Revised budget",
+      "Committed",
+      "Incurred",
+      "Paid",
+      "Retainage",
+      "Forecast to complete",
+      "Projected final cost",
+      "Variance",
+      "Uncommitted balance",
+      "Percent paid",
+    ];
+    for (const column of expectedColumns) {
+      await expect(
+        table.getByRole("columnheader", { name: column, exact: true }),
+      ).toBeAttached();
+    }
+    await expect(table.getByText("01-000", { exact: true })).toBeVisible();
+    await expect(table.getByText("General requirements", { exact: true })).toBeVisible();
+    await expect(table.getByText("01-100", { exact: true })).toBeVisible();
+    await expect(table.getByText("Site supervision", { exact: true })).toBeVisible();
+    await expect(table.getByText("Project field supervision scope.")).toBeVisible();
+    await expect(table.getByText("Alias: Field operations")).toBeVisible();
+    await expect(table.getByText("Never render this assignment")).toHaveCount(0);
+    await expect(table.getByText("$0.00").first()).toBeVisible();
+    await expect(table.getByText("0.00%").first()).toBeVisible();
+
+    const assignmentCall = costControlCalls(state, {
+      method: "GET",
+      path: "/api/cost-control/project-cost-codes/",
+    }).at(-1);
+    expect(assignmentCall.query.project).toBe(IDS.project);
+    expect(assignmentCall.query.organization).toBeUndefined();
+
+    await page
+      .getByRole("combobox", { name: "Phase", exact: true })
+      .selectOption(IDS.secondPhase);
+    await expect(table.getByText("01-100", { exact: true })).toBeVisible();
+    await expect(table.getByText("01-000", { exact: true })).toHaveCount(0);
+  });
+
+  test("a project without cost-code assignments explains setup and links to Cost Codes", async ({
+    page,
+  }) => {
+    await installCostControlApiMock(
+      page,
+      livingBudgetScenario({
+        assignments: [],
+        budgetLines: [],
+        summaries: [
+          {
+            lines: [],
+            phases: [],
+            divisions: [],
+            totals: moneyMetrics({
+              original_budget: "0.00",
+              revised_budget: "0.00",
+              effective_forecast_to_complete: "0.00",
+              projected_final_cost: "0.00",
+              variance_to_budget: "0.00",
+              uncommitted_balance: "0.00",
+              unpaid_budget_balance: "0.00",
+            }),
+          },
+        ],
+      }),
+    );
+
+    await page.goto(
+      `/cost-control/projects/${IDS.project}/budgets/${IDS.budget}`,
+    );
+    await expect(page.getByText(/no cost-code assignments/i)).toBeVisible();
+    await expect(
+      page.getByRole("link", { name: "Set up project cost codes" }),
+    ).toHaveAttribute(
+      "href",
+      `/cost-control/projects/${IDS.project}/cost-codes`,
+    );
+    await expect(page.getByRole("table", { name: "Living budget" })).toHaveCount(0);
+  });
+
+  test("bulk draft save highlights changes, totals decimal strings exactly, and submits once without authority fields", async ({
+    page,
+  }) => {
+    const state = await installCostControlApiMock(
+      page,
+      livingBudgetScenario({
+        phases: [
+          {},
+          {
+            id: IDS.secondPhase,
+            code: "CONST",
+            name: "Construction",
+            sort_order: 20,
+          },
+        ],
+        costCodes: [
+          {},
+          {
+            id: IDS.childCostCode,
+            code: "02-000",
+            name: "Existing conditions",
+            sort_order: 20,
+          },
+        ],
+        assignments: [
+          {},
+          {
+            id: IDS.secondAssignment,
+            phase: IDS.secondPhase,
+            cost_code: IDS.childCostCode,
+            sort_order: 20,
+          },
+        ],
+        budgetLines: [{}],
+      }),
+    );
+    const bulkPath = `/api/cost-control/budgets/${IDS.budget}/lines/bulk-upsert/`;
+    state.delays.set(`POST ${bulkPath}`, 200);
+
+    await page.goto(
+      `/cost-control/projects/${IDS.project}/budgets/${IDS.budget}`,
+    );
+    const budgetTable = page.getByRole("table", { name: "Living budget" });
+    const firstRow = budgetTable.getByRole("row", { name: /01-000/ });
+    const secondRow = budgetTable.getByRole("row", { name: /02-000/ });
+    await page.getByLabel("Original budget for 01-000").fill("1250.10");
+    await page.getByLabel("Original budget for 02-000").fill("250.20");
+    await page.getByLabel("Forecast to complete for 02-000").fill("225.05");
+    await page.getByLabel("Notes for 02-000").fill("New exact decimal line.");
+    await expect(firstRow).toHaveClass(/budget-row-dirty/);
+    await expect(secondRow).toHaveClass(/budget-row-dirty/);
+    await expect(firstRow).toContainText("Unsaved changes");
+    await expect(
+      page.getByRole("status").filter({ hasText: /entered original total/i }),
+    ).toContainText("$1,500.30");
+
+    await page.getByRole("button", { name: "Save draft lines" }).dblclick();
+    await expect(
+      page.getByRole("status").filter({ hasText: "Budget lines saved." }),
+    ).toBeVisible();
+    const calls = costControlCalls(state, { method: "POST", path: bulkPath });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].body).toEqual({
+      lines: [
+        {
+          project_cost_code: IDS.assignment,
+          original_amount: "1250.10",
+          forecast_to_complete: null,
+          notes: "Initial allowance.",
+          sort_order: 10,
+        },
+        {
+          project_cost_code: IDS.secondAssignment,
+          original_amount: "250.20",
+          forecast_to_complete: "225.05",
+          notes: "New exact decimal line.",
+          sort_order: 20,
+        },
+      ],
+    });
+    for (const linePayload of calls[0].body.lines) {
+      expect(typeof linePayload.original_amount).toBe("string");
+      expect(linePayload).not.toHaveProperty("organization");
+      expect(linePayload).not.toHaveProperty("budget");
+    }
+    expect(calls[0].body).not.toHaveProperty("organization");
+    expect(calls[0].body).not.toHaveProperty("budget");
+  });
+
+  test("negative amounts are rejected locally and backend row errors preserve every unsaved value", async ({
+    page,
+  }) => {
+    const state = await installCostControlApiMock(
+      page,
+      livingBudgetScenario({
+        costCodes: [
+          {},
+          {
+            id: IDS.childCostCode,
+            code: "02-000",
+            name: "Existing conditions",
+          },
+        ],
+        assignments: [
+          {},
+          {
+            id: IDS.secondAssignment,
+            cost_code: IDS.childCostCode,
+            sort_order: 20,
+          },
+        ],
+      }),
+    );
+    const bulkPath = `/api/cost-control/budgets/${IDS.budget}/lines/bulk-upsert/`;
+
+    await page.goto(
+      `/cost-control/projects/${IDS.project}/budgets/${IDS.budget}`,
+    );
+    const firstAmount = page.getByLabel("Original budget for 01-000");
+    const secondAmount = page.getByLabel("Original budget for 02-000");
+    await firstAmount.fill("-1.00");
+    await page.getByRole("button", { name: "Save draft lines" }).click();
+    await expect(page.getByText("Original budget must be zero or greater.")).toBeVisible();
+    expect(costControlCalls(state, { method: "POST", path: bulkPath })).toHaveLength(0);
+
+    await firstAmount.fill("1111.11");
+    await secondAmount.fill("222.22");
+    await page.getByLabel("Notes for 02-000").fill("Keep this note.");
+    state.failures.set(`POST ${bulkPath}`, {
+      status: 400,
+      body: {
+        lines: [
+          {},
+          { original_amount: ["Backend rejected this assigned amount."] },
+        ],
+      },
+    });
+    await page.getByRole("button", { name: "Save draft lines" }).click();
+    await expect(page.getByText("Backend rejected this assigned amount.")).toBeVisible();
+    await expect(firstAmount).toHaveValue("1111.11");
+    await expect(secondAmount).toHaveValue("222.22");
+    await expect(page.getByLabel("Notes for 02-000")).toHaveValue(
+      "Keep this note.",
+    );
+    await expect(
+      page
+        .getByRole("table", { name: "Living budget" })
+        .getByRole("row", { name: /02-000/ }),
+    ).toHaveClass(
+      /budget-row-dirty/,
+    );
+    expect(costControlCalls(state, { method: "POST", path: bulkPath })).toHaveLength(1);
+  });
+
+  test("draft metadata validation and unsaved-line guards prevent unsafe activation", async ({
+    page,
+  }) => {
+    const state = await installCostControlApiMock(
+      page,
+      livingBudgetScenario(),
+    );
+    const detailPath = `/api/cost-control/budgets/${IDS.budget}/`;
+    const activationPath = `/api/cost-control/budgets/${IDS.budget}/activate/`;
+
+    await page.goto(
+      `/cost-control/projects/${IDS.project}/budgets/${IDS.budget}`,
+    );
+    await page.getByRole("button", { name: "Edit details" }).click();
+    await page.getByLabel("Budget name").fill("Revised approved budget");
+    await page.getByLabel("Version number").fill("1.5");
+    await page
+      .getByRole("textbox", { name: "Notes", exact: true })
+      .fill("Preserve this metadata revision.");
+    await page.getByRole("button", { name: "Save budget details" }).click();
+    await expect(
+      page.getByText("Version number must be a positive whole number."),
+    ).toBeVisible();
+    await expect(page.getByLabel("Budget name")).toHaveValue(
+      "Revised approved budget",
+    );
+    await expect(page.getByLabel("Version number")).toHaveValue("1.5");
+    await expect(page.getByRole("textbox", { name: "Notes", exact: true })).toHaveValue(
+      "Preserve this metadata revision.",
+    );
+    expect(costControlCalls(state, { method: "PATCH", path: detailPath })).toHaveLength(0);
+
+    await page.getByLabel("Version number").fill("2");
+    await page.getByRole("button", { name: "Save budget details" }).click();
+    await expect(
+      page.getByRole("status").filter({ hasText: "Draft budget details saved." }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Revised approved budget", exact: true }),
+    ).toBeVisible();
+    await expect(page.getByText("v2", { exact: true }).first()).toBeVisible();
+    const successfulPatch = costControlCalls(state, {
+      method: "PATCH",
+      path: detailPath,
+    });
+    expect(successfulPatch).toHaveLength(1);
+    expect(successfulPatch[0].body).toEqual({
+      name: "Revised approved budget",
+      version_number: 2,
+      currency: "USD",
+      notes: "Preserve this metadata revision.",
+    });
+    expect(successfulPatch[0].body).not.toHaveProperty("project");
+    expect(successfulPatch[0].body).not.toHaveProperty("organization");
+    expect(successfulPatch[0].body).not.toHaveProperty("organization_id");
+
+    await page.getByRole("button", { name: "Edit details" }).click();
+    await page.getByLabel("Budget name").fill("Duplicate version attempt");
+    await page.getByLabel("Version number").fill("3");
+    state.failures.set(`PATCH ${detailPath}`, {
+      status: 400,
+      body: {
+        version_number: [
+          "A budget with this version already exists for the project.",
+        ],
+      },
+    });
+    await page.getByRole("button", { name: "Save budget details" }).click();
+    await expect(page.getByText(/version already exists/i)).toBeVisible();
+    await expect(page.getByLabel("Budget name")).toHaveValue(
+      "Duplicate version attempt",
+    );
+    await expect(page.getByLabel("Version number")).toHaveValue("3");
+    await page.getByRole("button", { name: "Cancel" }).click();
+
+    const activation = page.getByRole("button", { name: "Activate budget" });
+    await expect(activation).toBeEnabled();
+    const original = page.getByLabel("Original budget for 01-000");
+    await original.fill("1200.00");
+    await expect(page.getByText("Unsaved changes")).toBeVisible();
+    await expect(activation).toBeDisabled();
+    await expect(activation).toHaveAttribute(
+      "title",
+      "Save or discard draft changes before activation.",
+    );
+    expect(costControlCalls(state, { method: "POST", path: activationPath })).toHaveLength(0);
+
+    await page.getByRole("button", { name: "Discard unsaved lines" }).click();
+    await expect(original).toHaveValue("1000.00");
+    await expect(page.getByText("Unsaved changes")).toHaveCount(0);
+    await expect(activation).toBeEnabled();
+    expect(costControlCalls(state, { method: "POST", path: activationPath })).toHaveLength(0);
+  });
+
+  test("owner activation confirmation explains every lock and successful activation removes original editing", async ({
+    page,
+  }) => {
+    const state = await installCostControlApiMock(
+      page,
+      livingBudgetScenario(),
+    );
+    const activationPath = `/api/cost-control/budgets/${IDS.budget}/activate/`;
+
+    await page.goto(
+      `/cost-control/projects/${IDS.project}/budgets/${IDS.budget}`,
+    );
+    await expect(page.getByLabel("Original budget for 01-000")).toBeVisible();
+    await page.getByRole("button", { name: "Activate budget" }).click();
+    const dialog = page.getByRole("dialog", { name: "Activate budget?" });
+    for (const warning of [
+      "Original amounts become locked",
+      "At least one active budget line is required",
+      "Only one active budget may exist",
+      "Activation cannot be undone",
+    ]) {
+      await expect(dialog).toContainText(warning);
+    }
+    await dialog.getByRole("button", { name: "Activate budget" }).click();
+
+    await expect(
+      page.getByRole("status").filter({ hasText: "Budget activated." }),
+    ).toBeVisible();
+    await expect(page.getByRole("note")).toContainText(
+      /Active budget.+original amounts locked/,
+    );
+    await expect(page.getByLabel("Original budget for 01-000")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Save draft lines" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Activate budget" })).toHaveCount(0);
+    await expect(page.getByText("$1,000.00").first()).toBeVisible();
+
+    const calls = costControlCalls(state, {
+      method: "POST",
+      path: activationPath,
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].body).toEqual({});
+    expect(
+      costControlCalls(state, {
+        method: "GET",
+        path: `/api/cost-control/budgets/${IDS.budget}/`,
+      }).length,
+    ).toBeGreaterThanOrEqual(2);
+  });
+
+  test("activation backend conflicts are clearly shown without mutating the draft", async ({
+    page,
+  }) => {
+    const state = await installCostControlApiMock(
+      page,
+      livingBudgetScenario(),
+    );
+    const activationPath = `/api/cost-control/budgets/${IDS.budget}/activate/`;
+    state.failures.set(`POST ${activationPath}`, {
+      status: 409,
+      body: {
+        code: "active_budget_exists",
+        detail: "This project already has an active budget.",
+      },
+    });
+
+    await page.goto(
+      `/cost-control/projects/${IDS.project}/budgets/${IDS.budget}`,
+    );
+    await page.getByRole("button", { name: "Activate budget" }).click();
+    await page
+      .getByRole("dialog", { name: "Activate budget?" })
+      .getByRole("button", { name: "Activate budget" })
+      .click();
+    await expect(page.getByRole("alert")).toContainText(
+      "This project already has an active budget.",
+    );
+    await expect(page.getByLabel("Original budget for 01-000")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Activate budget" })).toBeVisible();
+    expect(state.budgets[0].status).toBe("draft");
+  });
+
+  test("active forecast requires a reason, preserves backend lifecycle errors, and refreshes authoritative totals", async ({
+    page,
+  }) => {
+    const beforeMetrics = moneyMetrics();
+    const afterMetrics = moneyMetrics({
+      effective_forecast_to_complete: "875.25",
+      projected_final_cost: "875.25",
+      variance_to_budget: "124.75",
+    });
+    const state = await installCostControlApiMock(
+      page,
+      livingBudgetScenario({
+        budgets: [
+          {
+            status: "active",
+            activated_at: NOW,
+            activated_by: USERS.owner.id,
+          },
+        ],
+        summaries: [
+          {
+            totals: beforeMetrics,
+            lines: [
+              {
+                budget_line_id: IDS.budgetLine,
+                project_cost_code_id: IDS.assignment,
+                phase_id: IDS.phase,
+                cost_code_id: IDS.costCode,
+                top_level_cost_code_id: IDS.costCode,
+                ...beforeMetrics,
+              },
+            ],
+          },
+          {
+            totals: afterMetrics,
+            lines: [
+              {
+                budget_line_id: IDS.budgetLine,
+                project_cost_code_id: IDS.assignment,
+                phase_id: IDS.phase,
+                cost_code_id: IDS.costCode,
+                top_level_cost_code_id: IDS.costCode,
+                ...afterMetrics,
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    const forecastPath = `/api/cost-control/budget-lines/${IDS.budgetLine}/forecast/`;
+    state.failures.set(`POST ${forecastPath}`, {
+      status: 409,
+      body: {
+        code: "forecast_locked",
+        detail: "The budget lifecycle changed before this forecast was saved.",
+      },
+    });
+
+    await page.goto(
+      `/cost-control/projects/${IDS.project}/budgets/${IDS.budget}`,
+    );
+    await expect(page.getByLabel("Original budget for 01-000")).toHaveCount(0);
+    await page.getByRole("button", { name: "Update forecast" }).click();
+    const dialog = page.getByRole("dialog", { name: "Update forecast" });
+    await dialog.getByRole("button", { name: "Update forecast" }).click();
+    await expect(dialog.getByText("Forecast reason is required.")).toBeVisible();
+    expect(costControlCalls(state, { method: "POST", path: forecastPath })).toHaveLength(0);
+
+    await dialog.getByLabel("Forecast to complete").fill("875.25");
+    await dialog.getByLabel("Forecast reason").pressSequentially(
+      "Updated subcontractor estimate.",
+    );
+    await expect(dialog.getByLabel("Forecast reason")).toBeFocused();
+    await dialog.getByRole("button", { name: "Update forecast" }).click();
+    await expect(dialog).toContainText(
+      "The budget lifecycle changed before this forecast was saved.",
+    );
+    await expect(dialog.getByLabel("Forecast to complete")).toHaveValue("875.25");
+    await expect(dialog.getByLabel("Forecast reason")).toHaveValue(
+      "Updated subcontractor estimate.",
+    );
+
+    await dialog.getByRole("button", { name: "Update forecast" }).click();
+    await expect(
+      page.getByRole("status").filter({ hasText: /Forecast updated for 01-000/ }),
+    ).toBeVisible();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByText("$875.25").first()).toBeVisible();
+    await expect(page.getByText("$124.75").first()).toBeVisible();
+    await expect(page.getByText("Under budget").first()).toBeVisible();
+
+    const calls = costControlCalls(state, { method: "POST", path: forecastPath });
+    expect(calls).toHaveLength(2);
+    expect(calls[0].body).toEqual({
+      forecast_to_complete: "875.25",
+      reason: "Updated subcontractor estimate.",
+    });
+    expect(calls[1].body).toEqual(calls[0].body);
+    expect(
+      costControlCalls(state, {
+        method: "GET",
+        path: `/api/cost-control/budgets/${IDS.budget}/summary/`,
+      }).length,
+    ).toBeGreaterThanOrEqual(2);
+  });
+
+  test("archive requires a reason and successful archive leaves historical budget values read-only", async ({
+    page,
+  }) => {
+    const state = await installCostControlApiMock(
+      page,
+      livingBudgetScenario({
+        budgets: [{ status: "active", activated_at: NOW }],
+      }),
+    );
+    const archivePath = `/api/cost-control/budgets/${IDS.budget}/archive/`;
+
+    await page.goto(
+      `/cost-control/projects/${IDS.project}/budgets/${IDS.budget}`,
+    );
+    await page.getByRole("button", { name: "Archive budget" }).click();
+    const dialog = page.getByRole("dialog", { name: "Archive budget?" });
+    await expect(dialog).toContainText("becomes read-only");
+    await expect(dialog).toContainText("Historical values remain available");
+    await dialog.getByRole("button", { name: "Archive budget" }).click();
+    await expect(dialog.getByText("Archive reason is required.")).toBeVisible();
+    expect(costControlCalls(state, { method: "POST", path: archivePath })).toHaveLength(0);
+
+    await dialog.getByLabel("Archive reason").fill(
+      "Superseded by the approved control budget.",
+    );
+    await dialog.getByRole("button", { name: "Archive budget" }).click();
+    await expect(
+      page.getByRole("status").filter({ hasText: "Budget archived." }),
+    ).toBeVisible();
+    await expect(page.getByRole("note")).toContainText(/Archived budget.+read-only/);
+    await expect(page.getByRole("button", { name: "Archive budget" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Update forecast" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Edit details" })).toHaveCount(0);
+    await expect(page.getByLabel("Original budget for 01-000")).toHaveCount(0);
+    await expect(page.getByText("$1,000.00").first()).toBeVisible();
+    const calls = costControlCalls(state, { method: "POST", path: archivePath });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].body).toEqual({
+      reason: "Superseded by the approved control budget.",
+    });
+    expect(state.budgets[0].status).toBe("archived");
+    expect(state.budgets[0].archived_at).toBe(LATER);
+  });
+
+  test("team members may create and edit drafts and update forecasts but never see lifecycle controls", async ({
+    page,
+  }) => {
+    const state = await installCostControlApiMock(
+      page,
+      livingBudgetScenario({ role: "team_member" }),
+    );
+
+    await page.goto(`/cost-control/projects/${IDS.project}/budgets`);
+    await expect(page.getByRole("link", { name: "Create budget" })).toBeVisible();
+    await page.goto(
+      `/cost-control/projects/${IDS.project}/budgets/${IDS.budget}`,
+    );
+    await expect(page.getByRole("button", { name: "Edit details" })).toBeVisible();
+    await expect(page.getByLabel("Original budget for 01-000")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Save draft lines" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Activate budget" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Archive budget" })).toHaveCount(0);
+
+    Object.assign(state.budgets[0], {
+      status: "active",
+      activated_at: NOW,
+    });
+    await page.reload();
+    await expect(page.getByRole("button", { name: "Update forecast" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Archive budget" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Activate budget" })).toHaveCount(0);
+    await expect(page.getByLabel("Original budget for 01-000")).toHaveCount(0);
+    expect(
+      costControlCalls(state).filter((call) =>
+        /\/(?:activate|archive)\/$/.test(call.path),
+      ),
+    ).toHaveLength(0);
+  });
+
+  test("viewers see budgets and exact values read-only while producing no mutation requests", async ({
+    page,
+  }) => {
+    const state = await installCostControlApiMock(
+      page,
+      livingBudgetScenario({ role: "viewer" }),
+    );
+
+    await page.goto(`/cost-control/projects/${IDS.project}/budgets`);
+    await expect(page.getByRole("table", { name: "Project budgets" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Create budget" })).toHaveCount(0);
+    await page.goto(
+      `/cost-control/projects/${IDS.project}/budgets/${IDS.budget}`,
+    );
+    await expect(
+      page.getByRole("status").filter({ hasText: "Read-only cost control" }),
+    ).toBeVisible();
+    await expect(page.getByRole("table", { name: "Living budget" })).toBeVisible();
+    await expect(page.getByText("$1,000.00").first()).toBeVisible();
+    await expect(page.getByRole("button", { name: "Edit details" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Save draft lines" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Activate budget" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Archive budget" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Update forecast" })).toHaveCount(0);
+    await expect(page.getByLabel("Original budget for 01-000")).toHaveCount(0);
+    expect(costControlCalls(state).every((call) => call.method === "GET")).toBe(true);
+  });
+
+  test("an unknown workspace role fails closed before any budget API request", async ({
+    page,
+  }) => {
+    const state = await installCostControlApiMock(
+      page,
+      livingBudgetScenario({ role: "", user: USERS.owner }),
+    );
+
+    await page.goto(`/cost-control/projects/${IDS.project}/budgets`);
+    await expect(
+      page.getByRole("heading", { name: "Cost control access unavailable" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "A workspace membership is required" }),
+    ).toBeVisible();
+    expect(costControlCalls(state)).toHaveLength(0);
+  });
+
+  test("a budget mutation 401 refreshes the session and returns safely to sign in", async ({
+    page,
+  }) => {
+    const state = await installCostControlApiMock(
+      page,
+      livingBudgetScenario({ budgets: [], budgetLines: [], summaries: [] }),
+    );
+    const createPath = "/api/cost-control/budgets/";
+
+    await page.goto(`/cost-control/projects/${IDS.project}/budgets/new`);
+    await fillBudgetForm(page, { name: "Expired session budget" });
+    state.authenticated = false;
+    state.failures.set(`POST ${createPath}`, {
+      status: 401,
+      body: { detail: "Authentication credentials were not provided." },
+    });
+    await page.getByRole("button", { name: "Save draft budget" }).click();
+    await expect(
+      page.getByRole("heading", { name: "Sign in to your workspace" }),
+    ).toBeVisible();
+    expect(costControlCalls(state, { method: "POST", path: createPath })).toHaveLength(1);
+  });
+
+  test("budget 404 and project-route mismatch stay opaque and expose no actions", async ({
+    page,
+  }) => {
+    const state = await installCostControlApiMock(
+      page,
+      livingBudgetScenario({ budgets: [], budgetLines: [], summaries: [] }),
+    );
+
+    await page.goto(
+      `/cost-control/projects/${IDS.project}/budgets/ffffffff-ffff-4fff-8fff-ffffffffffff`,
+    );
+    await expect(
+      page.getByRole("heading", { name: "Budget not found" }).first(),
+    ).toBeVisible();
+    await expect(page.getByText("Budget not found.").first()).toBeVisible();
+    await expect(page.getByRole("button", { name: "Edit details" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Activate budget" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Archive budget" })).toHaveCount(0);
+    expect(costControlCalls(state).every((call) => call.method === "GET")).toBe(true);
+  });
+
+  test("hierarchical summary rolls child assignments into their phase and top-level division", async ({
+    page,
+  }) => {
+    const metrics = moneyMetrics({
+      original_budget: "2500.00",
+      revised_budget: "2500.00",
+      effective_forecast_to_complete: "2300.00",
+      projected_final_cost: "2300.00",
+      variance_to_budget: "200.00",
+      uncommitted_balance: "2500.00",
+      unpaid_budget_balance: "2500.00",
+    });
+    await installCostControlApiMock(
+      page,
+      livingBudgetScenario({
+        costCodes: [
+          {},
+          {
+            id: IDS.childCostCode,
+            parent: IDS.costCode,
+            code: "01-100",
+            name: "Site supervision",
+          },
+        ],
+        assignments: [
+          {
+            cost_code: IDS.childCostCode,
+            project_alias: "Field operations",
+          },
+        ],
+        budgetLines: [
+          {
+            original_amount: "2500.00",
+            calculations: metrics,
+          },
+        ],
+        summaries: [
+          {
+            lines: [
+              {
+                budget_line_id: IDS.budgetLine,
+                project_cost_code_id: IDS.assignment,
+                phase_id: IDS.phase,
+                cost_code_id: IDS.childCostCode,
+                top_level_cost_code_id: IDS.costCode,
+                ...metrics,
+              },
+            ],
+            phases: [
+              {
+                phase_id: IDS.phase,
+                phase_code: "PRECON",
+                phase_name: "Preconstruction",
+                ...metrics,
+              },
+            ],
+            divisions: [
+              {
+                cost_code_id: IDS.costCode,
+                cost_code_code: "01-000",
+                cost_code_name: "General requirements",
+                ...metrics,
+              },
+            ],
+            totals: metrics,
+          },
+        ],
+      }),
+    );
+
+    await page.goto(
+      `/cost-control/projects/${IDS.project}/budgets/${IDS.budget}`,
+    );
+    const phaseTable = page.getByRole("table", { name: "Phase totals" });
+    const divisionTable = page.getByRole("table", { name: "Division totals" });
+    await expect(phaseTable.getByRole("row", { name: /PRECON.+Preconstruction/ })).toContainText(
+      "$2,500.00",
+    );
+    await expect(
+      divisionTable.getByRole("row", { name: /01-000.+General requirements/ }),
+    ).toContainText("$2,500.00");
+    await expect(divisionTable.getByText("01-100", { exact: true })).toHaveCount(0);
+    await expect(page.getByText("Under budget").first()).toBeVisible();
+  });
+
+  test("flat catalog rollups retain every root and display zero percent plus positive and negative variance semantics", async ({
+    page,
+  }) => {
+    const under = moneyMetrics({
+      original_budget: "1234567890123456.78",
+      revised_budget: "1234567890123456.78",
+      effective_forecast_to_complete: "1234567890123306.78",
+      projected_final_cost: "1234567890123306.78",
+      variance_to_budget: "150.00",
+      uncommitted_balance: "1234567890123456.78",
+      unpaid_budget_balance: "1234567890123456.78",
+    });
+    const over = moneyMetrics({
+      original_budget: "500.00",
+      revised_budget: "500.00",
+      effective_forecast_to_complete: "575.00",
+      projected_final_cost: "575.00",
+      variance_to_budget: "-75.00",
+      uncommitted_balance: "500.00",
+      unpaid_budget_balance: "500.00",
+    });
+    const zero = moneyMetrics({
+      original_budget: "0.00",
+      revised_budget: "0.00",
+      effective_forecast_to_complete: "0.00",
+      projected_final_cost: "0.00",
+      variance_to_budget: "0.00",
+      uncommitted_balance: "0.00",
+      unpaid_budget_balance: "0.00",
+      percent_paid: "0.00",
+    });
+    await installCostControlApiMock(
+      page,
+      livingBudgetScenario({
+        budgets: [{ status: "active", activated_at: NOW }],
+        costCodes: [
+          {},
+          {
+            id: IDS.childCostCode,
+            parent: null,
+            code: "02-000",
+            name: "Existing conditions",
+          },
+        ],
+        assignments: [
+          {},
+          {
+            id: IDS.secondAssignment,
+            cost_code: IDS.childCostCode,
+            sort_order: 20,
+          },
+        ],
+        budgetLines: [
+          { calculations: under, original_amount: under.original_budget },
+          {
+            id: IDS.secondBudgetLine,
+            project_cost_code: IDS.secondAssignment,
+            calculations: over,
+            original_amount: over.original_budget,
+          },
+        ],
+        summaries: [
+          {
+            totals: zero,
+            lines: [
+              {
+                budget_line_id: IDS.budgetLine,
+                project_cost_code_id: IDS.assignment,
+                phase_id: IDS.phase,
+                cost_code_id: IDS.costCode,
+                top_level_cost_code_id: IDS.costCode,
+                ...under,
+              },
+              {
+                budget_line_id: IDS.secondBudgetLine,
+                project_cost_code_id: IDS.secondAssignment,
+                phase_id: IDS.phase,
+                cost_code_id: IDS.childCostCode,
+                top_level_cost_code_id: IDS.childCostCode,
+                ...over,
+              },
+            ],
+            phases: [],
+            divisions: [
+              {
+                cost_code_id: IDS.costCode,
+                cost_code_code: "01-000",
+                cost_code_name: "General requirements",
+                ...under,
+              },
+              {
+                cost_code_id: IDS.childCostCode,
+                cost_code_code: "02-000",
+                cost_code_name: "Existing conditions",
+                ...over,
+              },
+            ],
+          },
+        ],
+      }),
+    );
+
+    await page.goto(
+      `/cost-control/projects/${IDS.project}/budgets/${IDS.budget}`,
+    );
+    const divisionTable = page.getByRole("table", { name: "Division totals" });
+    await expect(divisionTable.getByRole("row", { name: /01-000/ })).toBeVisible();
+    await expect(divisionTable.getByRole("row", { name: /02-000/ })).toBeVisible();
+    await expect(page.getByText("$1,234,567,890,123,456.78").first()).toBeVisible();
+    await expect(page.getByText("Under budget").first()).toBeVisible();
+    await expect(page.getByText("Over budget").first()).toBeVisible();
+    await expect(page.getByText("-$75.00").first()).toBeVisible();
+    await expect(page.getByText("0.00%").first()).toBeVisible();
+    await expectNoBrokenValues(page);
+  });
+
+  test("wide budget tables retain all financial columns inside 390 and 768 pixel viewports", async ({
+    page,
+  }) => {
+    await installCostControlApiMock(page, livingBudgetScenario());
+
+    for (const viewport of [
+      { width: 390, height: 844 },
+      { width: 768, height: 1024 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await page.goto(
+        `/cost-control/projects/${IDS.project}/budgets/${IDS.budget}`,
+      );
+      const table = page.getByRole("table", { name: "Living budget" });
+      await expect(table).toBeVisible();
+      expect(await table.getByRole("columnheader").count()).toBe(16);
+      await expectDocumentFitsViewport(page);
+      const scrollState = await page.locator(".budget-table-wrap").evaluate((element) => ({
+        clientWidth: element.clientWidth,
+        scrollWidth: element.scrollWidth,
+        overflowX: window.getComputedStyle(element).overflowX,
+      }));
+      expect(scrollState.scrollWidth).toBeGreaterThan(scrollState.clientWidth);
+      expect(scrollState.overflowX).toBe("auto");
+      for (const selector of [
+        ".budget-sticky-phase",
+        ".budget-sticky-code",
+      ]) {
+        const position = await page.locator(`thead ${selector}`).evaluate(
+          (element) => window.getComputedStyle(element).position,
+        );
+        expect(position).toBe("sticky");
+      }
+    }
+  });
 });

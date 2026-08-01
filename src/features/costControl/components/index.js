@@ -7,6 +7,7 @@ export { Flash } from "./Flash.jsx";
 export { FormError } from "./FormError.jsx";
 export { FormField } from "./FormField.jsx";
 export { PageHeader } from "./PageHeader.jsx";
+export { ProjectSectionNav } from "./ProjectSectionNav.jsx";
 export { ReadOnlyBanner } from "./ReadOnlyBanner.jsx";
 export { SectionNav } from "./SectionNav.jsx";
 export { StatusBadge } from "./StatusBadge.jsx";

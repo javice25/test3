@@ -19,6 +19,7 @@ import {
   StatusBadge,
 } from "../components";
 import { useCostControl } from "../routes/CostControlRoutes.jsx";
+import ProjectSectionNav from "../components/ProjectSectionNav.jsx";
 import ProjectCostCodeForm from "./ProjectCostCodeForm.jsx";
 
 export default function ProjectCostCodesPage() {
@@ -135,11 +136,7 @@ export default function ProjectCostCodesPage() {
         description="Configure which organization cost codes apply to each project phase. This foundation stores relationships only—no budget amounts are entered here."
         actions={capabilities.canCreate ? <button type="button" className="cc-button cc-button-primary" onClick={() => openEditor({})} disabled={noSetupChoices}>Assign cost code</button> : null}
       />
-      <nav className="cc-project-tabs" aria-label="Project sections">
-        <Link to={`/cost-control/projects/${projectId}`}>Overview</Link>
-        <Link to={`/cost-control/projects/${projectId}/phases`}>Phases</Link>
-        <Link to={`/cost-control/projects/${projectId}/cost-codes`} aria-current="page">Cost Codes</Link>
-      </nav>
+      <ProjectSectionNav projectId={projectId} projectName={project?.name} />
       <FormError error={status === "error" ? "" : error} />
 
       {noSetupChoices && status === "ready" && (

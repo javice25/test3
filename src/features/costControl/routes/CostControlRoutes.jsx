@@ -1,5 +1,8 @@
 import { Link, Route, Routes } from "react-router-dom";
 import CostControlHome from "../CostControlHome.jsx";
+import BudgetCreatePage from "../budgets/BudgetCreatePage.jsx";
+import BudgetDetailPage from "../budgets/BudgetDetailPage.jsx";
+import BudgetsPage from "../budgets/BudgetsPage.jsx";
 import { CostControlLayout, DataState, PageHeader } from "../components/index.js";
 import CostCodesPage from "../costCodes/CostCodesPage.jsx";
 import EntitiesPage from "../entities/EntitiesPage.jsx";
@@ -54,6 +57,9 @@ export default function CostControlRoutes({
         <Route path="projects/:projectId" element={<ProjectDetailPage />} />
         <Route path="projects/:projectId/phases" element={<ProjectPhasesPage />} />
         <Route path="projects/:projectId/cost-codes" element={<ProjectCostCodesPage />} />
+        <Route path="projects/:projectId/budgets" element={<BudgetsPage />} />
+        <Route path="projects/:projectId/budgets/new" element={<BudgetCreatePage />} />
+        <Route path="projects/:projectId/budgets/:budgetId" element={<BudgetDetailPage />} />
         <Route path="cost-codes" element={<CostCodesPage />} />
         <Route path="*" element={<CostControlNotFound />} />
       </Route>
