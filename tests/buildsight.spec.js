@@ -5125,7 +5125,7 @@ test("AI analysis starts, polls persisted states, and renders every validated re
   await expect(page.getByTestId("ai-analysis-stage")).toBeVisible();
   await expect(
     page.getByRole("button", {
-      name: "Submit Feasibility & Due Diligence for approval",
+      name: "Approve Feasibility & Due Diligence",
     }),
   ).toHaveCount(0);
   await page.getByRole("button", { name: "Start AI analysis" }).click();
@@ -5175,7 +5175,7 @@ test("AI analysis starts, polls persisted states, and renders every validated re
   await expect(usage).toContainText("$9.9439 remaining");
   await expect(
     page.getByRole("button", {
-      name: "Submit Feasibility & Due Diligence for approval",
+      name: "Approve Feasibility & Due Diligence",
     }),
   ).toBeVisible();
 
@@ -5314,7 +5314,7 @@ test("changed parcel inputs keep the selected analysis historical and block appr
   ).toHaveCount(0);
   await expect(
     page.getByRole("button", {
-      name: "Submit Feasibility & Due Diligence for approval",
+      name: "Approve Feasibility & Due Diligence",
     }),
   ).toHaveCount(0);
   expect(browserErrors).toEqual([]);
@@ -5490,7 +5490,7 @@ test("AI analysis controls and structured results fit mobile and tablet layouts"
   ).toBeVisible();
   await expect(
     page.getByRole("button", {
-      name: "Submit Feasibility & Due Diligence for approval",
+      name: "Approve Feasibility & Due Diligence",
     }),
   ).toBeVisible();
   let dimensions = await page.evaluate(() => ({

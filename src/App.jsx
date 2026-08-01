@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Link, Route, Routes } from "react-router-dom";
 import {
   AlertTriangle,
   Archive,
@@ -78,6 +79,7 @@ import {
   updateTask,
 } from "./api.js";
 import AcquisitionStage from "./AcquisitionStage.jsx";
+import CostControlRoutes from "./features/costControl/routes/CostControlRoutes.jsx";
 
 const AI_VERIFICATION_NOTICE =
   "Zoning, title, market, legal, and regulatory information has not been independently verified.";
@@ -1837,6 +1839,11 @@ export default function App() {
     }
   };
 
+  const logout = async () => {
+    await api("/api/auth/logout/", { method: "POST" });
+    await refreshSession();
+  };
+
   useEffect(() => {
     refreshSession();
   }, []);
@@ -1871,10 +1878,7 @@ export default function App() {
       <VerificationNotice
         email={session.user?.email}
         onVerified={refreshSession}
-        onLogout={async () => {
-          await api("/api/auth/logout/", { method: "POST" });
-          await refreshSession();
-        }}
+        onLogout={logout}
       />
     );
   }
@@ -1884,14 +1888,28 @@ export default function App() {
   }
 
   return (
-    <ProductApp
-      session={session}
-      onSessionChanged={refreshSession}
-      onLogout={async () => {
-        await api("/api/auth/logout/", { method: "POST" });
-        await refreshSession();
-      }}
-    />
+    <Routes>
+      <Route
+        path="/cost-control/*"
+        element={
+          <CostControlRoutes
+            session={session}
+            onSessionChanged={refreshSession}
+            onLogout={logout}
+          />
+        }
+      />
+      <Route
+        path="*"
+        element={
+          <ProductApp
+            session={session}
+            onSessionChanged={refreshSession}
+            onLogout={logout}
+          />
+        }
+      />
+    </Routes>
   );
 }
 
@@ -3633,6 +3651,13 @@ function DashboardHeader({ session, onLogout }) {
         </div>
       </div>
       <div className="account-summary">
+        <Link
+          className="icon-button light dashboard-cost-control-link"
+          to="/cost-control"
+        >
+          <Landmark size={16} />
+          <span className="dashboard-cost-control-label">Cost Control</span>
+        </Link>
         <NotificationCenter
           timezone={timezoneName(session.organization)}
         />
