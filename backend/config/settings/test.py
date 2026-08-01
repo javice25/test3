@@ -4,6 +4,8 @@ from decimal import Decimal
 from .base import *
 
 
+TEST_RUNNER = "config.test_runner.BackendDiscoverRunner"
+
 # SQLite remains the fast default. PostgreSQL migration tests opt in with a
 # process-scoped URL so they exercise the real database backend safely.
 _postgresql_test_database_url = os.getenv(
