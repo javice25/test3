@@ -7,6 +7,14 @@ const node = process.execPath;
 const viteCli = "node_modules/vite/bin/vite.js";
 const playwrightCli = "node_modules/@playwright/test/cli.js";
 const previewUrl = "http://127.0.0.1:5174/";
+const stagingReview = process.argv.includes("--staging");
+const commandEnvironment = stagingReview
+  ? {
+      ...process.env,
+      BUILDSIGHT_TEST_STAGING: "1",
+      VITE_ASSET_BASE: "/",
+    }
+  : process.env;
 
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, {
@@ -61,7 +69,9 @@ async function stopProcess(child) {
   await Promise.race([exited, delay(1_000)]);
 }
 
-const buildStatus = run(node, [viteCli, "build"]);
+const buildArguments = [viteCli, "build"];
+if (stagingReview) buildArguments.push("--mode", "staging");
+const buildStatus = run(node, buildArguments, { env: commandEnvironment });
 if (buildStatus !== 0) process.exit(buildStatus);
 
 const preview = spawn(
@@ -69,7 +79,7 @@ const preview = spawn(
   [viteCli, "preview", "--host", "127.0.0.1", "--port", "5174", "--strictPort"],
   {
     cwd: process.cwd(),
-    env: process.env,
+    env: commandEnvironment,
     stdio: "inherit",
   },
 );
@@ -77,8 +87,12 @@ const preview = spawn(
 let status = 1;
 try {
   await waitForPreview(preview);
-  status = run(node, [playwrightCli, "test"], {
-    env: { ...process.env, PLAYWRIGHT_EXTERNAL_SERVER: "1" },
+  const testArguments = [playwrightCli, "test"];
+  if (stagingReview) {
+    testArguments.push("--grep", "staging review locks public auth routes");
+  }
+  status = run(node, testArguments, {
+    env: { ...commandEnvironment, PLAYWRIGHT_EXTERNAL_SERVER: "1" },
   });
 } finally {
   await stopProcess(preview);

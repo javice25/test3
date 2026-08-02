@@ -231,6 +231,10 @@ class RegisterView(APIView):
     permission_classes = [AllowAny]
 
     def post(self, request):
+        if not settings.ACCOUNT_REGISTRATION_ENABLED:
+            raise PermissionDenied(
+                "Account registration is disabled in this environment."
+            )
         serializer = RegisterSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
@@ -334,6 +338,10 @@ class ForgotPasswordView(APIView):
     permission_classes = [AllowAny]
 
     def post(self, request):
+        if not settings.PASSWORD_RECOVERY_ENABLED:
+            raise PermissionDenied(
+                "Password recovery is disabled in this environment."
+            )
         email = User.objects.normalize_email(request.data.get("email", "")).lower()
         if email:
             user = User.objects.filter(
@@ -358,6 +366,10 @@ class ResetPasswordView(APIView):
     permission_classes = [AllowAny]
 
     def post(self, request):
+        if not settings.PASSWORD_RECOVERY_ENABLED:
+            raise PermissionDenied(
+                "Password recovery is disabled in this environment."
+            )
         signed_token = request.data.get("token", "")
         password = request.data.get("password", "")
         if not signed_token or not password:
@@ -410,6 +422,10 @@ class OrganizationView(APIView):
 
     @transaction.atomic
     def post(self, request):
+        if not settings.ORGANIZATION_CREATION_ENABLED:
+            raise PermissionDenied(
+                "Workspace creation is disabled in this environment."
+            )
         if request_membership(request):
             raise serializers.ValidationError(
                 {"organization": "This account already belongs to a workspace."}

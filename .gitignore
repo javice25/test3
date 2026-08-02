@@ -9,6 +9,8 @@ dist/
 .vite/
 playwright-report/
 test-results/
+/tmp/
+/screenshots/
 
 # Python virtual environments and generated files
 .venv/

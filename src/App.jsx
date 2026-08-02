@@ -86,6 +86,7 @@ import {
   hasAnyProductAccess,
   normalizeProductAccess,
 } from "./productAccess.js";
+import { IS_STAGING_REVIEW } from "./deploymentEnvironment.js";
 
 const AI_VERIFICATION_NOTICE =
   "Zoning, title, market, legal, and regulatory information has not been independently verified.";
@@ -104,6 +105,11 @@ const DOCUMENT_EXTENSIONS = new Set([
   "png",
 ]);
 const DOCUMENT_MAX_BYTES = 25 * 1024 * 1024;
+const PRIVATE_REVIEW_BLOCKED_AUTH_ROUTES = new Set([
+  "register",
+  "forgot",
+  "reset",
+]);
 const PDF_REPORT_TYPES = [
   {
     value: "opportunity_summary",
@@ -2052,6 +2058,28 @@ function AuthGateway({
     if (invitationToken && route === "login") setInvitationAuth("login");
   }, [invitationToken, route]);
 
+  const privateReviewRouteBlocked =
+    IS_STAGING_REVIEW && PRIVATE_REVIEW_BLOCKED_AUTH_ROUTES.has(route);
+
+  useEffect(() => {
+    if (!privateReviewRouteBlocked) return;
+    window.history.replaceState(
+      { ...(window.history.state || {}) },
+      "",
+      "/login",
+    );
+    setRoute("login");
+  }, [privateReviewRouteBlocked, route]);
+
+  if (privateReviewRouteBlocked) {
+    return (
+      <LoginPage
+        onComplete={onAuthenticated}
+        onVerificationRequired={setPendingVerificationEmail}
+      />
+    );
+  }
+
   if (pendingVerificationEmail && route !== "verify") {
     return (
       <VerificationNotice
@@ -2101,12 +2129,20 @@ function AuthGateway({
         <LoginPage
           onComplete={onAuthenticated}
           onVerificationRequired={setPendingVerificationEmail}
-          onRegister={() => setInvitationAuth("register")}
-          onForgot={() => navigateAuth("forgot-password")}
+          onRegister={
+            IS_STAGING_REVIEW
+              ? undefined
+              : () => setInvitationAuth("register")
+          }
+          onForgot={
+            IS_STAGING_REVIEW
+              ? undefined
+              : () => navigateAuth("forgot-password")
+          }
         />
       );
     }
-    if (invitationAuth === "register") {
+    if (!IS_STAGING_REVIEW && invitationAuth === "register") {
       return (
         <RegisterPage
           onComplete={(email) => setPendingVerificationEmail(email)}
@@ -2117,7 +2153,11 @@ function AuthGateway({
     return (
       <InvitationHandoff
         onLogin={() => setInvitationAuth("login")}
-        onRegister={() => setInvitationAuth("register")}
+        onRegister={
+          IS_STAGING_REVIEW
+            ? undefined
+            : () => setInvitationAuth("register")
+        }
       />
     );
   }
@@ -2128,8 +2168,14 @@ function AuthGateway({
     <LoginPage
       onComplete={onAuthenticated}
       onVerificationRequired={setPendingVerificationEmail}
-      onRegister={() => navigateAuth("register")}
-      onForgot={() => navigateAuth("forgot-password")}
+      onRegister={
+        IS_STAGING_REVIEW ? undefined : () => navigateAuth("register")
+      }
+      onForgot={
+        IS_STAGING_REVIEW
+          ? undefined
+          : () => navigateAuth("forgot-password")
+      }
     />
   );
 }
@@ -2177,15 +2223,21 @@ function InvitationHandoff({ onLogin, onRegister }) {
     <AuthFrame
       eyebrow="WORKSPACE INVITATION"
       title="Join your BuildSight workspace"
-      copy="Sign in with the email address that received this invitation, or create an account with that address. Your invitation will be waiting after authentication."
+      copy={
+        onRegister
+          ? "Sign in with the email address that received this invitation, or create an account with that address. Your invitation will be waiting after authentication."
+          : "Sign in with the private review account supplied by the BuildSight owner. New account registration is disabled in this staging environment."
+      }
     >
       <div className="invitation-handoff-actions">
         <button className="primary-button full-button" type="button" onClick={onLogin}>
           Sign in to accept
         </button>
-        <button className="secondary-button full-button" type="button" onClick={onRegister}>
-          Create an account
-        </button>
+        {onRegister && (
+          <button className="secondary-button full-button" type="button" onClick={onRegister}>
+            Create an account
+          </button>
+        )}
       </div>
     </AuthFrame>
   );
@@ -2331,15 +2383,26 @@ function LoginPage({
 
   return (
     <AuthFrame
-      eyebrow="WELCOME BACK"
-      title="Sign in to your workspace"
+      eyebrow={IS_STAGING_REVIEW ? "PRIVATE CLIENT REVIEW" : "WELCOME BACK"}
+      title={
+        IS_STAGING_REVIEW
+          ? "Sign in to the staging review"
+          : "Sign in to your workspace"
+      }
+      copy={
+        IS_STAGING_REVIEW
+          ? "Use the review account supplied privately by the BuildSight owner. Self-registration and password recovery are disabled for this synthetic-data environment."
+          : undefined
+      }
       footer={
-        <>
-          New to BuildSight?{" "}
-          <button className="text-button" type="button" onClick={onRegister}>
-            Create an account
-          </button>
-        </>
+        onRegister ? (
+          <>
+            New to BuildSight?{" "}
+            <button className="text-button" type="button" onClick={onRegister}>
+              Create an account
+            </button>
+          </>
+        ) : undefined
       }
     >
       <form className="auth-form" onSubmit={submit}>
@@ -2359,9 +2422,11 @@ function LoginPage({
           onChange={(value) => setValues({ ...values, password: value })}
           required
         />
-        <button className="forgot-link" type="button" onClick={onForgot}>
-          Forgot password?
-        </button>
+        {onForgot && (
+          <button className="forgot-link" type="button" onClick={onForgot}>
+            Forgot password?
+          </button>
+        )}
         <FormError message={error} />
         <SubmitButton submitting={submitting}>Sign in</SubmitButton>
       </form>

@@ -290,6 +290,11 @@ def create_ai_analysis(
     enqueue=True,
     source_analysis=None,
 ):
+    if not getattr(settings, "AI_ANALYSIS_ENABLED", True):
+        raise AIAnalysisConflict(
+            "ai_analysis_disabled",
+            "AI analysis is disabled in this environment.",
+        )
     normalized_key = str(idempotency_key or "").strip()
     if not normalized_key:
         raise ValidationError(
@@ -441,6 +446,10 @@ def retry_ai_analysis(
 
 
 def get_ai_provider():
+    if not getattr(settings, "AI_ANALYSIS_ENABLED", True):
+        raise ImproperlyConfigured(
+            "AI analysis is disabled in this environment."
+        )
     provider_path = str(
         getattr(settings, "AI_ANALYSIS_PROVIDER_CLASS", "") or ""
     ).strip()
@@ -618,6 +627,11 @@ def _job_is_cancelled(job_id):
 
 
 def execute_ai_analysis_job(job):
+    if not getattr(settings, "AI_ANALYSIS_ENABLED", True):
+        raise NonRetryableJobError(
+            "ai_analysis_disabled",
+            "AI analysis is disabled in this environment.",
+        )
     try:
         analysis = AIAnalysis.objects.select_related("opportunity").get(job=job)
     except AIAnalysis.DoesNotExist as exc:

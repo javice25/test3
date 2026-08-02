@@ -1396,6 +1396,52 @@ test("login success uses server product access and lands in Cost Control", async
   await expect(page.getByRole("heading", { name: "Cost control overview" })).toBeVisible();
 });
 
+test("staging review locks public auth routes and keeps its safety banner visible", async ({
+  page,
+}) => {
+  test.skip(
+    process.env.BUILDSIGHT_TEST_STAGING !== "1",
+    "Runs against a Vite staging-mode build.",
+  );
+  const browserErrors = watchBrowserErrors(page);
+  const state = await installCostControlApiMock(page, { authenticated: false });
+  const banner = page.getByRole("status", {
+    name: "Staging review environment",
+  });
+
+  await page.goto("/register");
+  await expect(page).toHaveURL(/\/login\/?$/);
+  await expect(
+    page.getByRole("heading", { name: "Sign in to the staging review" }),
+  ).toBeVisible();
+  await expect(banner).toContainText("STAGING REVIEW");
+  await expect(banner).toContainText("SYNTHETIC DATA ONLY");
+  await expect(banner).toContainText("PAID AI + EMAIL DELIVERY DISABLED");
+  await expect(
+    page.getByRole("button", { name: "Create an account" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Forgot password?" }),
+  ).toHaveCount(0);
+
+  await page.goto("/forgot-password");
+  await expect(page).toHaveURL(/\/login\/?$/);
+  await expect(page.getByText("password recovery are disabled")).toBeVisible();
+
+  await page.getByLabel("Work email").fill("owner@example.test");
+  await page.getByLabel("Password").fill("not-a-real-password");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page).toHaveURL(/\/cost-control\/?$/);
+  await expect(banner).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Cost control overview" }),
+  ).toBeVisible();
+  expect(
+    state.calls.filter((call) => call.path === "/api/auth/register/"),
+  ).toHaveLength(0);
+  expect(browserErrors).toEqual([]);
+});
+
 test("invitation link preserves a transient token through login and enters the intended workspace", async ({ page }) => {
   const state = await installCostControlApiMock(page, {
     authenticated: false,

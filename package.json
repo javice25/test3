@@ -6,9 +6,12 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:staging": "vite build --mode staging",
     "preview": "vite preview",
+    "validate:staging": "node scripts/validate-staging-config.mjs",
     "test": "npm run test:frontend",
     "test:frontend": "node scripts/run-frontend-tests.mjs",
+    "test:frontend:staging": "node scripts/run-frontend-tests.mjs --staging",
     "test:e2e": "npm run test:frontend"
   },
   "dependencies": {

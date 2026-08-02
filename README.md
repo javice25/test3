@@ -1,5 +1,8 @@
 # BuildSight AI
 
+Private client-review staging preparation and the intentionally manual Render
+deployment procedure are documented in [`STAGING.md`](STAGING.md).
+
 BuildSight AI is a real-estate development workflow application. The existing
 React interface demonstrates a deal moving through nine stages:
 

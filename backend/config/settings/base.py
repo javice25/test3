@@ -9,7 +9,16 @@ from dotenv import load_dotenv
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 PROJECT_ROOT = BACKEND_DIR.parent
-load_dotenv(PROJECT_ROOT / ".env")
+SETTINGS_MODULE = os.getenv("DJANGO_SETTINGS_MODULE", "").strip()
+
+# Deployed settings must be configured exclusively by their environment.  In
+# particular, never let a developer's root .env file leak into a staging or
+# production process (or into a deployment validation command).
+if SETTINGS_MODULE not in {
+    "config.settings.staging",
+    "config.settings.production",
+}:
+    load_dotenv(PROJECT_ROOT / ".env")
 
 
 def env_bool(name, default=False):
@@ -91,6 +100,22 @@ if not DEBUG and SECRET_KEY == "unsafe-development-only-change-me":
     raise ImproperlyConfigured("DJANGO_SECRET_KEY is required when DEBUG is false.")
 
 ALLOWED_HOSTS = env_list("DJANGO_ALLOWED_HOSTS", ["localhost", "127.0.0.1"])
+BUILDSIGHT_STAGING = False
+BUILDSIGHT_ALLOW_STAGING_COMMANDS_ON_TEST_DATABASE = False
+DJANGO_ADMIN_ENABLED = env_bool("DJANGO_ADMIN_ENABLED", True)
+SERVE_FRONTEND = env_bool("SERVE_FRONTEND", False)
+ACCOUNT_REGISTRATION_ENABLED = env_bool(
+    "ACCOUNT_REGISTRATION_ENABLED",
+    True,
+)
+PASSWORD_RECOVERY_ENABLED = env_bool(
+    "PASSWORD_RECOVERY_ENABLED",
+    True,
+)
+ORGANIZATION_CREATION_ENABLED = env_bool(
+    "ORGANIZATION_CREATION_ENABLED",
+    True,
+)
 DATABASES = {
     "default": database_from_url(
         os.getenv(
@@ -433,6 +458,7 @@ CELERY_BEAT_SCHEDULE = {
 AI_ANALYSIS_PRODUCTION_PROVIDER_CLASS = (
     "core.ai.openai_provider.OpenAIResponsesProvider"
 )
+AI_ANALYSIS_ENABLED = env_bool("AI_ANALYSIS_ENABLED", True)
 AI_ANALYSIS_ALLOW_TEST_PROVIDERS = False
 AI_ANALYSIS_PROVIDER_CLASS = os.getenv(
     "AI_ANALYSIS_PROVIDER_CLASS",
@@ -460,7 +486,7 @@ _AUTOMATED_TEST_SETTINGS = (
     os.getenv("DJANGO_SETTINGS_MODULE", "").strip()
     == "config.settings.test"
 )
-if not _AUTOMATED_TEST_SETTINGS:
+if not _AUTOMATED_TEST_SETTINGS and AI_ANALYSIS_ENABLED:
     if not AI_ANALYSIS_PROVIDER_CLASS or not AI_ANALYSIS_MODEL_NAME:
         raise ImproperlyConfigured(
             "AI analysis provider and model configuration are required."
