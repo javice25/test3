@@ -15,6 +15,13 @@ def _required_environment(name):
     return value
 
 
+# Opt-in switch for a client-evaluation deploy of this same locked-down
+# environment: both products visible and real AI analysis working, for one
+# owner-provisioned reviewer account to click through before a purchase
+# decision. Defaults preserve the original Cost-Control-only, AI-off
+# behavior for any existing deployment that does not set these.
+_STAGING_ENABLE_AI = os.getenv("BUILDSIGHT_STAGING_ENABLE_AI", "false")
+
 # Set safety-critical values before importing base because base evaluates its
 # environment at import time.  These cannot be relaxed by a deployment secret.
 _required_environment("DATABASE_URL")
@@ -27,18 +34,20 @@ os.environ["SERVE_FRONTEND"] = "true"
 os.environ["ACCOUNT_REGISTRATION_ENABLED"] = "false"
 os.environ["PASSWORD_RECOVERY_ENABLED"] = "false"
 os.environ["ORGANIZATION_CREATION_ENABLED"] = "false"
-os.environ["AI_ANALYSIS_ENABLED"] = "false"
+os.environ["AI_ANALYSIS_ENABLED"] = _STAGING_ENABLE_AI
 os.environ["NOTIFICATION_EMAIL_ENABLED"] = "false"
-os.environ["BUILDSIGHT_DEFAULT_PRODUCT_MODE"] = "COST_CONTROL"
-os.environ["BUILDSIGHT_PRODUCT_MODE_OVERRIDES"] = "{}"
+os.environ.setdefault("BUILDSIGHT_DEFAULT_PRODUCT_MODE", "COST_CONTROL")
+os.environ.setdefault("BUILDSIGHT_PRODUCT_MODE_OVERRIDES", "{}")
 
 from .base import *  # noqa: E402,F403
 
 
 BUILDSIGHT_STAGING = True
 BUILDSIGHT_ENVIRONMENT = "staging"
-BUILDSIGHT_DEFAULT_PRODUCT_MODE = "COST_CONTROL"
-BUILDSIGHT_PRODUCT_MODE_OVERRIDES = {}
+# BUILDSIGHT_DEFAULT_PRODUCT_MODE and BUILDSIGHT_PRODUCT_MODE_OVERRIDES are
+# left as computed by base.py above (env-driven, defaulting to
+# Cost-Control-only) rather than hardcoded, so a client-evaluation deploy
+# can set BUILDSIGHT_DEFAULT_PRODUCT_MODE=BOTH without touching this file.
 
 DEBUG = False
 DJANGO_ADMIN_ENABLED = False
@@ -46,6 +55,9 @@ SERVE_FRONTEND = True
 ACCOUNT_REGISTRATION_ENABLED = False
 PASSWORD_RECOVERY_ENABLED = False
 ORGANIZATION_CREATION_ENABLED = False
+# No reviewed malware scanner exists in either mode of this environment;
+# uploads stay off regardless of which products are visible.
+DOCUMENT_UPLOADS_ENABLED = False
 
 
 def _is_loopback_or_local(host):
@@ -206,18 +218,25 @@ STORAGES = {
     },
 }
 
-# Review staging intentionally has no real delivery or paid-provider path.
+# Review staging intentionally has no real email delivery or paid-provider
+# path. AI stays off by default too; a client-evaluation deploy that sets
+# BUILDSIGHT_STAGING_ENABLE_AI=true keeps the real, already-validated
+# AI_ANALYSIS_* values base.py computed above instead of clearing them here.
 EMAIL_BACKEND = "django.core.mail.backends.dummy.EmailBackend"
 NOTIFICATION_EMAIL_ENABLED = False
-AI_ANALYSIS_ENABLED = False
-AI_ANALYSIS_PROVIDER_CLASS = ""
-AI_ANALYSIS_MODEL_NAME = ""
-OPENAI_API_KEY = ""
-OPENAI_PROJECT_ID = ""
-OPENAI_ORGANIZATION_ID = ""
+if _STAGING_ENABLE_AI.strip().lower() not in {"1", "true", "yes", "on"}:
+    AI_ANALYSIS_ENABLED = False
+    AI_ANALYSIS_PROVIDER_CLASS = ""
+    AI_ANALYSIS_MODEL_NAME = ""
+    OPENAI_API_KEY = ""
+    OPENAI_PROJECT_ID = ""
+    OPENAI_ORGANIZATION_ID = ""
 
-# Cost Control is synchronous.  In-memory eager execution prevents accidental
-# dependencies on Redis/Celery while all legacy product APIs remain denied.
+# This environment never runs a separate Celery worker or Beat scheduler,
+# in either product mode. In-memory eager execution runs any job (including
+# a real AI analysis call when enabled above) synchronously in the same
+# request, which is acceptable for one reviewer clicking through the app but
+# is not the real production job pipeline -- see config.settings.production.
 CELERY_BROKER_URL = "memory://"
 CELERY_RESULT_BACKEND = "cache+memory://"
 CELERY_TASK_ALWAYS_EAGER = True

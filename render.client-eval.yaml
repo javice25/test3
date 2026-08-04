@@ -1,0 +1,62 @@
+# Client-evaluation deployment: the same locked-down single-reviewer
+# environment as render.yaml, but with both products visible and real AI
+# analysis working, for one prospective customer to click through before
+# deciding to buy. Not the multi-tenant production launch (see
+# render.production.yaml for that) -- no self-signup, no real email, no
+# document uploads, no separate Celery worker. Applying this creates paid
+# Render resources and is an explicit owner action, same as render.yaml.
+#
+# Before applying: push the reviewed branch below, then confirm the
+# current price for the plans chosen here in Render's dashboard.
+services:
+  - type: web
+    name: buildsight-client-eval
+    runtime: docker
+    plan: starter
+    region: oregon
+    branch: feature/vendors-commitments-backend
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    autoDeployTrigger: off
+    healthCheckPath: /healthz/
+    maxShutdownDelaySeconds: 30
+    numInstances: 1
+    preDeployCommand: python manage.py migrate --noinput
+    initialDeployHook: python manage.py seed_staging_review
+    envVars:
+      - key: DJANGO_SETTINGS_MODULE
+        value: config.settings.staging
+      - key: DATABASE_URL
+        fromDatabase:
+          name: buildsight-client-eval-db
+          property: connectionString
+      - key: DJANGO_SECRET_KEY
+        sync: false
+      - key: STAGING_REVIEW_EMAIL
+        sync: false
+      - key: STAGING_REVIEW_PASSWORD
+        sync: false
+      - key: BUILDSIGHT_STAGING_ALLOW_DATA_COMMANDS
+        value: "true"
+      - key: BUILDSIGHT_DEFAULT_PRODUCT_MODE
+        value: "BOTH"
+      - key: BUILDSIGHT_STAGING_ENABLE_AI
+        value: "true"
+      - key: AI_ANALYSIS_PROVIDER_CLASS
+        value: core.ai.openai_provider.OpenAIResponsesProvider
+      - key: AI_ANALYSIS_MODEL_NAME
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: WEB_CONCURRENCY
+        value: "2"
+
+databases:
+  - name: buildsight-client-eval-db
+    plan: basic-256mb
+    region: oregon
+    diskSizeGB: 5
+    databaseName: buildsight_staging
+    user: buildsight_staging
+    postgresMajorVersion: "16"
+    ipAllowList: []
