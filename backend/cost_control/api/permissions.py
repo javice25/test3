@@ -14,6 +14,10 @@ class CostControlCapability:
     MANAGE_BUDGET_DRAFT = "manage_budget_draft"
     MANAGE_BUDGET_LIFECYCLE = "manage_budget_lifecycle"
     UPDATE_BUDGET_FORECAST = "update_budget_forecast"
+    MANAGE_VENDORS = "manage_vendors"
+    MANAGE_VENDOR_STATUS = "manage_vendor_status"
+    MANAGE_COMMITMENT_DRAFT = "manage_commitment_draft"
+    MANAGE_COMMITMENT_LIFECYCLE = "manage_commitment_lifecycle"
 
 
 _ROLE_CAPABILITIES = {
@@ -24,12 +28,18 @@ _ROLE_CAPABILITIES = {
         CostControlCapability.MANAGE_BUDGET_DRAFT,
         CostControlCapability.MANAGE_BUDGET_LIFECYCLE,
         CostControlCapability.UPDATE_BUDGET_FORECAST,
+        CostControlCapability.MANAGE_VENDORS,
+        CostControlCapability.MANAGE_VENDOR_STATUS,
+        CostControlCapability.MANAGE_COMMITMENT_DRAFT,
+        CostControlCapability.MANAGE_COMMITMENT_LIFECYCLE,
     },
     Membership.Role.TEAM_MEMBER: {
         CostControlCapability.VIEW,
         CostControlCapability.EDIT_FOUNDATION,
         CostControlCapability.MANAGE_BUDGET_DRAFT,
         CostControlCapability.UPDATE_BUDGET_FORECAST,
+        CostControlCapability.MANAGE_VENDORS,
+        CostControlCapability.MANAGE_COMMITMENT_DRAFT,
     },
     Membership.Role.VIEWER: {
         CostControlCapability.VIEW,

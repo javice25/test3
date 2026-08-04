@@ -112,20 +112,24 @@ class Project(OrganizationScopedModel):
             original_currency is not None
             and self.currency != original_currency
         ):
-            # Local import avoids the ProjectBudget -> Project model cycle.
+            # Local imports avoid financial-model -> Project cycles.
             from .budget import ProjectBudget
+            from .commitment import ProjectCommitment
 
-            has_budget_history = (
+            has_financial_history = (
                 ProjectBudget._base_manager.using(database_alias)
                 .filter(project_id=self.pk)
                 .exists()
+                or ProjectCommitment._base_manager.using(database_alias)
+                .filter(project_id=self.pk)
+                .exists()
             )
-            if has_budget_history:
+            if has_financial_history:
                 raise ValidationError(
                     {
                         "currency": (
-                            "Project currency cannot change after a budget "
-                            "has been created."
+                            "Project currency cannot change after financial "
+                            "history has been created."
                         )
                     }
                 )

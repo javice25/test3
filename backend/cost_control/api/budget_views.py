@@ -28,7 +28,10 @@ from cost_control.services.budget import (
     update_draft_budget,
     update_draft_budget_line,
 )
-from cost_control.services.calculations import build_budget_summary
+from cost_control.services.calculations import (
+    build_budget_summary,
+    build_commitment_providers,
+)
 from cost_control.services.foundation import validation_message_dict
 
 from .budget_serializers import (
@@ -317,6 +320,17 @@ class ProjectBudgetViewSet(BudgetTenantViewSet):
             lines=serializer.validated_data["lines"],
         )
         lines = result["results"]
+        read_context = self.get_serializer_context()
+        if lines:
+            read_context["calculation_providers"] = (
+                build_commitment_providers(
+                    organization=self.organization,
+                    project=lines[0].budget.project_id,
+                    project_cost_code_ids={
+                        line.project_cost_code_id for line in lines
+                    },
+                )
+            )
         return Response(
             {
                 "count": len(lines),
@@ -325,7 +339,7 @@ class ProjectBudgetViewSet(BudgetTenantViewSet):
                 "results": BudgetLineReadSerializer(
                     lines,
                     many=True,
-                    context=self.get_serializer_context(),
+                    context=read_context,
                 ).data,
             }
         )
@@ -363,6 +377,24 @@ class BudgetLineViewSet(BudgetTenantViewSet):
         "deactivate": CostControlCapability.MANAGE_BUDGET_DRAFT,
         "forecast": CostControlCapability.UPDATE_BUDGET_FORECAST,
     }
+
+    def _read_data(self, instance, *, many=False):
+        selected = list(instance) if many else [instance]
+        context = self.get_serializer_context()
+        if selected:
+            project_id = selected[0].budget.project_id
+            context["calculation_providers"] = build_commitment_providers(
+                organization=self.organization,
+                project=project_id,
+                project_cost_code_ids={
+                    line.project_cost_code_id for line in selected
+                },
+            )
+        return self.read_serializer_class(
+            selected if many else instance,
+            many=many,
+            context=context,
+        ).data
 
     def get_serializer_class(self):
         if self.action == "create":

@@ -126,18 +126,22 @@ class ProjectCostCode(OrganizationScopedModel):
                     != original_identity[f"{field_name}_id"]
                 }
                 if changed_fields:
-                    # Local import avoids the BudgetLine -> assignment cycle.
+                    # Local imports avoid financial-line -> assignment cycles.
                     from .budget import BudgetLine
+                    from .commitment import CommitmentLine
 
-                    has_budget_history = (
+                    has_financial_history = (
                         BudgetLine._base_manager.using(database_alias)
                         .filter(project_cost_code_id=self.pk)
                         .exists()
+                        or CommitmentLine._base_manager.using(database_alias)
+                        .filter(project_cost_code_id=self.pk)
+                        .exists()
                     )
-                    if has_budget_history:
+                    if has_financial_history:
                         message = (
                             "Project cost-code identity cannot change after "
-                            "the assignment is used by a budget line."
+                            "the assignment is used by a financial line."
                         )
                         errors.update(
                             {

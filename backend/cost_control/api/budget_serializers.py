@@ -99,7 +99,10 @@ class BudgetLineReadSerializer(serializers.ModelSerializer):
     def get_calculations(self, instance):
         return {
             key: format(value, "f")
-            for key, value in calculate_budget_line(instance).items()
+            for key, value in calculate_budget_line(
+                instance,
+                providers=self.context.get("calculation_providers"),
+            ).items()
         }
 
 

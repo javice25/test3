@@ -2,13 +2,33 @@ from django.contrib import admin
 
 from .models import (
     BudgetLine,
+    CommitmentLine,
     CostCode,
     Entity,
     Phase,
     Project,
     ProjectBudget,
+    ProjectCommitment,
     ProjectCostCode,
+    Vendor,
+    VendorContact,
 )
+
+
+class ReadOnlyFinancialAdmin(admin.ModelAdmin):
+    """Expose financial history for support without mutation backdoors."""
+
+    def get_readonly_fields(self, request, obj=None):
+        return [field.name for field in self.model._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
 
 @admin.register(Entity)
@@ -234,3 +254,132 @@ class BudgetLineAdmin(admin.ModelAdmin):
     ]
     autocomplete_fields = ["budget", "project_cost_code"]
     readonly_fields = ["created_at", "updated_at"]
+
+
+@admin.register(Vendor)
+class VendorAdmin(ReadOnlyFinancialAdmin):
+    list_display = [
+        "vendor_code",
+        "display_name",
+        "vendor_type",
+        "organization",
+        "is_active",
+        "updated_at",
+        "updated_by",
+    ]
+    list_filter = ["organization", "vendor_type", "is_active"]
+    search_fields = [
+        "vendor_code",
+        "legal_name",
+        "display_name",
+        "email",
+        "organization__name",
+    ]
+    ordering = ["organization", "vendor_code"]
+    list_select_related = ["organization", "created_by", "updated_by"]
+
+
+@admin.register(VendorContact)
+class VendorContactAdmin(ReadOnlyFinancialAdmin):
+    list_display = [
+        "last_name",
+        "first_name",
+        "vendor",
+        "organization",
+        "is_primary",
+        "is_active",
+        "updated_at",
+    ]
+    list_filter = ["organization", "is_primary", "is_active"]
+    search_fields = [
+        "first_name",
+        "last_name",
+        "email",
+        "vendor__vendor_code",
+        "vendor__display_name",
+    ]
+    ordering = ["organization", "vendor", "last_name", "first_name"]
+    list_select_related = [
+        "organization",
+        "vendor",
+        "created_by",
+        "updated_by",
+    ]
+
+
+@admin.register(ProjectCommitment)
+class ProjectCommitmentAdmin(ReadOnlyFinancialAdmin):
+    list_display = [
+        "commitment_number",
+        "title",
+        "project",
+        "vendor",
+        "status",
+        "current_amount",
+        "currency",
+        "organization",
+        "updated_at",
+    ]
+    list_filter = [
+        "organization",
+        "project",
+        "vendor",
+        "status",
+        "commitment_type",
+        "currency",
+    ]
+    search_fields = [
+        "commitment_number",
+        "title",
+        "project__code",
+        "project__name",
+        "vendor__vendor_code",
+        "vendor__display_name",
+        "external_reference",
+    ]
+    ordering = ["organization", "project", "commitment_number"]
+    list_select_related = [
+        "organization",
+        "project",
+        "vendor",
+        "created_by",
+        "updated_by",
+        "executed_by",
+        "voided_by",
+    ]
+
+
+@admin.register(CommitmentLine)
+class CommitmentLineAdmin(ReadOnlyFinancialAdmin):
+    list_display = [
+        "commitment",
+        "line_number",
+        "project_cost_code",
+        "amount",
+        "is_active",
+        "organization",
+        "updated_at",
+    ]
+    list_filter = [
+        "organization",
+        "commitment__project",
+        "commitment__status",
+        "is_active",
+    ]
+    search_fields = [
+        "commitment__commitment_number",
+        "commitment__title",
+        "description",
+        "project_cost_code__cost_code__code",
+        "project_cost_code__cost_code__name",
+    ]
+    ordering = ["organization", "commitment", "line_number"]
+    list_select_related = [
+        "organization",
+        "commitment",
+        "commitment__project",
+        "project_cost_code",
+        "project_cost_code__cost_code",
+        "created_by",
+        "updated_by",
+    ]

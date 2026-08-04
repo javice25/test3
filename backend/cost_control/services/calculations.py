@@ -1,9 +1,17 @@
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation, localcontext
+from types import SimpleNamespace
 
 from django.core.exceptions import ValidationError
+from django.db.models import Sum
 
-from cost_control.models import BudgetLine, CostCode
+from cost_control.models import (
+    BudgetLine,
+    CommitmentLine,
+    CostCode,
+    ProjectCommitment,
+    ProjectCostCode,
+)
 
 
 ZERO_MONEY = Decimal("0.00")
@@ -54,6 +62,58 @@ class Phase2ABudgetProviders:
 
 
 DEFAULT_PROVIDERS = Phase2ABudgetProviders()
+
+
+class CommitmentBudgetProviders(Phase2ABudgetProviders):
+    """Serve committed amounts from one pre-aggregated commitment query."""
+
+    def __init__(self, committed_by_project_cost_code):
+        self.committed_by_project_cost_code = dict(
+            committed_by_project_cost_code
+        )
+
+    def committed(self, line):
+        return self.committed_by_project_cost_code.get(
+            line.project_cost_code_id,
+            ZERO_MONEY,
+        )
+
+
+def build_commitment_providers(
+    *, organization, project, project_cost_code_ids=None
+):
+    """Aggregate executed commitment lines once for one tenant project."""
+
+    organization_id = getattr(organization, "pk", organization)
+    project_id = getattr(project, "pk", project)
+    queryset = CommitmentLine.objects.for_org(organization_id).filter(
+        commitment__organization_id=organization_id,
+        commitment__project_id=project_id,
+        commitment__project__organization_id=organization_id,
+        commitment__status=ProjectCommitment.Status.EXECUTED,
+        project_cost_code__organization_id=organization_id,
+        project_cost_code__project_id=project_id,
+        project_cost_code__phase__organization_id=organization_id,
+        project_cost_code__phase__project_id=project_id,
+        project_cost_code__cost_code__organization_id=organization_id,
+        is_active=True,
+    )
+    if project_cost_code_ids is not None:
+        queryset = queryset.filter(
+            project_cost_code_id__in=project_cost_code_ids
+        )
+    rows = queryset.values("project_cost_code_id").annotate(
+        committed=Sum("amount")
+    )
+    return CommitmentBudgetProviders(
+        {
+            row["project_cost_code_id"]: _money(
+                row["committed"],
+                field_name="committed",
+            )
+            for row in rows
+        }
+    )
 
 
 def _decimal_value(value, *, field_name):
@@ -110,10 +170,17 @@ def calculate_budget_line(line, *, providers=None):
     """Return one line's living-budget metrics using Decimal arithmetic.
 
     A positive ``variance_to_budget`` means projected under budget. A
-    negative value means projected over budget. Phase 2A's provider methods
-    return zero and are intentionally replaceable by later financial domains.
+    negative value means projected over budget. When no provider is supplied,
+    executed commitment lines are aggregated for this budget line while later
+    financial domains continue to return zero.
     """
 
+    if providers is None:
+        providers = build_commitment_providers(
+            organization=line.organization_id,
+            project=line.budget.project_id,
+            project_cost_code_ids={line.project_cost_code_id},
+        )
     with localcontext() as context:
         context.prec = 50
         original = _money(
@@ -203,7 +270,7 @@ def _top_level_cost_code(cost_code_id, catalog):
 
 
 def build_budget_summary(budget, *, providers=None):
-    """Roll active budget lines up by phase, catalog root, and project."""
+    """Roll budget and executed commitments up by phase and project."""
 
     lines = list(
         BudgetLine.objects.for_org(budget.organization_id)
@@ -240,6 +307,41 @@ def build_budget_summary(budget, *, providers=None):
         )
     }
 
+    if providers is None:
+        providers = build_commitment_providers(
+            organization=budget.organization_id,
+            project=budget.project_id,
+        )
+
+    budgeted_assignment_ids = {
+        line.project_cost_code_id for line in lines
+    }
+    unbudgeted_assignments = []
+    if isinstance(providers, CommitmentBudgetProviders):
+        unbudgeted_ids = (
+            set(providers.committed_by_project_cost_code)
+            - budgeted_assignment_ids
+        )
+        if unbudgeted_ids:
+            unbudgeted_assignments = list(
+                ProjectCostCode.objects.for_org(budget.organization_id)
+                .filter(
+                    pk__in=unbudgeted_ids,
+                    project_id=budget.project_id,
+                    project__organization_id=budget.organization_id,
+                    phase__organization_id=budget.organization_id,
+                    phase__project_id=budget.project_id,
+                    cost_code__organization_id=budget.organization_id,
+                )
+                .select_related("phase", "cost_code")
+                .order_by(
+                    "phase__sort_order",
+                    "sort_order",
+                    "cost_code__code",
+                    "id",
+                )
+            )
+
     line_results = []
     phase_rows = defaultdict(list)
     division_rows = defaultdict(list)
@@ -271,6 +373,43 @@ def build_budget_summary(budget, *, providers=None):
                 "phase_id": phase.pk,
                 "cost_code_id": cost_code.pk,
                 "top_level_cost_code_id": root_id,
+                "is_budgeted": True,
+                **metrics,
+            }
+        )
+
+    for assignment in unbudgeted_assignments:
+        cost_code = assignment.cost_code
+        phase = assignment.phase
+        metrics = calculate_budget_line(
+            SimpleNamespace(
+                original_amount=ZERO_MONEY,
+                forecast_to_complete=None,
+                project_cost_code_id=assignment.pk,
+            ),
+            providers=providers,
+        )
+        root_id = _top_level_cost_code(cost_code.pk, catalog)
+        phase_objects[phase.pk] = phase
+        division_ids[root_id] = catalog.get(
+            root_id,
+            {
+                "id": root_id,
+                "code": cost_code.code,
+                "name": cost_code.name,
+                "sort_order": cost_code.sort_order,
+            },
+        )
+        phase_rows[phase.pk].append(metrics)
+        division_rows[root_id].append(metrics)
+        line_results.append(
+            {
+                "budget_line_id": None,
+                "project_cost_code_id": assignment.pk,
+                "phase_id": phase.pk,
+                "cost_code_id": cost_code.pk,
+                "top_level_cost_code_id": root_id,
+                "is_budgeted": False,
                 **metrics,
             }
         )
