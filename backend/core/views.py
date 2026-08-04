@@ -193,7 +193,10 @@ from .services import (
 
 def session_payload(request):
     if not request.user.is_authenticated:
-        return {"authenticated": False}
+        return {
+            "authenticated": False,
+            "ai_analysis_enabled": settings.AI_ANALYSIS_ENABLED,
+        }
     membership = request_membership(request)
     return {
         "authenticated": True,
@@ -208,6 +211,7 @@ def session_payload(request):
         ),
         "product_access": product_access_for_membership(membership).as_dict(),
         "document_uploads_enabled": settings.DOCUMENT_UPLOADS_ENABLED,
+        "ai_analysis_enabled": settings.AI_ANALYSIS_ENABLED,
     }
 
 

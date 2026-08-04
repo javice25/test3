@@ -1,6 +1,7 @@
 import re
 from urllib.parse import unquote
 
+from django.conf import settings
 from django.core import mail
 from django.test import override_settings
 from django.urls import reverse
@@ -147,4 +148,10 @@ class AuthenticationTests(APITestCase):
     def test_anonymous_session_is_a_safe_200_response(self):
         response = self.client.get(reverse("session"))
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.data, {"authenticated": False})
+        self.assertEqual(
+            response.data,
+            {
+                "authenticated": False,
+                "ai_analysis_enabled": settings.AI_ANALYSIS_ENABLED,
+            },
+        )
