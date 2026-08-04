@@ -94,6 +94,61 @@ const BUDGET_LINE_BULK_FIELDS = [
   "notes",
   "sort_order",
 ];
+const VENDOR_FIELDS = [
+  "vendor_code",
+  "legal_name",
+  "display_name",
+  "vendor_type",
+  "tax_id_last_four",
+  "email",
+  "phone",
+  "website",
+  "address_line_1",
+  "address_line_2",
+  "city",
+  "state_or_region",
+  "postal_code",
+  "country",
+  "notes",
+];
+const VENDOR_CONTACT_CREATE_FIELDS = [
+  "first_name",
+  "last_name",
+  "title",
+  "email",
+  "phone",
+  "is_primary",
+];
+const VENDOR_CONTACT_UPDATE_FIELDS = [
+  "first_name",
+  "last_name",
+  "title",
+  "email",
+  "phone",
+];
+const COMMITMENT_FIELDS = [
+  "vendor",
+  "commitment_number",
+  "title",
+  "commitment_type",
+  "description",
+  "executed_date",
+  "start_date",
+  "completion_date",
+  "currency",
+  "retention_percent",
+  "payment_terms",
+  "external_reference",
+  "notes",
+];
+const COMMITMENT_LINE_FIELDS = [
+  "project_cost_code",
+  "line_number",
+  "description",
+  "quantity",
+  "unit_cost",
+  "notes",
+];
 
 function pick(source, allowedFields) {
   const result = {};
@@ -159,6 +214,42 @@ function deactivateResource(resource, id) {
     method: "POST",
     body: {},
   });
+}
+
+function nestedCollectionPath(
+  parentResource,
+  parentId,
+  childResource,
+  filters = {},
+  resourceFilters = [],
+) {
+  const query = new URLSearchParams();
+  const safeFilters = pick(filters, [
+    ...COMMON_LIST_FILTERS,
+    ...resourceFilters,
+  ]);
+  for (const [key, value] of Object.entries(safeFilters)) {
+    if (value !== null && value !== "") query.set(key, queryValue(value));
+  }
+  const suffix = query.toString();
+  return (
+    `${API_BASE}/${parentResource}/` +
+    `${resourceId(parentId, `${parentResource} id`)}/${childResource}/` +
+    `${suffix ? `?${suffix}` : ""}`
+  );
+}
+
+function detailActionPath(resource, id, action, filters = {}, resourceFilters = []) {
+  const query = new URLSearchParams();
+  const safeFilters = pick(filters, [
+    ...COMMON_LIST_FILTERS,
+    ...resourceFilters,
+  ]);
+  for (const [key, value] of Object.entries(safeFilters)) {
+    if (value !== null && value !== "") query.set(key, queryValue(value));
+  }
+  const suffix = query.toString();
+  return `${detailPath(resource, id, action)}${suffix ? `?${suffix}` : ""}`;
 }
 
 function scopedProjectFilters(projectOrFilters, filters = {}) {
@@ -470,6 +561,186 @@ export const bulkSaveDraftBudgetLines = bulkUpsertBudgetLines;
 export const saveDraftBudgetLines = bulkUpsertBudgetLines;
 export const updateActiveBudgetForecast = updateBudgetLineForecast;
 
+export function listVendors(filters = {}) {
+  return api(collectionPath("vendors", filters, ["vendor_type", "is_active"]));
+}
+
+export function getVendor(vendorId) {
+  return api(detailPath("vendors", vendorId));
+}
+
+export function createVendor(values) {
+  return createResource("vendors", VENDOR_FIELDS, values);
+}
+
+export function updateVendor(vendorId, values) {
+  return updateResource("vendors", VENDOR_FIELDS, vendorId, values);
+}
+
+export function deactivateVendor(vendorId) {
+  return deactivateResource("vendors", vendorId);
+}
+
+export function reactivateVendor(vendorId) {
+  return api(detailPath("vendors", vendorId, "reactivate"), {
+    method: "POST",
+    body: {},
+  });
+}
+
+export function listVendorContacts(vendorId, filters = {}) {
+  return api(
+    nestedCollectionPath("vendors", vendorId, "contacts", filters, [
+      "is_active",
+      "is_primary",
+    ]),
+  );
+}
+
+export function createVendorContact(vendorId, values) {
+  return api(nestedCollectionPath("vendors", vendorId, "contacts"), {
+    method: "POST",
+    body: pick(values, VENDOR_CONTACT_CREATE_FIELDS),
+  });
+}
+
+export function updateVendorContact(contactId, values) {
+  return updateResource(
+    "vendor-contacts",
+    VENDOR_CONTACT_UPDATE_FIELDS,
+    contactId,
+    values,
+  );
+}
+
+export function deactivateVendorContact(contactId) {
+  return deactivateResource("vendor-contacts", contactId);
+}
+
+export function makeVendorContactPrimary(contactId) {
+  return api(detailPath("vendor-contacts", contactId, "make-primary"), {
+    method: "POST",
+    body: {},
+  });
+}
+
+export function listAllVendors(filters = {}, options) {
+  return fetchAllPages(listVendors, filters, options);
+}
+
+export function countVendors(filters = {}) {
+  return fetchPageCount(listVendors, filters);
+}
+
+export function listAllVendorContacts(vendorId, filters = {}, options) {
+  return fetchAllPages(
+    (pageFilters) => listVendorContacts(vendorId, pageFilters),
+    filters,
+    options,
+  );
+}
+
+export function listCommitments(projectId, filters = {}) {
+  return api(
+    nestedCollectionPath("projects", projectId, "commitments", filters, [
+      "status",
+      "commitment_type",
+      "vendor",
+    ]),
+  );
+}
+
+export function getCommitment(commitmentId) {
+  return api(detailPath("commitments", commitmentId));
+}
+
+export function createCommitment(projectId, values) {
+  return api(nestedCollectionPath("projects", projectId, "commitments"), {
+    method: "POST",
+    body: pick(values, COMMITMENT_FIELDS),
+  });
+}
+
+export function updateDraftCommitment(commitmentId, values) {
+  return updateResource("commitments", COMMITMENT_FIELDS, commitmentId, values);
+}
+
+export function executeCommitment(commitmentId) {
+  return api(detailPath("commitments", commitmentId, "execute"), {
+    method: "POST",
+    body: {},
+  });
+}
+
+export function voidCommitment(commitmentId, reason) {
+  return api(detailPath("commitments", commitmentId, "void"), {
+    method: "POST",
+    body: { reason: String(reason ?? "") },
+  });
+}
+
+export function getCommitmentSummary(commitmentId) {
+  return api(detailPath("commitments", commitmentId, "summary"));
+}
+
+export function getCommitmentHistory(commitmentId, filters = {}) {
+  return api(
+    detailActionPath("commitments", commitmentId, "history", filters, [
+      "page",
+      "page_size",
+    ]),
+  );
+}
+
+export function listAllCommitments(projectId, filters = {}, options) {
+  return fetchAllPages(
+    (pageFilters) => listCommitments(projectId, pageFilters),
+    filters,
+    options,
+  );
+}
+
+export function listCommitmentLines(commitmentId, filters = {}) {
+  return api(
+    nestedCollectionPath("commitments", commitmentId, "lines", filters, [
+      "is_active",
+      "project_cost_code",
+    ]),
+  );
+}
+
+export function getCommitmentLine(lineId) {
+  return api(detailPath("commitment-lines", lineId));
+}
+
+export function createCommitmentLine(commitmentId, values) {
+  return api(nestedCollectionPath("commitments", commitmentId, "lines"), {
+    method: "POST",
+    body: pick(values, COMMITMENT_LINE_FIELDS),
+  });
+}
+
+export function updateCommitmentLine(lineId, values) {
+  return updateResource(
+    "commitment-lines",
+    COMMITMENT_LINE_FIELDS,
+    lineId,
+    values,
+  );
+}
+
+export function deactivateCommitmentLine(lineId) {
+  return deactivateResource("commitment-lines", lineId);
+}
+
+export function listAllCommitmentLines(commitmentId, filters = {}, options) {
+  return fetchAllPages(
+    (pageFilters) => listCommitmentLines(commitmentId, pageFilters),
+    filters,
+    options,
+  );
+}
+
 export function listAllEntities(filters = {}, options) {
   return fetchAllPages(listEntities, filters, options);
 }
@@ -582,10 +853,11 @@ async function projectScopedCounts(projects, workerCount = 6) {
 }
 
 export async function getCostControlCounts() {
-  const [entities, projects, activeCostCodes] = await Promise.all([
+  const [entities, projects, activeCostCodes, activeVendors] = await Promise.all([
     countEntities({ include_inactive: true }),
     listAllProjects({ include_inactive: true }),
     countCostCodes({ is_active: true }),
+    countVendors({ is_active: true }),
   ]);
   const scopedCounts = await projectScopedCounts(projects);
   return {
@@ -594,6 +866,7 @@ export async function getCostControlCounts() {
     activePhases: scopedCounts.activePhases,
     activeCostCodes,
     projectCostCodeAssignments: scopedCounts.projectCostCodeAssignments,
+    activeVendors,
   };
 }
 

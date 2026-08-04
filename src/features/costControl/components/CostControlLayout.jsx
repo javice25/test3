@@ -6,6 +6,7 @@ import {
   LayoutDashboard,
   ListTree,
   LogOut,
+  Truck,
   UsersRound,
 } from "lucide-react";
 import { Link, NavLink, Outlet } from "react-router-dom";
@@ -29,6 +30,7 @@ const NAVIGATION = [
   { to: "/cost-control/entities", label: "Entities", Icon: Landmark },
   { to: "/cost-control/projects", label: "Projects", Icon: FolderKanban },
   { to: "/cost-control/cost-codes", label: "Cost codes", Icon: ListTree },
+  { to: "/cost-control/vendors", label: "Vendors", Icon: Truck },
   { to: "/cost-control/members", label: "Members", Icon: UsersRound, ownerOnly: true },
 ];
 

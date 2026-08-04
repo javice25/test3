@@ -7,6 +7,7 @@ import {
   ListChecks,
   ListTree,
   Plus,
+  Truck,
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { getCostControlSummary } from "./api/costControlApi.js";
@@ -22,6 +23,7 @@ const EMPTY_COUNTS = {
   activePhases: 0,
   activeCostCodes: 0,
   projectCostCodeAssignments: 0,
+  activeVendors: 0,
 };
 
 const SETUP_STEPS = [
@@ -30,6 +32,7 @@ const SETUP_STEPS = [
   "Create phases.",
   "Create or select cost codes.",
   "Assign cost codes to the project.",
+  "Add vendors and record project commitments.",
 ];
 
 function SummaryMetric({ Icon, label, value, qualifier }) {
@@ -106,6 +109,7 @@ export default function CostControlHome() {
           <SummaryMetric Icon={Layers3} label="Phases" value={counts.activePhases} qualifier="Active project phases" />
           <SummaryMetric Icon={ListTree} label="Cost codes" value={counts.activeCostCodes} qualifier="Active catalog codes" />
           <SummaryMetric Icon={ListChecks} label="Project assignments" value={counts.projectCostCodeAssignments} qualifier="Project, phase, and code links" />
+          <SummaryMetric Icon={Truck} label="Vendors" value={counts.activeVendors} qualifier="Active vendor records" />
         </section>
 
         {noRecords && (

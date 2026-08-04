@@ -7,6 +7,7 @@ export function projectSectionItems(projectId) {
     { to: `${base}/phases`, label: "Phases" },
     { to: `${base}/cost-codes`, label: "Cost Codes" },
     { to: `${base}/budgets`, label: "Budgets" },
+    { to: `${base}/commitments`, label: "Commitments" },
   ];
 }
 

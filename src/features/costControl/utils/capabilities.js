@@ -20,6 +20,10 @@ const NO_ACCESS = Object.freeze({
   canArchiveBudget: false,
   canUpdateBudgetForecast: false,
   canManageMembers: false,
+  canManageVendors: false,
+  canManageVendorStatus: false,
+  canManageCommitmentDraft: false,
+  canManageCommitmentLifecycle: false,
   readOnly: true,
 });
 
@@ -40,6 +44,10 @@ const CAPABILITIES = Object.freeze({
     canArchiveBudget: true,
     canUpdateBudgetForecast: true,
     canManageMembers: true,
+    canManageVendors: true,
+    canManageVendorStatus: true,
+    canManageCommitmentDraft: true,
+    canManageCommitmentLifecycle: true,
     readOnly: false,
   }),
   [COST_CONTROL_ROLES.TEAM_MEMBER]: Object.freeze({
@@ -58,6 +66,10 @@ const CAPABILITIES = Object.freeze({
     canArchiveBudget: false,
     canUpdateBudgetForecast: true,
     canManageMembers: false,
+    canManageVendors: true,
+    canManageVendorStatus: false,
+    canManageCommitmentDraft: true,
+    canManageCommitmentLifecycle: false,
     readOnly: false,
   }),
   [COST_CONTROL_ROLES.VIEWER]: Object.freeze({
@@ -76,6 +88,10 @@ const CAPABILITIES = Object.freeze({
     canArchiveBudget: false,
     canUpdateBudgetForecast: false,
     canManageMembers: false,
+    canManageVendors: false,
+    canManageVendorStatus: false,
+    canManageCommitmentDraft: false,
+    canManageCommitmentLifecycle: false,
     readOnly: true,
   }),
 });

@@ -424,6 +424,7 @@ async function installCostControlApiMock(page, options = {}) {
     phases: (options.phases || []).map((item) => phase(item)),
     costCodes: (options.costCodes || []).map((item) => costCode(item)),
     assignments: (options.assignments || []).map((item) => assignment(item)),
+    vendors: options.vendors || [],
     budgets: (options.budgets || []).map((item) => budget(item)),
     budgetLines: (options.budgetLines || []).map((item) => budgetLine(item)),
     summaries: (options.summaries || []).map((item) =>
@@ -1247,6 +1248,31 @@ async function installCostControlApiMock(page, options = {}) {
       return fulfillJson(route, record);
     }
 
+    if (path === "/api/cost-control/vendors/" && method === "GET") {
+      let items = searched(state.vendors, url, [
+        "vendor_code",
+        "legal_name",
+        "display_name",
+        "email",
+        "phone",
+        "city",
+        "state_or_region",
+      ]);
+      const includeInactive = booleanParam(
+        url.searchParams.get("include_inactive"),
+      );
+      const active = url.searchParams.get("is_active");
+      if (active !== null) {
+        items = items.filter((item) => item.is_active === booleanParam(active));
+      } else if (!includeInactive) {
+        items = items.filter((item) => item.is_active);
+      }
+      return fulfillJson(
+        route,
+        pageOf(sorted(items, url, ["vendor_code", "id"]), url),
+      );
+    }
+
     return fulfillJson(
       route,
       { detail: `Unhandled cost-control test route: ${method} ${path}` },
@@ -1653,6 +1679,7 @@ test("empty cost-control overview renders counts actions and setup order without
     "Create phases.",
     "Create or select cost codes.",
     "Assign cost codes to the project.",
+    "Add vendors and record project commitments.",
   ]);
   expect(costControlCalls(state, { method: "POST" })).toHaveLength(0);
 });

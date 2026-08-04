@@ -1253,26 +1253,30 @@
 }
 
 .cost-control-status.status-active,
-.cost-control-status.status-completed {
+.cost-control-status.status-completed,
+.cost-control-status.status-executed {
   border-color: #a8c1b1;
   color: #26523f;
   background: #eaf3ed;
 }
 
 .cost-control-status.status-active .cost-control-status-dot,
-.cost-control-status.status-completed .cost-control-status-dot {
+.cost-control-status.status-completed .cost-control-status-dot,
+.cost-control-status.status-executed .cost-control-status-dot {
   background: #3f775e;
 }
 
 .cost-control-status.status-inactive,
-.cost-control-status.status-cancelled {
+.cost-control-status.status-cancelled,
+.cost-control-status.status-void {
   border-color: #c7b4aa;
   color: #78594e;
   background: #f3ebe7;
 }
 
 .cost-control-status.status-inactive .cost-control-status-dot,
-.cost-control-status.status-cancelled .cost-control-status-dot {
+.cost-control-status.status-cancelled .cost-control-status-dot,
+.cost-control-status.status-void .cost-control-status-dot {
   background: #a15a46;
 }
 
@@ -1661,6 +1665,37 @@
   height: 15px;
   flex: 0 0 auto;
   accent-color: #285046;
+}
+
+.cc-checkbox-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #5e5a51;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.cc-checkbox-field input {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+  accent-color: #285046;
+}
+
+.cc-primary-contact-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 8px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid #cbb888;
+  color: #6d5625;
+  background: #f7efd9;
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
 }
 
 .budget-confirmation-copy p {
