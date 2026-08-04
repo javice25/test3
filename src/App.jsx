@@ -3989,9 +3989,14 @@ function DashboardHeader({ session, onLogout }) {
           </strong>
           <span className="mono">{roleLabel(session.role).toUpperCase()}</span>
         </div>
-        <button className="icon-button light" type="button" onClick={onLogout}>
+        <button
+          className="icon-button light"
+          type="button"
+          onClick={onLogout}
+          aria-label="Sign out"
+        >
           <LogOut size={16} />
-          <span className="logout-label">Sign out</span>
+          <span className="logout-label" aria-hidden="true">Sign out</span>
         </button>
       </div>
     </header>

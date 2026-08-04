@@ -19,8 +19,8 @@ function getCsrfToken() {
   );
 }
 
-async function ensureCsrfCookie() {
-  if (getCsrfToken()) return;
+async function ensureCsrfCookie(forceRefresh = false) {
+  if (!forceRefresh && getCsrfToken()) return;
 
   const response = await fetch("/api/auth/csrf/", {
     credentials: "include",
@@ -48,6 +48,19 @@ async function ensureCsrfCookie() {
       response.status,
     );
   }
+}
+
+// The CSRF cookie name is deployment-specific (e.g. staging/production use
+// a non-default name getCsrfToken() can't read directly), so requests rely
+// on a cached token fetched once via /api/auth/csrf/. That cached token can
+// go stale the moment the server rotates it (Django rotates the CSRF token
+// on login, among other things), which a plain cookie read would otherwise
+// pick up automatically. Detect that specific failure and retry once with
+// a freshly fetched token instead of surfacing a confusing error.
+function looksLikeCsrfFailure(status, payload) {
+  if (status !== 403) return false;
+  const detail = typeof payload?.detail === "string" ? payload.detail : "";
+  return detail.toLowerCase().includes("csrf");
 }
 
 function firstError(value) {
@@ -88,12 +101,7 @@ export class ApiError extends Error {
   }
 }
 
-export async function api(path, options = {}) {
-  const method = (options.method || "GET").toUpperCase();
-  if (!SAFE_METHODS.has(method)) {
-    await ensureCsrfCookie();
-  }
-
+async function performRequest(path, options, method) {
   const headers = {
     Accept: "application/json",
     ...options.headers,
@@ -136,6 +144,26 @@ export async function api(path, options = {}) {
     } catch {
       payload = null;
     }
+  }
+
+  return { response, payload };
+}
+
+export async function api(path, options = {}) {
+  const method = (options.method || "GET").toUpperCase();
+  if (!SAFE_METHODS.has(method)) {
+    await ensureCsrfCookie();
+  }
+
+  let { response, payload } = await performRequest(path, options, method);
+
+  if (
+    !response.ok &&
+    !SAFE_METHODS.has(method) &&
+    looksLikeCsrfFailure(response.status, payload)
+  ) {
+    await ensureCsrfCookie(true);
+    ({ response, payload } = await performRequest(path, options, method));
   }
 
   if (!response.ok) {

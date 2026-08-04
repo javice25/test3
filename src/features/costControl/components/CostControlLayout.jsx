@@ -105,9 +105,14 @@ export function CostControlLayout({
               {(ROLE_LABELS[role] || "MEMBERSHIP UNAVAILABLE").toUpperCase()}
             </span>
           </div>
-          <button className="icon-button light" type="button" onClick={onLogout}>
+          <button
+            className="icon-button light"
+            type="button"
+            onClick={onLogout}
+            aria-label="Sign out"
+          >
             <LogOut size={16} />
-            <span className="cost-control-signout-label">Sign out</span>
+            <span className="cost-control-signout-label" aria-hidden="true">Sign out</span>
           </button>
         </div>
       </header>
