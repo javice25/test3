@@ -3136,6 +3136,7 @@ function ProductApp({ session, onSessionChanged, onLogout }) {
         user={session.user}
         role={session.role}
         readOnly={readOnly || selected.status === "archived"}
+        documentUploadsEnabled={session.document_uploads_enabled !== false}
         onBack={() => {
           setView("list");
           refreshAll();
@@ -4640,6 +4641,7 @@ function OpportunityWorkspace({
   user,
   role,
   readOnly,
+  documentUploadsEnabled,
   onBack,
   onEdit,
   onChanged,
@@ -5009,6 +5011,7 @@ function OpportunityWorkspace({
           opportunity={record}
           stageRecord={selectedStageRecord}
           readOnly={readOnly}
+          uploadsEnabled={documentUploadsEnabled}
           onClose={() => setDocumentsOpen(false)}
         />
       )}
@@ -8993,6 +8996,7 @@ function DocumentDrawer({
   opportunity,
   stageRecord,
   readOnly,
+  uploadsEnabled = true,
   onClose,
 }) {
   const [documents, setDocuments] = useState([]);
@@ -9246,7 +9250,17 @@ function DocumentDrawer({
           </button>
         </header>
 
-        {!readOnly && (
+        {!readOnly && !uploadsEnabled && (
+          <div className="document-scan-note" role="note">
+            <ShieldCheck size={17} />
+            <p>
+              Document uploads are not available yet in this workspace.
+              Everything else here still works.
+            </p>
+          </div>
+        )}
+
+        {!readOnly && uploadsEnabled && (
           <form className="document-upload-card" onSubmit={upload}>
             <div>
               <div className="card-eyebrow mono">ADD DOCUMENT</div>

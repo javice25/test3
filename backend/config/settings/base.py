@@ -350,6 +350,10 @@ if DOCUMENT_MAX_UPLOAD_BYTES > 25 * 1024 * 1024:
     raise ImproperlyConfigured(
         "DOCUMENT_MAX_UPLOAD_BYTES cannot exceed 25 MB."
     )
+# Deployments without a reviewed production malware scanner should disable
+# uploads rather than accept unscanned files; production.py defaults this
+# to False until a real scanner adapter is configured.
+DOCUMENT_UPLOADS_ENABLED = env_bool("DOCUMENT_UPLOADS_ENABLED", True)
 DOCUMENT_STORAGE_ADAPTER_CLASS = os.getenv(
     "DOCUMENT_STORAGE_ADAPTER_CLASS",
     "core.documents.storage.LocalPrivateStorageAdapter",

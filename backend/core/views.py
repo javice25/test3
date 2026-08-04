@@ -207,6 +207,7 @@ def session_payload(request):
             MembershipSerializer(membership).data if membership else None
         ),
         "product_access": product_access_for_membership(membership).as_dict(),
+        "document_uploads_enabled": settings.DOCUMENT_UPLOADS_ENABLED,
     }
 
 
@@ -2208,6 +2209,10 @@ class DocumentViewSet(viewsets.ReadOnlyModelViewSet):
         )
 
     def create(self, request, *args, **kwargs):
+        if not settings.DOCUMENT_UPLOADS_ENABLED:
+            raise PermissionDenied(
+                "Document uploads are not available in this environment."
+            )
         membership = self._ensure_mutation_role(request, action="upload")
         request_serializer = self._validate_request_serializer(
             request,
@@ -2282,6 +2287,10 @@ class DocumentViewSet(viewsets.ReadOnlyModelViewSet):
 
     @action(detail=True, methods=["post"])
     def replace(self, request, pk=None):
+        if not settings.DOCUMENT_UPLOADS_ENABLED:
+            raise PermissionDenied(
+                "Document uploads are not available in this environment."
+            )
         document = self.get_object()
         self._ensure_mutation_role(
             request,

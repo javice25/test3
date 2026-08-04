@@ -7,12 +7,20 @@ from core.documents.storage import (
     DocumentStorageNotFound as ExportStorageNotFound,
     LocalPrivateStorageAdapter,
     PrivateStorageAdapter,
+    S3PrivateStorageAdapter,
 )
 
 
 class LocalExportStorageAdapter(LocalPrivateStorageAdapter):
     def __init__(self):
         super().__init__(root=settings.EXPORT_LOCAL_STORAGE_ROOT)
+
+
+class S3ExportStorageAdapter(S3PrivateStorageAdapter):
+    bucket_setting = "EXPORT_S3_BUCKET"
+    region_setting = "EXPORT_S3_REGION"
+    endpoint_setting = "EXPORT_S3_ENDPOINT_URL"
+    key_prefix_setting = "EXPORT_S3_KEY_PREFIX"
 
 
 def get_export_storage():

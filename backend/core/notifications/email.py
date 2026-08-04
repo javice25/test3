@@ -1,6 +1,11 @@
 import hashlib
+import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from smtplib import SMTPException
+
+from django.conf import settings
+from django.core.mail import EmailMessage
 
 
 @dataclass(frozen=True)
@@ -40,4 +45,44 @@ class DeterministicFakeEmailAdapter(NotificationEmailAdapter):
             provider=self.provider,
             status="simulated",
             reference=f"fake-{reference}",
+        )
+
+
+class DjangoBackendEmailAdapter(NotificationEmailAdapter):
+    """Sends real notification email through Django's configured EMAIL_BACKEND.
+
+    Works with any Django-supported backend (SMTP by default in production;
+    an operator may point ``EMAIL_BACKEND`` at another Django-compatible
+    backend without code changes here). Requires no additional third-party
+    SDK beyond what a chosen transactional-email provider's SMTP endpoint
+    needs.
+    """
+
+    provider = "django-email-backend"
+
+    def send_notification(self, notification):
+        reference = uuid.uuid4().hex
+        message = EmailMessage(
+            subject=notification.title,
+            body=notification.message,
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            to=[notification.recipient.email],
+            headers={"X-BuildSight-Notification-Reference": reference},
+        )
+        try:
+            sent_count = message.send(fail_silently=False)
+        except (SMTPException, OSError, TimeoutError) as exc:
+            raise RetryableEmailAdapterError(
+                "email_delivery_failed",
+                "The notification email could not be sent.",
+            ) from exc
+        if sent_count < 1:
+            raise RetryableEmailAdapterError(
+                "email_delivery_failed",
+                "The notification email could not be sent.",
+            )
+        return EmailDeliveryResult(
+            provider=self.provider,
+            status="delivered",
+            reference=reference,
         )

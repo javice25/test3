@@ -201,6 +201,27 @@ class DocumentApiTests(APITestCase):
         self.assertNotIn("download_token", keys)
         self.assertNotIn("download_url", keys)
 
+    def test_upload_and_replace_are_blocked_when_uploads_disabled(self):
+        stage = self.opportunity_a.stages.get(sequence=2)
+        created = self.upload(stage_record=stage)
+        document_id = created.data["id"]
+
+        with override_settings(DOCUMENT_UPLOADS_ENABLED=False):
+            self.upload(
+                stage_record=stage,
+                expected_status=status.HTTP_403_FORBIDDEN,
+            )
+            blocked_replace = self.client.post(
+                reverse("document-replace", args=[document_id]),
+                {"file": pdf_upload(name="replacement.pdf")},
+                format="multipart",
+            )
+        self.assertEqual(
+            blocked_replace.status_code,
+            status.HTTP_403_FORBIDDEN,
+            blocked_replace.data,
+        )
+
     def test_upload_list_detail_and_refresh_persist_without_private_locators(self):
         stage = self.opportunity_a.stages.get(sequence=2)
         created = self.upload(stage_record=stage)

@@ -1,0 +1,123 @@
+# Real production Blueprint for paying customers, as opposed to the
+# single-reviewer demo in render.yaml. Applying this creates paid Render
+# resources (web + worker + beat + Redis + a real Postgres plan) and must
+# only be applied deliberately, after confirming current pricing in
+# Render's dashboard, the same way render.yaml/STAGING.md already require.
+#
+# NOTE before applying: confirm the Key Value (Redis-compatible) resource
+# `type` below against Render's current Blueprint reference in the
+# dashboard at apply time -- Render's managed Redis-compatible offering has
+# been renamed before ("Redis" -> "Key Value") and the accepted Blueprint
+# YAML key may have moved with it. Everything else here mirrors the
+# already-working render.yaml patterns.
+#
+# The worker and beat services intentionally reuse the web service's
+# envVars list (via a plain YAML anchor/alias -- standard YAML, not a
+# Render-specific extension): Render Blueprints do not let one service
+# inherit another's envVars, so each service that runs Celery needs its
+# own copy. WEB_CONCURRENCY is harmless but unused on the worker/beat
+# services.
+services:
+  - type: web
+    name: buildsight-production
+    runtime: docker
+    plan: standard
+    region: oregon
+    branch: main
+    dockerfilePath: ./Dockerfile.production
+    dockerContext: .
+    autoDeployTrigger: off
+    healthCheckPath: /healthz/
+    maxShutdownDelaySeconds: 30
+    numInstances: 1
+    preDeployCommand: python manage.py migrate --noinput
+    envVars: &shared_env
+      - key: DJANGO_SETTINGS_MODULE
+        value: config.settings.production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: buildsight-production-db
+          property: connectionString
+      - key: CELERY_BROKER_URL
+        fromService:
+          name: buildsight-production-redis
+          type: keyvalue
+          property: connectionString
+      - key: CELERY_RESULT_BACKEND
+        fromService:
+          name: buildsight-production-redis
+          type: keyvalue
+          property: connectionString
+      - key: DJANGO_SECRET_KEY
+        sync: false
+      - key: BUILDSIGHT_DEFAULT_PRODUCT_MODE
+        value: "BOTH"
+      - key: DOCUMENT_UPLOADS_ENABLED
+        value: "false"
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: AI_ANALYSIS_MODEL_NAME
+        sync: false
+      - key: EMAIL_HOST
+        sync: false
+      - key: EMAIL_HOST_USER
+        sync: false
+      - key: EMAIL_HOST_PASSWORD
+        sync: false
+      - key: DEFAULT_FROM_EMAIL
+        sync: false
+      - key: EXPORT_STORAGE_ADAPTER_CLASS
+        value: core.exports.storage.S3ExportStorageAdapter
+      - key: EXPORT_S3_BUCKET
+        sync: false
+      - key: EXPORT_S3_REGION
+        sync: false
+      - key: EXPORT_S3_ENDPOINT_URL
+        sync: false
+      - key: EXPORT_S3_KEY_PREFIX
+        sync: false
+      # boto3 reads these two directly; keep them separate from any
+      # unrelated Render platform credentials.
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: WEB_CONCURRENCY
+        value: "2"
+
+  - type: worker
+    name: buildsight-production-worker
+    runtime: docker
+    plan: standard
+    region: oregon
+    branch: main
+    dockerfilePath: ./Dockerfile.production
+    dockerContext: .
+    autoDeployTrigger: off
+    dockerCommand: celery -A config worker --loglevel=INFO
+    envVars: *shared_env
+
+  - type: worker
+    name: buildsight-production-beat
+    runtime: docker
+    plan: starter
+    region: oregon
+    branch: main
+    dockerfilePath: ./Dockerfile.production
+    dockerContext: .
+    autoDeployTrigger: off
+    dockerCommand: celery -A config beat --loglevel=INFO
+    # Run exactly one instance of this service -- more than one Beat
+    # scheduler enqueues duplicate periodic jobs (task reminders, expired
+    # job/export cleanup).
+    envVars: *shared_env
+
+databases:
+  - name: buildsight-production-db
+    plan: standard
+    region: oregon
+    diskSizeGB: 20
+    databaseName: buildsight_production
+    user: buildsight_production
+    postgresMajorVersion: "16"
+    ipAllowList: []
